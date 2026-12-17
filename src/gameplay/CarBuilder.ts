@@ -1,6 +1,13 @@
 import * as THREE from 'three';
 
-export type VehiclePresetId = 'mustang' | 'interceptor' | 'bus' | 'target' | 'traffic';
+export type VehiclePresetId =
+  | 'mustang'
+  | 'interceptor'
+  | 'bus'
+  | 'panoz'
+  | 'cab'
+  | 'target'
+  | 'traffic';
 
 export interface VehicleSpec {
   id: VehiclePresetId;
@@ -68,6 +75,38 @@ export const VEHICLE_SPECS: Record<VehiclePresetId, VehicleSpec> = {
     maxHp: 220,
     ramMultiplier: 1.85,
   },
+  panoz: {
+    id: 'panoz',
+    name: 'Panoz GTR-1',
+    mass: 1280,
+    accel: 46,
+    maxSpeed: 65, // ~145 MPH classic MM2 fragile speedster!
+    brakeForce: 58,
+    turnRate: 3.0,
+    grip: 11.2,
+    driftGrip: 3.4,
+    length: 4.72,
+    width: 2.04,
+    height: 1.16,
+    maxHp: 75,
+    ramMultiplier: 0.95,
+  },
+  cab: {
+    id: 'cab',
+    name: 'SF Yellow Cab',
+    mass: 1640,
+    accel: 31,
+    maxSpeed: 49,
+    brakeForce: 46,
+    turnRate: 2.85,
+    grip: 9.8,
+    driftGrip: 2.5,
+    length: 4.6,
+    width: 1.88,
+    height: 1.44,
+    maxHp: 110,
+    ramMultiplier: 1.1,
+  },
   target: {
     id: 'target',
     name: 'Getaway Muscle Coupe',
@@ -134,6 +173,24 @@ function getContactShadowTexture(): THREE.CanvasTexture {
   return _contactShadowTex;
 }
 
+function createLicensePlateTexture(text: string): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 64;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(0, 0, 128, 64);
+  ctx.fillStyle = '#dc2626';
+  ctx.fillRect(4, 4, 120, 12);
+  ctx.fillStyle = '#1e3a8a';
+  ctx.font = 'bold 26px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText(text, 64, 48);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 export function buildVehicleMesh(
   preset: VehiclePresetId,
   colorOverride?: number,
@@ -162,17 +219,21 @@ export function buildVehicleMesh(
   let primaryColor = 0x183d2c; // Bullitt Highland Green
   if (preset === 'interceptor') primaryColor = 0x161b22;
   if (preset === 'bus') primaryColor = 0xb91c1c;
+  if (preset === 'panoz') primaryColor = 0x1e3a8a;
+  if (preset === 'cab') primaryColor = 0xeab308;
   if (preset === 'target') primaryColor = 0xc81e1e;
   if (preset === 'traffic') primaryColor = colorOverride ?? 0xeab308;
   if (colorOverride !== undefined && preset !== 'traffic') primaryColor = colorOverride;
 
   const paintMaterial = new THREE.MeshPhysicalMaterial({
     color: primaryColor,
-    metalness: preset === 'bus' ? 0.25 : 0.68,
-    roughness: preset === 'bus' ? 0.34 : 0.19,
+    metalness: preset === 'bus' ? 0.25 : preset === 'panoz' ? 0.78 : 0.68,
+    roughness: preset === 'bus' ? 0.34 : preset === 'panoz' ? 0.14 : 0.19,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.06,
-    envMapIntensity: 1.4,
+    clearcoatRoughness: 0.05,
+    iridescence: preset === 'panoz' ? 0.55 : 0.12,
+    iridescenceIOR: 1.35,
+    envMapIntensity: 1.5,
   });
 
   const trimMat = new THREE.MeshStandardMaterial({
@@ -423,18 +484,70 @@ export function buildVehicleMesh(
       bodyGroup.add(sL, sR);
     }
 
-    // Yellow Cab roof sign for some traffic
-    if (preset === 'traffic' && primaryColor === 0xeab308) {
+    // Yellow Cab roof sign for cab & yellow traffic
+    if (preset === 'cab' || (preset === 'traffic' && primaryColor === 0xeab308)) {
       const sign = new THREE.Mesh(
-        new THREE.BoxGeometry(0.55, 0.18, 0.26),
+        new THREE.BoxGeometry(0.62, 0.2, 0.28),
         new THREE.MeshStandardMaterial({
           color: 0xfef08a,
           emissive: new THREE.Color(0xfacc15),
-          emissiveIntensity: 1.4,
+          emissiveIntensity: 1.6,
         })
       );
-      sign.position.set(0, 1.48, -0.1);
+      sign.position.set(0, 1.5, -0.1);
       bodyGroup.add(sign);
+    }
+
+    // Panoz GTR-1 Aerodynamic GT Rear Wing & Racing Hood Scoop
+    if (preset === 'panoz') {
+      const wingBlade = new THREE.Mesh(new THREE.BoxGeometry(spec.width * 0.98, 0.08, 0.42), darkTrimMat);
+      wingBlade.position.set(0, 1.24, -spec.length * 0.44);
+      wingBlade.rotation.x = 0.12;
+      bodyGroup.add(wingBlade);
+      for (const sx of [-0.55, 0.55]) {
+        const pylon = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.34, 0.26), darkTrimMat);
+        pylon.position.set(sx, 1.04, -spec.length * 0.43);
+        bodyGroup.add(pylon);
+      }
+    } else if (preset === 'mustang' || preset === 'target') {
+      // Classic muscle car ducktail lip spoiler
+      const lip = new THREE.Mesh(new THREE.BoxGeometry(spec.width * 0.88, 0.12, 0.22), paintMaterial);
+      lip.position.set(0, 0.96, -spec.length * 0.46);
+      bodyGroup.add(lip);
+    }
+
+    // Side Rear-View Mirrors & Dual Chrome Exhaust Pipes
+    const mirrorGeo = new THREE.BoxGeometry(0.22, 0.11, 0.14);
+    for (const sx of [-1, 1]) {
+      const mirror = new THREE.Mesh(mirrorGeo, paintMaterial);
+      mirror.position.set(sx * (spec.width * 0.52), 1.0, spec.length * 0.08);
+      bodyGroup.add(mirror);
+
+      const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.36, 8), trimMat);
+      pipe.rotation.x = Math.PI / 2;
+      pipe.position.set(sx * 0.56, 0.32, -spec.length * 0.5 - 0.08);
+      bodyGroup.add(pipe);
+    }
+
+    // California License Plate on rear fascia
+    if (preset !== 'traffic') {
+      const plateText =
+        preset === 'mustang'
+          ? 'BULLITT'
+          : preset === 'interceptor'
+            ? 'SFPD-06'
+            : preset === 'panoz'
+              ? 'GTR-1'
+              : preset === 'cab'
+                ? 'SF-CAB'
+                : 'BONNIE';
+      const plate = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.46, 0.22),
+        new THREE.MeshBasicMaterial({ map: createLicensePlateTexture(plateText) })
+      );
+      plate.position.set(0, 0.62, -spec.length * 0.5 - 0.025);
+      plate.rotation.y = Math.PI;
+      bodyGroup.add(plate);
     }
   }
 

@@ -6,6 +6,7 @@ import { WeatherShaderUniforms, enhanceRoadMaterialWithWeather } from './engine/
 import { buildSanFranciscoCity } from './world/CityBuilder';
 import { BayWater } from './world/Water';
 import { VolumetricAtmosphere } from './world/VolumetricAtmosphere';
+import { SanFranciscoLandmarks } from './world/SanFranciscoLandmarks';
 import { DestructiblePropsManager } from './world/Props';
 import { PedestrianManager } from './world/Pedestrians';
 import { BLOCK_STRIDE, getDistrictName } from './world/Terrain';
@@ -24,6 +25,7 @@ class UptownSanityGame {
   private audio = new AudioEngine();
   private water = new BayWater();
   private atmosphere = new VolumetricAtmosphere();
+  private landmarks = new SanFranciscoLandmarks();
   private props = new DestructiblePropsManager();
   private pedestrians = new PedestrianManager();
   private particles = new ParticleSystem();
@@ -70,6 +72,7 @@ class UptownSanityGame {
     this.pipeline.scene.add(this.city.group);
     this.pipeline.scene.add(this.water.mesh);
     this.pipeline.scene.add(this.atmosphere.group);
+    this.pipeline.scene.add(this.landmarks.group);
     this.pipeline.scene.add(this.props.group);
     this.pipeline.scene.add(this.pedestrians.group);
     this.pipeline.scene.add(this.particles.group);
@@ -90,7 +93,7 @@ class UptownSanityGame {
       enhanceRoadMaterialWithWeather(roadMat, this.weatherUniforms);
     }
 
-    // Sync city emissive windows, streetlamps, and wet road roughness when lighting/weather changes
+    // Sync city emissive windows, streetlamps, neon signs, and wet road roughness when lighting/weather changes
     this.pipeline.onEnvironmentChange((emissiveMult, wetness) => {
       this.wetness = wetness;
       this.weatherUniforms.uWetness.value = wetness;
@@ -101,6 +104,9 @@ class UptownSanityGame {
       }
       for (const m of this.city.streetLampMaterials) {
         m.emissiveIntensity = Math.max(0.5, emissiveMult * 1.9);
+      }
+      for (const m of this.landmarks.emissiveMaterials) {
+        m.emissiveIntensity = Math.max(0.85, emissiveMult * 1.65);
       }
       for (const m of this.city.roadMaterials) {
         m.roughness = THREE.MathUtils.lerp(0.84, 0.2, wetness);
@@ -372,6 +378,7 @@ class UptownSanityGame {
       this.pipeline.settings.weather,
       this.pipeline.settings.lensflare
     );
+    this.landmarks.update(dt, this.simClock, this.player.pos);
 
     if (this.state === 'menu' || this.state === 'paused') {
       this.particles.update(dt);
@@ -538,7 +545,7 @@ class UptownSanityGame {
         this.particles.emitNitroFlame(exhaust, backDir);
       }
 
-      // Progressive engine smoke on damaged vehicles
+      // Progressive engine smoke & leaking oil slicks on damaged vehicles
       for (const car of activeRamCars) {
         const hpRatio = car.hp / car.spec.maxHp;
         if (hpRatio < 0.75) {
@@ -546,6 +553,9 @@ class UptownSanityGame {
             .clone()
             .add(new THREE.Vector3(Math.sin(car.yaw) * 1.4, 1.15, Math.cos(car.yaw) * 1.4));
           this.particles.emitDamagePlume(hoodPos, hpRatio);
+        }
+        if (car === this.target && hpRatio < 0.55 && car.speedMps > 2 && Math.random() < 0.45) {
+          this.particles.stampOilSlick(car.pos.x, car.pos.z);
         }
       }
     }

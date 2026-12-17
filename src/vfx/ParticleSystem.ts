@@ -39,6 +39,11 @@ export class ParticleSystem {
   private skidCursor = 0;
   private skidDummy = new THREE.Object3D();
 
+  // Leaking oil slick decal ring buffer ("that poor car is leaking all over the road!")
+  private readonly maxOils = 120;
+  private oilMesh: THREE.InstancedMesh;
+  private oilCursor = 0;
+
   constructor() {
     this.positions = new Float32Array(this.maxParticles * 3);
     this.colors = new Float32Array(this.maxParticles * 3);
@@ -120,12 +125,32 @@ export class ParticleSystem {
     });
     this.skidMesh = new THREE.InstancedMesh(skidGeo, skidMat, this.maxSkids);
     this.skidMesh.frustumCulled = false;
+
+    // Persistent glossy oil-slick decals
+    const oilGeo = new THREE.CircleGeometry(0.75, 10);
+    oilGeo.rotateX(-Math.PI / 2);
+    const oilMat = new THREE.MeshStandardMaterial({
+      color: 0x080a0f,
+      roughness: 0.06,
+      metalness: 0.72,
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+    });
+    this.oilMesh = new THREE.InstancedMesh(oilGeo, oilMat, this.maxOils);
+    this.oilMesh.frustumCulled = false;
+
     this.skidDummy.position.set(0, -9999, 0);
     this.skidDummy.updateMatrix();
     for (let i = 0; i < this.maxSkids; i++) {
       this.skidMesh.setMatrixAt(i, this.skidDummy.matrix);
     }
-    this.group.add(this.skidMesh);
+    for (let i = 0; i < this.maxOils; i++) {
+      this.oilMesh.setMatrixAt(i, this.skidDummy.matrix);
+    }
+    this.group.add(this.skidMesh, this.oilMesh);
   }
 
   private spawn(
@@ -236,13 +261,31 @@ export class ParticleSystem {
     this.skidCursor = (this.skidCursor + 1) % this.maxSkids;
   }
 
+  public stampOilSlick(x: number, z: number): void {
+    const y = getSurfaceHeight(x, z) + 0.04;
+    this.skidDummy.position.set(x, y, z);
+    this.skidDummy.rotation.set(0, Math.random() * Math.PI * 2, 0);
+    const sc = 0.7 + Math.random() * 0.85;
+    this.skidDummy.scale.set(sc, 1, sc * (0.7 + Math.random() * 0.6));
+    this.skidDummy.updateMatrix();
+    this.oilMesh.setMatrixAt(this.oilCursor, this.skidDummy.matrix);
+    this.oilMesh.instanceMatrix.needsUpdate = true;
+    this.oilCursor = (this.oilCursor + 1) % this.maxOils;
+  }
+
   public clearSkids(): void {
     this.skidDummy.position.set(0, -9999, 0);
+    this.skidDummy.rotation.set(0, 0, 0);
+    this.skidDummy.scale.set(1, 1, 1);
     this.skidDummy.updateMatrix();
     for (let i = 0; i < this.maxSkids; i++) {
       this.skidMesh.setMatrixAt(i, this.skidDummy.matrix);
     }
+    for (let i = 0; i < this.maxOils; i++) {
+      this.oilMesh.setMatrixAt(i, this.skidDummy.matrix);
+    }
     this.skidMesh.instanceMatrix.needsUpdate = true;
+    this.oilMesh.instanceMatrix.needsUpdate = true;
   }
 
   public update(dt: number): void {
