@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
   BAY_SHORELINE_X,
   BLOCK_STRIDE,
@@ -130,16 +131,36 @@ export class SanFranciscoLandmarks {
       coords.push({ x: px, y: getTerrainHeight(px, z), z });
     }
 
-    const trunkGeo = new THREE.CylinderGeometry(0.22, 0.36, 9.2, 6);
-    trunkGeo.translate(0, 4.6, 0);
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x735b46, roughness: 0.92 });
+    const trunkGeo = new THREE.CylinderGeometry(0.2, 0.36, 9.4, 7);
+    trunkGeo.translate(0, 4.7, 0);
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6b5745, roughness: 0.94 });
 
-    const frondGeo = new THREE.ConeGeometry(2.8, 1.5, 7);
-    frondGeo.scale(1, 0.65, 1);
-    frondGeo.translate(0, 9.4, 0);
+    // 8 realistic arching fanned Embarcadero palm fronds!
+    const frondParts: THREE.BufferGeometry[] = [];
+    for (let f = 0; f < 8; f++) {
+      const ang = (f / 8) * Math.PI * 2;
+      const blade = new THREE.PlaneGeometry(0.75, 3.4, 1, 3);
+      const pos = blade.attributes.position as THREE.BufferAttribute;
+      for (let v = 0; v < pos.count; v++) {
+        const py = pos.getY(v) + 1.7; // 0..3.4 from stem to tip
+        const t = py / 3.4;
+        // Arch upward then droop gracefully at tip
+        pos.setZ(v, Math.sin(t * Math.PI * 0.85) * 0.55 - t * t * 0.72);
+        // Taper frond tip to a point
+        pos.setX(v, pos.getX(v) * (1 - t * 0.75));
+      }
+      blade.computeVertexNormals();
+      blade.rotateX(Math.PI * 0.42);
+      blade.translate(0, 0, 1.55);
+      blade.rotateY(ang);
+      blade.translate(0, 9.25, 0);
+      frondParts.push(blade);
+    }
+    const frondGeo = mergeGeometries(frondParts, false)!;
+    frondParts.forEach((g) => g.dispose());
     const frondMat = new THREE.MeshStandardMaterial({
-      color: 0x2f7039,
-      roughness: 0.78,
+      color: 0x356235,
+      roughness: 0.82,
       side: THREE.DoubleSide,
     });
 

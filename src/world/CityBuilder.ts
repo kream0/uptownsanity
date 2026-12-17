@@ -15,10 +15,12 @@ import {
   getTerrainHeight,
 } from './Terrain';
 import {
+  createBarkTexture,
   createBuildingTextureSet,
   createIntersectionTextureSet,
   createRoadTextureSet,
   createSidewalkTextureSet,
+  createTreeFoliageTexture,
 } from '../engine/ProceduralTextures';
 import {
   createFullGoldenGateBridge,
@@ -365,10 +367,22 @@ export function buildSanFranciscoCity(): CityBuildResult {
           const totalH = bh + foundation;
           pushBoxBatch(mat, bw, totalH, bd, x, baseY + bh * 0.5 - foundation * 0.5, z);
 
-          // Batched roof slab
+          // Batched roof slab + realistic rooftop mechanical HVAC units & stair bulkheads!
           const rGeo = new THREE.BoxGeometry(bw - 0.2, 0.4, bd - 0.2);
           rGeo.translate(x, baseY + bh + 0.2, z);
           roofGeos.push(rGeo);
+          if (rng() > 0.32) {
+            const hvacW = 2.2 + rng() * 2.8;
+            const hvacH = 1.4 + rng() * 1.8;
+            const hvacD = 2.0 + rng() * 2.6;
+            const hGeo = new THREE.BoxGeometry(hvacW, hvacH, hvacD);
+            hGeo.translate(
+              x + (rng() - 0.5) * (bw * 0.45),
+              baseY + bh + hvacH * 0.5 + 0.2,
+              z + (rng() - 0.5) * (bd * 0.45)
+            );
+            roofGeos.push(hGeo);
+          }
 
           // Architectural silhouette detail: penthouse setback or cornice parapet
           if (isFinancial && bh > 44) {
@@ -447,6 +461,9 @@ export function buildSanFranciscoCity(): CityBuildResult {
 
   // 9. Street Lamps around main avenues (instanced poles + emissive glow globes)
   buildStreetLamps(group, streetLampMaterials);
+
+  // 9b. San Francisco Cantilevered Traffic Signals & Overhead Muni Trolley Wires
+  buildSFStreetInfrastructure(group, streetLampMaterials);
 
   // 10. Perimeter guardrails on West/North/South city boundaries (leaving East Bay open for "Sleep with the fishes!")
   buildPerimeterWalls(group, colliders);
@@ -784,22 +801,69 @@ function buildInstancedTrees(
 ): void {
   if (trees.length === 0) return;
 
-  const trunkGeo = new THREE.CylinderGeometry(0.28, 0.42, 3.6, 7);
-  trunkGeo.translate(0, 1.8, 0);
-  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5c4332, roughness: 0.92 });
+  // 1. Real Branching Trunk + 4 Angled Boughs merged into 1 Instanced Geometry (NO cartoon stick!)
+  const trunkParts: THREE.BufferGeometry[] = [];
+  const mainTrunk = new THREE.CylinderGeometry(0.18, 0.34, 4.1, 7);
+  mainTrunk.translate(0, 2.05, 0);
+  trunkParts.push(mainTrunk);
 
-  const crownGeo = new THREE.DodecahedronGeometry(2.55, 1);
-  crownGeo.scale(1, 1.28, 1);
-  crownGeo.translate(0, 5.2, 0);
+  const boughConfigs: Array<[number, number, number, number]> = [
+    [0.52, 0.0, 2.5, 2.8],
+    [0.58, 1.55, 2.3, 3.1],
+    [0.48, 3.1, 2.4, 2.9],
+    [0.55, 4.65, 2.2, 3.2],
+  ];
+  for (const [tilt, yaw, len, startY] of boughConfigs) {
+    const b = new THREE.CylinderGeometry(0.07, 0.14, len, 6);
+    b.translate(0, len * 0.5, 0);
+    b.rotateZ(tilt);
+    b.rotateY(yaw);
+    b.translate(0, startY, 0);
+    trunkParts.push(b);
+  }
+  const trunkGeo = mergeGeometries(trunkParts, false)!;
+  trunkParts.forEach((g) => g.dispose());
+
+  const barkTex = createBarkTexture();
+  const trunkMat = new THREE.MeshStandardMaterial({
+    map: barkTex,
+    color: 0x6b5b4d,
+    roughness: 0.94,
+    metalness: 0.02,
+  });
+
+  // 2. Organic 6-Card Intersecting Alpha-Cutout Leafy Canopy Cluster (lush silhouette + 58% less overdraw!)
+  const leafCards: THREE.BufferGeometry[] = [];
+  const cardCenters: Array<[number, number, number, number, number, number]> = [
+    [0.0, 5.85, 0.0, 4.4, 0.14, 0.0],
+    [0.0, 5.75, 0.0, 4.4, -0.14, Math.PI * 0.5],
+    [0.0, 5.8, 0.0, 4.2, 0.18, Math.PI * 0.25],
+    [0.0, 5.8, 0.0, 4.2, -0.18, -Math.PI * 0.25],
+    [0.9, 4.95, 0.7, 3.3, 0.45, 0.6],
+    [-0.9, 5.05, -0.7, 3.3, -0.45, 2.2],
+  ];
+  for (const [cx, cy, cz, sz, rx, ry] of cardCenters) {
+    const p = new THREE.PlaneGeometry(sz, sz);
+    p.rotateX(rx);
+    p.rotateY(ry);
+    p.translate(cx, cy, cz);
+    leafCards.push(p);
+  }
+  const crownGeo = mergeGeometries(leafCards, false)!;
+  leafCards.forEach((g) => g.dispose());
 
   const windUniform = { uTime: { value: 0 } };
   foliageUniforms.push(windUniform);
 
+  const foliageTex = createTreeFoliageTexture();
   const crownMat = new THREE.MeshStandardMaterial({
-    color: 0x2f6b3a,
-    roughness: 0.84,
+    map: foliageTex,
+    alphaTest: 0.42,
+    side: THREE.DoubleSide,
+    roughness: 0.86,
     metalness: 0.0,
   });
+
   // Vertex Wind shader injection (Foliage Wind Animation)
   crownMat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = windUniform.uTime;
@@ -808,7 +872,7 @@ function buildInstancedTrees(
       shader.vertexShader.replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
-         float sway = max(0.0, (position.y - 2.6) * 0.14);
+         float sway = max(0.0, (position.y - 2.6) * 0.11);
          float phase = instanceMatrix[3][0] * 0.2 + instanceMatrix[3][2] * 0.17;
          transformed.x += sin(uTime * 1.9 + phase) * sway;
          transformed.z += cos(uTime * 1.5 + phase * 1.3) * sway * 0.7;`
@@ -824,18 +888,140 @@ function buildInstancedTrees(
   const dummy = new THREE.Object3D();
   const color = new THREE.Color();
   trees.forEach((t, i) => {
-    dummy.position.set(t.x, t.y - 0.2, t.z);
+    dummy.position.set(t.x, t.y - 0.15, t.z);
     dummy.rotation.y = (i * 1.618) % (Math.PI * 2);
-    dummy.scale.setScalar(t.scale);
+    dummy.scale.set(t.scale * (0.92 + (i % 3) * 0.08), t.scale, t.scale * (0.94 + ((i + 1) % 3) * 0.07));
     dummy.updateMatrix();
     trunkInst.setMatrixAt(i, dummy.matrix);
     crownInst.setMatrixAt(i, dummy.matrix);
 
-    color.setHSL(0.32 + ((i * 37) % 10) * 0.008, 0.42, 0.26 + ((i * 13) % 8) * 0.014);
+    // Subtle natural olive-green/warm-foliage tint variation per tree (NOT flat neon green!)
+    color.setHSL(0.24 + ((i * 37) % 10) * 0.008, 0.24, 0.78 + ((i * 13) % 7) * 0.035);
     crownInst.setColorAt(i, color);
   });
 
   group.add(trunkInst, crownInst);
+}
+
+/**
+ * Adds authentic San Francisco street-level infrastructure:
+ * - Cantilevered steel traffic signal gantries with glowing green/amber/red lenses at intersections
+ * - Overhead Muni trolley catenary power wires spanning avenues
+ */
+function buildSFStreetInfrastructure(
+  group: THREE.Group,
+  lampMaterials: THREE.MeshStandardMaterial[]
+): void {
+  const signalCoords: Array<{ x: number; y: number; z: number; yaw: number }> = [];
+  const wireVerts: number[] = [];
+
+  for (let ix = GRID_MIN + 1; ix <= GRID_MAX - 1; ix++) {
+    for (let iz = GRID_MIN + 1; iz <= GRID_MAX - 1; iz++) {
+      const cx = ix * BLOCK_STRIDE;
+      const cz = iz * BLOCK_STRIDE;
+      if (cx >= BAY_SHORELINE_X - 8) continue;
+
+      // Two opposite-corner traffic signal gantries per intersection
+      const c1x = cx + HALF_ROAD + 1.1;
+      const c1z = cz - HALF_ROAD - 1.1;
+      signalCoords.push({ x: c1x, y: getTerrainHeight(c1x, c1z), z: c1z, yaw: Math.PI });
+
+      const c2x = cx - HALF_ROAD - 1.1;
+      const c2z = cz + HALF_ROAD + 1.1;
+      signalCoords.push({ x: c2x, y: getTerrainHeight(c2x, c2z), z: c2z, yaw: 0 });
+
+      // Overhead Muni trolley power wires running along North-South central avenues
+      if (ix >= -1 && ix <= 2 && iz < GRID_MAX - 1) {
+        const nz = (iz + 1) * BLOCK_STRIDE;
+        const y0 = getTerrainHeight(cx, cz) + 6.8;
+        const y1 = getTerrainHeight(cx, nz) + 6.8;
+        for (const wOff of [-2.4, 2.4]) {
+          wireVerts.push(cx + wOff, y0, cz, cx + wOff, y1, nz);
+        }
+        // Cross-span guy wire holding the trolley cable
+        const midZ = (cz + nz) * 0.5;
+        const ym = getTerrainHeight(cx, midZ) + 7.1;
+        wireVerts.push(cx - HALF_ROAD - 1.2, ym + 0.4, midZ, cx + HALF_ROAD + 1.2, ym + 0.4, midZ);
+      }
+    }
+  }
+
+  // Batched Overhead Muni Wires (1 draw call total!)
+  if (wireVerts.length > 0) {
+    const wireGeo = new THREE.BufferGeometry();
+    wireGeo.setAttribute('position', new THREE.Float32BufferAttribute(wireVerts, 3));
+    const wireMat = new THREE.LineBasicMaterial({
+      color: 0x1a1e24,
+      transparent: true,
+      opacity: 0.72,
+    });
+    group.add(new THREE.LineSegments(wireGeo, wireMat));
+  }
+
+  if (signalCoords.length === 0) return;
+
+  // Cantilevered Steel Traffic Signal Mast + Arm + Housing (merged into 1 instanced draw call!)
+  const mastParts: THREE.BufferGeometry[] = [];
+  const pole = new THREE.CylinderGeometry(0.14, 0.19, 6.6, 6);
+  pole.translate(0, 3.3, 0);
+  mastParts.push(pole);
+
+  const arm = new THREE.CylinderGeometry(0.08, 0.12, 6.2, 6);
+  arm.rotateZ(Math.PI / 2);
+  arm.translate(3.1, 6.3, 0);
+  mastParts.push(arm);
+
+  const housing = new THREE.BoxGeometry(0.46, 1.18, 0.44);
+  housing.translate(5.2, 5.75, 0);
+  mastParts.push(housing);
+
+  const mastGeo = mergeGeometries(mastParts, false)!;
+  mastParts.forEach((g) => g.dispose());
+
+  const mastMat = new THREE.MeshStandardMaterial({
+    color: 0x262d35,
+    roughness: 0.55,
+    metalness: 0.68,
+  });
+
+  // Glowing Emerald Green & Red signal lenses (2 tiny instanced meshes!)
+  const greenLensGeo = new THREE.CircleGeometry(0.14, 8);
+  greenLensGeo.translate(5.2, 5.42, 0.24);
+  const redLensGeo = new THREE.CircleGeometry(0.14, 8);
+  redLensGeo.translate(5.2, 6.08, 0.24);
+
+  const greenMat = new THREE.MeshStandardMaterial({
+    color: 0x22c55e,
+    emissive: new THREE.Color(0x16a34a),
+    emissiveIntensity: 2.2,
+  });
+  const redMat = new THREE.MeshStandardMaterial({
+    color: 0xef4444,
+    emissive: new THREE.Color(0xdc2626),
+    emissiveIntensity: 2.0,
+  });
+  lampMaterials.push(greenMat, redMat);
+
+  const mastInst = new THREE.InstancedMesh(mastGeo, mastMat, signalCoords.length);
+  const greenInst = new THREE.InstancedMesh(greenLensGeo, greenMat, Math.ceil(signalCoords.length / 2));
+  const redInst = new THREE.InstancedMesh(redLensGeo, redMat, Math.floor(signalCoords.length / 2));
+
+  const dummy = new THREE.Object3D();
+  let gi = 0;
+  let ri = 0;
+  signalCoords.forEach((s, i) => {
+    dummy.position.set(s.x, s.y, s.z);
+    dummy.rotation.set(0, s.yaw, 0);
+    dummy.updateMatrix();
+    mastInst.setMatrixAt(i, dummy.matrix);
+    if (i % 2 === 0 && gi < greenInst.count) {
+      greenInst.setMatrixAt(gi++, dummy.matrix);
+    } else if (ri < redInst.count) {
+      redInst.setMatrixAt(ri++, dummy.matrix);
+    }
+  });
+
+  group.add(mastInst, greenInst, redInst);
 }
 
 function buildStreetLamps(

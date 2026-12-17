@@ -189,40 +189,40 @@ interface TodConfig {
 
 const TOD_PRESETS: Record<TimeOfDay, TodConfig> = {
   golden: {
-    elevation: 13,
-    azimuth: -125,
-    turbidity: 6.5,
-    rayleigh: 2.3,
-    mieCoefficient: 0.006,
-    mieDirectionalG: 0.84,
-    kelvin: 3800,
-    lux: 48000,
-    sunIntensity: 3.3,
-    hemiSky: 0x87b4e0,
-    hemiGround: 0x5c4b3c,
-    hemiIntensity: 0.72,
-    fogColor: 0xd8b493,
-    fogBaseDensity: 0.0017,
-    tint: [1.04, 1.0, 0.94],
-    emissiveIntensity: 0.38,
+    elevation: 16,
+    azimuth: -132,
+    turbidity: 6.2,
+    rayleigh: 2.4,
+    mieCoefficient: 0.0065,
+    mieDirectionalG: 0.86,
+    kelvin: 3700,
+    lux: 54000,
+    sunIntensity: 4.3,
+    hemiSky: 0x7ba8d6,
+    hemiGround: 0x1d2128,
+    hemiIntensity: 0.44,
+    fogColor: 0xd9b38c,
+    fogBaseDensity: 0.0014,
+    tint: [1.05, 1.0, 0.93],
+    emissiveIntensity: 0.35,
     starsOpacity: 0.0,
     sunVisible: true,
   },
   noon: {
-    elevation: 54,
-    azimuth: -155,
-    turbidity: 3.2,
+    elevation: 52,
+    azimuth: -148,
+    turbidity: 3.0,
     rayleigh: 1.25,
     mieCoefficient: 0.004,
     mieDirectionalG: 0.78,
     kelvin: 5800,
     lux: 105000,
-    sunIntensity: 3.7,
-    hemiSky: 0xaad4ff,
-    hemiGround: 0x5f6368,
-    hemiIntensity: 0.85,
+    sunIntensity: 4.1,
+    hemiSky: 0x9bc8f5,
+    hemiGround: 0x262b33,
+    hemiIntensity: 0.54,
     fogColor: 0xb8cfe6,
-    fogBaseDensity: 0.0012,
+    fogBaseDensity: 0.0011,
     tint: [1.0, 1.0, 1.01],
     emissiveIntensity: 0.06,
     starsOpacity: 0.0,
@@ -343,7 +343,7 @@ export class RenderPipeline {
       this.settings.lensFx = false;
       this.settings.aaMode = 'off';
       this.settings.shadows = 'off';
-      this.settings.renderScale = 0.6;
+      this.settings.renderScale = 0.55;
     }
 
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2) * this.settings.renderScale);
@@ -623,13 +623,68 @@ export class RenderPipeline {
     u['sunPosition'].value.copy(srcU['sunPosition'].value);
     tempScene.add(skyClone);
 
+    // Dark asphalt lower hemisphere (essential for realistic automotive horizon reflection lines!)
+    const groundGeo = new THREE.CircleGeometry(380, 32);
+    groundGeo.rotateX(-Math.PI / 2);
+    const groundMat = new THREE.MeshBasicMaterial({ color: 0x101318 });
+    const groundDisc = new THREE.Mesh(groundGeo, groundMat);
+    groundDisc.position.y = -2;
+    tempScene.add(groundDisc);
+
+    // Silhouetted San Francisco urban skyline ring along the horizon for crisp clearcoat reflections
+    const buildingRingMat = new THREE.MeshBasicMaterial({
+      color: this.settings.tod === 'night' ? 0x0b1018 : 0x202630,
+    });
+    const litWindowMat = new THREE.MeshBasicMaterial({ color: 0xffd28a });
+    const disposables: Array<{ geometry: THREE.BufferGeometry; material: THREE.Material }> = [
+      { geometry: groundGeo, material: groundMat },
+    ];
+    for (let i = 0; i < 28; i++) {
+      const a = (i / 28) * Math.PI * 2;
+      const dist = 140;
+      const bh = 22 + ((i * 37) % 52);
+      const bw = 18 + ((i * 19) % 14);
+      const bg = new THREE.BoxGeometry(bw, bh, 8);
+      const bm = new THREE.Mesh(bg, buildingRingMat);
+      bm.position.set(Math.cos(a) * dist, bh * 0.5 - 2, Math.sin(a) * dist);
+      bm.lookAt(0, bh * 0.5 - 2, 0);
+      tempScene.add(bm);
+      disposables.push({ geometry: bg, material: buildingRingMat });
+
+      if (i % 3 === 0) {
+        const wg = new THREE.PlaneGeometry(bw * 0.5, bh * 0.35);
+        const wm = new THREE.Mesh(wg, litWindowMat);
+        wm.position.set(Math.cos(a) * (dist - 5), bh * 0.55, Math.sin(a) * (dist - 5));
+        wm.lookAt(0, bh * 0.55, 0);
+        tempScene.add(wm);
+        disposables.push({ geometry: wg, material: litWindowMat });
+      }
+    }
+
+    // Bright HDR solar specular hotspot so car paint & chrome catch crisp golden highlights!
+    if (this.settings.tod !== 'night') {
+      const sunDiskGeo = new THREE.SphereGeometry(22, 12, 12);
+      const sunDiskMat = new THREE.MeshBasicMaterial({
+        color: this.sunColor.clone().multiplyScalar(6.5),
+      });
+      const sunDisk = new THREE.Mesh(sunDiskGeo, sunDiskMat);
+      sunDisk.position.copy(this.sunDirection).multiplyScalar(280);
+      tempScene.add(sunDisk);
+      disposables.push({ geometry: sunDiskGeo, material: sunDiskMat });
+    }
+
     if (this.envRT) {
       this.envRT.dispose();
     }
-    this.envRT = this.pmrem.fromScene(tempScene, 0.04);
+    this.envRT = this.pmrem.fromScene(tempScene, 0.025);
     this.scene.environment = this.envRT.texture;
+    this.scene.environmentIntensity = this.settings.tod === 'night' ? 0.65 : 1.15;
+
     skyClone.geometry.dispose();
     skyClone.material.dispose();
+    for (const d of disposables) d.geometry.dispose();
+    buildingRingMat.dispose();
+    litWindowMat.dispose();
   }
 
   public updateFocusTarget(

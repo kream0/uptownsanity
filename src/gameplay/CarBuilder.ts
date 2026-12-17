@@ -164,9 +164,10 @@ function getContactShadowTexture(): THREE.CanvasTexture {
   c.width = 128;
   c.height = 128;
   const ctx = c.getContext('2d')!;
-  const g = ctx.createRadialGradient(64, 64, 14, 64, 64, 62);
-  g.addColorStop(0, 'rgba(0, 0, 0, 0.72)');
-  g.addColorStop(0.65, 'rgba(0, 0, 0, 0.36)');
+  const g = ctx.createRadialGradient(64, 64, 18, 64, 64, 62);
+  g.addColorStop(0, 'rgba(0, 0, 0, 0.92)');
+  g.addColorStop(0.55, 'rgba(0, 0, 0, 0.68)');
+  g.addColorStop(0.82, 'rgba(0, 0, 0, 0.24)');
   g.addColorStop(1, 'rgba(0, 0, 0, 0)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, 128, 128);
@@ -908,45 +909,48 @@ export function buildVehicleMesh(
   shadowPlane.position.y = 0.03;
   root.add(shadowPlane);
 
-  let primaryColor = 0x163827; // Authentic 1968 Bullitt Dark Highland Green
-  if (preset === 'interceptor') primaryColor = 0x141820;
-  if (preset === 'bus') primaryColor = 0xb91c1c;
-  if (preset === 'panoz') primaryColor = 0x1d3b8b;
-  if (preset === 'cab') primaryColor = 0xeab308;
-  if (preset === 'target') primaryColor = 0x9b1b1b; // Gloss Crimson Charger R/T
-  if (preset === 'traffic') primaryColor = colorOverride ?? 0xeab308;
+  let primaryColor = 0x0b2619; // Rich deep 1968 Bullitt Dark Highland Green metallic
+  if (preset === 'interceptor') primaryColor = 0x0e1218;
+  if (preset === 'bus') primaryColor = 0xa81919;
+  if (preset === 'panoz') primaryColor = 0x162f78;
+  if (preset === 'cab') primaryColor = 0xd9a106;
+  if (preset === 'target') primaryColor = 0x7f1116; // Deep gloss crimson Charger R/T
+  if (preset === 'traffic') primaryColor = colorOverride ?? 0xd9a106;
   if (colorOverride !== undefined && preset !== 'traffic') primaryColor = colorOverride;
 
   const paintMaterial = new THREE.MeshPhysicalMaterial({
     color: primaryColor,
-    metalness: preset === 'bus' ? 0.22 : preset === 'panoz' ? 0.78 : 0.62,
-    roughness: preset === 'bus' ? 0.32 : preset === 'panoz' ? 0.12 : 0.16,
+    metalness: preset === 'bus' ? 0.24 : preset === 'panoz' ? 0.84 : 0.72,
+    roughness: preset === 'bus' ? 0.28 : preset === 'panoz' ? 0.1 : 0.13,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.04,
-    iridescence: preset === 'panoz' ? 0.55 : 0.06,
+    clearcoatRoughness: 0.03,
+    iridescence: preset === 'panoz' ? 0.55 : 0.04,
     iridescenceIOR: 1.35,
-    envMapIntensity: 1.55,
+    envMapIntensity: 1.9,
   });
 
   const chromeMat = new THREE.MeshStandardMaterial({
-    color: 0xedf2f7,
-    metalness: 0.96,
-    roughness: 0.1,
+    color: 0xf4f7fa,
+    metalness: 0.98,
+    roughness: 0.05,
+    envMapIntensity: 2.2,
   });
 
   const darkTrimMat = new THREE.MeshStandardMaterial({
-    color: 0x121418,
-    roughness: 0.62,
-    metalness: 0.28,
+    color: 0x0e1014,
+    roughness: 0.55,
+    metalness: 0.3,
   });
 
   const glassMat = new THREE.MeshPhysicalMaterial({
-    color: 0x060b11,
-    metalness: 0.22,
-    roughness: 0.04,
+    color: 0x04080e,
+    metalness: 0.32,
+    roughness: 0.02,
     clearcoat: 1.0,
+    clearcoatRoughness: 0.02,
+    envMapIntensity: 2.2,
     transparent: true,
-    opacity: 0.94,
+    opacity: 0.92,
     side: THREE.DoubleSide,
   });
 

@@ -100,7 +100,9 @@ class UptownSanityGame {
     // Assemble San Francisco World
     this.pipeline.scene.add(this.city.group);
     this.pipeline.scene.add(this.water.mesh);
-    this.pipeline.scene.add(this.atmosphere.group);
+    if (!this.pipeline.isSoftwareGPU) {
+      this.pipeline.scene.add(this.atmosphere.group);
+    }
     this.pipeline.scene.add(this.landmarks.group);
     this.pipeline.scene.add(this.props.group);
     this.pipeline.scene.add(this.pedestrians.group);
@@ -1004,7 +1006,7 @@ class UptownSanityGame {
     }
 
     if (this.pipeline.isSoftwareGPU || renderMs > 120) {
-      window.setTimeout(() => requestAnimationFrame(this.loop), 420);
+      window.setTimeout(() => requestAnimationFrame(this.loop), 140);
     } else {
       requestAnimationFrame(this.loop);
     }
