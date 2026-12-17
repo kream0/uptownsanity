@@ -66,6 +66,18 @@ class UptownSanityGame {
     this.pipeline.scene.add(this.particles.group);
     this.pipeline.scene.add(this.gameFeel.compassArrow);
 
+    // Register city materials for 3-cascade CSM shadow blending
+    this.city.group.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (m instanceof THREE.MeshStandardMaterial || m instanceof THREE.MeshPhysicalMaterial) {
+            this.pipeline.lighting.setupMaterialForCSM(m);
+          }
+        }
+      }
+    });
+
     // Sync city emissive windows, streetlamps, and wet road roughness when lighting/weather changes
     this.pipeline.onEnvironmentChange((emissiveMult, wetness) => {
       this.wetness = wetness;
@@ -76,8 +88,8 @@ class UptownSanityGame {
         m.emissiveIntensity = Math.max(0.5, emissiveMult * 1.9);
       }
       for (const m of this.city.roadMaterials) {
-        m.roughness = THREE.MathUtils.lerp(0.84, 0.24, wetness);
-        m.metalness = THREE.MathUtils.lerp(0.08, 0.34, wetness);
+        m.roughness = THREE.MathUtils.lerp(0.84, 0.2, wetness);
+        m.metalness = THREE.MathUtils.lerp(0.08, 0.38, wetness);
       }
       if (this.player?.visual.headlightSpot) {
         this.player.visual.headlightSpot.intensity = emissiveMult > 1.0 ? 55 : 0;
@@ -113,6 +125,14 @@ class UptownSanityGame {
     this.hud.syncGraphicsControls(this.pipeline.settings);
     this.bindKeyboard();
     this.returnToMenu();
+    // Initial Reflection Probe & Spherical Harmonics GI capture on Embarcadero
+    if (!this.pipeline.isSoftwareGPU) {
+      this.pipeline.lighting.captureReflectionAndGIProbe(
+        this.pipeline.renderer,
+        this.player.pos,
+        this.player.visual.root
+      );
+    }
     this.loop();
   }
 
@@ -121,6 +141,10 @@ class UptownSanityGame {
       this.pipeline.scene.remove(this.player.visual.root);
     }
     const visual = buildVehicleMesh(preset, undefined, true);
+    if (!this.pipeline.isSoftwareGPU) {
+      visual.paintMaterial.envMap = this.pipeline.lighting.reflectionTexture;
+    }
+    this.pipeline.lighting.setupMaterialForCSM(visual.paintMaterial);
     this.player = new Vehicle(preset, visual);
     this.pipeline.scene.add(visual.root);
     this.audio.setVehicleProfile(preset === 'bus');
@@ -317,7 +341,7 @@ class UptownSanityGame {
     this.water.update(
       this.simClock,
       this.pipeline.sunDirection,
-      this.pipeline.sunLight.color,
+      this.pipeline.sunColor,
       this.pipeline.hemiLight.color,
       fog.color,
       fog.density
@@ -609,7 +633,8 @@ class UptownSanityGame {
       this.player.pos,
       dt,
       this.state === 'menu' ? 0 : speedNorm,
-      this.gameFeel.impactPulse
+      this.gameFeel.impactPulse,
+      this.player.visual.root
     );
 
     const stats = this.pipeline.render(rawDtMs);

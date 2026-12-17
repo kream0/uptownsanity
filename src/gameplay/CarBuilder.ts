@@ -117,6 +117,23 @@ export interface BuiltVehicleMesh {
   hoodMesh?: THREE.Mesh;
 }
 
+let _contactShadowTex: THREE.CanvasTexture | null = null;
+function getContactShadowTexture(): THREE.CanvasTexture {
+  if (_contactShadowTex) return _contactShadowTex;
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d')!;
+  const g = ctx.createRadialGradient(64, 64, 14, 64, 64, 62);
+  g.addColorStop(0, 'rgba(0, 0, 0, 0.78)');
+  g.addColorStop(0.62, 'rgba(0, 0, 0, 0.45)');
+  g.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  _contactShadowTex = new THREE.CanvasTexture(c);
+  return _contactShadowTex;
+}
+
 export function buildVehicleMesh(
   preset: VehiclePresetId,
   colorOverride?: number,
@@ -127,6 +144,21 @@ export function buildVehicleMesh(
   const bodyGroup = new THREE.Group();
   root.add(bodyGroup);
 
+  // Grounded Contact Shadow / Undercarriage AO micro-shadowing
+  const shadowPlane = new THREE.Mesh(
+    new THREE.PlaneGeometry(spec.width * 1.42, spec.length * 1.24),
+    new THREE.MeshBasicMaterial({
+      map: getContactShadowTexture(),
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    })
+  );
+  shadowPlane.rotation.x = -Math.PI / 2;
+  shadowPlane.position.y = 0.05;
+  root.add(shadowPlane);
+
   let primaryColor = 0x183d2c; // Bullitt Highland Green
   if (preset === 'interceptor') primaryColor = 0x161b22;
   if (preset === 'bus') primaryColor = 0xb91c1c;
@@ -136,10 +168,11 @@ export function buildVehicleMesh(
 
   const paintMaterial = new THREE.MeshPhysicalMaterial({
     color: primaryColor,
-    metalness: preset === 'bus' ? 0.25 : 0.62,
-    roughness: preset === 'bus' ? 0.34 : 0.22,
+    metalness: preset === 'bus' ? 0.25 : 0.68,
+    roughness: preset === 'bus' ? 0.34 : 0.19,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.08,
+    clearcoatRoughness: 0.06,
+    envMapIntensity: 1.4,
   });
 
   const trimMat = new THREE.MeshStandardMaterial({

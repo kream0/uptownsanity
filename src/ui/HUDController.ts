@@ -1,4 +1,6 @@
 import {
+  AAMode,
+  ColorGradePreset,
   FrameStats,
   GraphicsSettings,
   ShadowQuality,
@@ -75,9 +77,9 @@ export class HUDController {
   private perfMsEl = document.getElementById('perf-ms')!;
   private perfCallsEl = document.getElementById('perf-calls')!;
   private statFpsEl = document.getElementById('stat-fps')!;
-  private statMsEl = document.getElementById('stat-ms')!;
   private statDcEl = document.getElementById('stat-dc')!;
-  private statTrisEl = document.getElementById('stat-tris')!;
+  private statKelvinEl = document.getElementById('stat-kelvin')!;
+  private statLuxEl = document.getElementById('stat-lux')!;
 
   private btnAudio = document.getElementById('btn-toggle-audio') as HTMLButtonElement;
   private gfxTodSel = document.getElementById('gfx-tod') as HTMLSelectElement;
@@ -97,7 +99,6 @@ export class HUDController {
     onCameraChange: (mode: CameraMode) => void;
     onToggleAudio: () => boolean;
   }) {
-    // Vehicle picker
     document.querySelectorAll('#vehicle-picker .vehicle-card').forEach((btn) => {
       btn.addEventListener('click', () => {
         document
@@ -110,7 +111,6 @@ export class HUDController {
       });
     });
 
-    // Difficulty picker
     document.querySelectorAll('#difficulty-picker .seg-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         document
@@ -121,7 +121,6 @@ export class HUDController {
       });
     });
 
-    // Menu Time of Day picker
     document.querySelectorAll('#menu-tod-picker .seg-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         document
@@ -135,7 +134,6 @@ export class HUDController {
       });
     });
 
-    // Action CTAs
     document.getElementById('btn-start-mission')!.addEventListener('click', () => {
       callbacks.onStartMission({ ...this.config });
     });
@@ -149,7 +147,6 @@ export class HUDController {
       callbacks.onBackMenu();
     });
 
-    // HUD top-right buttons
     document.getElementById('btn-toggle-gfx')!.addEventListener('click', () => {
       this.toggleGraphicsDrawer();
     });
@@ -173,11 +170,31 @@ export class HUDController {
     (document.getElementById('gfx-fog') as HTMLInputElement).addEventListener('input', (e) => {
       callbacks.onGraphicsChange({ fogDensity: Number((e.target as HTMLInputElement).value) });
     });
+    (document.getElementById('gfx-shadows') as HTMLSelectElement).addEventListener('change', (e) => {
+      callbacks.onGraphicsChange({
+        shadows: (e.target as HTMLSelectElement).value as ShadowQuality,
+      });
+    });
+    (document.getElementById('gfx-gi') as HTMLInputElement).addEventListener('change', (e) => {
+      callbacks.onGraphicsChange({ giProbes: (e.target as HTMLInputElement).checked });
+    });
+    (document.getElementById('gfx-practical') as HTMLInputElement).addEventListener('change', (e) => {
+      callbacks.onGraphicsChange({ practicalLights: (e.target as HTMLInputElement).checked });
+    });
+    (document.getElementById('gfx-flare') as HTMLInputElement).addEventListener('change', (e) => {
+      callbacks.onGraphicsChange({ lensflare: (e.target as HTMLInputElement).checked });
+    });
     (document.getElementById('gfx-tonemap') as HTMLSelectElement).addEventListener('change', (e) => {
       callbacks.onGraphicsChange({ toneMap: (e.target as HTMLSelectElement).value as ToneMapMode });
     });
+    (document.getElementById('gfx-lut') as HTMLSelectElement).addEventListener('change', (e) => {
+      callbacks.onGraphicsChange({ colorGrade: (e.target as HTMLSelectElement).value as ColorGradePreset });
+    });
     (document.getElementById('gfx-exposure') as HTMLInputElement).addEventListener('input', (e) => {
       callbacks.onGraphicsChange({ exposure: Number((e.target as HTMLInputElement).value) / 100 });
+    });
+    (document.getElementById('gfx-autoexp') as HTMLInputElement).addEventListener('change', (e) => {
+      callbacks.onGraphicsChange({ autoExposure: (e.target as HTMLInputElement).checked });
     });
     (document.getElementById('gfx-bloom') as HTMLInputElement).addEventListener('change', (e) => {
       callbacks.onGraphicsChange({ bloom: (e.target as HTMLInputElement).checked });
@@ -188,13 +205,8 @@ export class HUDController {
     (document.getElementById('gfx-lens') as HTMLInputElement).addEventListener('change', (e) => {
       callbacks.onGraphicsChange({ lensFx: (e.target as HTMLInputElement).checked });
     });
-    (document.getElementById('gfx-smaa') as HTMLInputElement).addEventListener('change', (e) => {
-      callbacks.onGraphicsChange({ smaa: (e.target as HTMLInputElement).checked });
-    });
-    (document.getElementById('gfx-shadows') as HTMLSelectElement).addEventListener('change', (e) => {
-      callbacks.onGraphicsChange({
-        shadows: (e.target as HTMLSelectElement).value as ShadowQuality,
-      });
+    (document.getElementById('gfx-aa') as HTMLSelectElement).addEventListener('change', (e) => {
+      callbacks.onGraphicsChange({ aaMode: (e.target as HTMLSelectElement).value as AAMode });
     });
     (document.getElementById('gfx-scale') as HTMLSelectElement).addEventListener('change', (e) => {
       callbacks.onGraphicsChange({ renderScale: Number((e.target as HTMLSelectElement).value) });
@@ -253,13 +265,18 @@ export class HUDController {
     this.gfxTodSel.value = s.tod;
     (document.getElementById('gfx-weather') as HTMLSelectElement).value = s.weather;
     (document.getElementById('gfx-fog') as HTMLInputElement).value = String(s.fogDensity);
+    (document.getElementById('gfx-shadows') as HTMLSelectElement).value = s.shadows;
+    (document.getElementById('gfx-gi') as HTMLInputElement).checked = s.giProbes;
+    (document.getElementById('gfx-practical') as HTMLInputElement).checked = s.practicalLights;
+    (document.getElementById('gfx-flare') as HTMLInputElement).checked = s.lensflare;
     (document.getElementById('gfx-tonemap') as HTMLSelectElement).value = s.toneMap;
+    (document.getElementById('gfx-lut') as HTMLSelectElement).value = s.colorGrade;
     (document.getElementById('gfx-exposure') as HTMLInputElement).value = String(Math.round(s.exposure * 100));
+    (document.getElementById('gfx-autoexp') as HTMLInputElement).checked = s.autoExposure;
     (document.getElementById('gfx-bloom') as HTMLInputElement).checked = s.bloom;
     (document.getElementById('gfx-gtao') as HTMLInputElement).checked = s.gtao;
     (document.getElementById('gfx-lens') as HTMLInputElement).checked = s.lensFx;
-    (document.getElementById('gfx-smaa') as HTMLInputElement).checked = s.smaa;
-    (document.getElementById('gfx-shadows') as HTMLSelectElement).value = s.shadows;
+    (document.getElementById('gfx-aa') as HTMLSelectElement).value = s.aaMode;
     (document.getElementById('gfx-scale') as HTMLSelectElement).value = String(s.renderScale);
   }
 
@@ -270,7 +287,6 @@ export class HUDController {
     }
     this.countdownEl.classList.remove('hidden');
     this.countdownEl.textContent = text;
-    // Retrigger pop animation
     this.countdownEl.style.animation = 'none';
     void this.countdownEl.offsetWidth;
     this.countdownEl.style.animation = '';
@@ -347,9 +363,11 @@ export class HUDController {
     this.perfMsEl.textContent = `${data.stats.frameMs.toFixed(1)}ms`;
     this.perfCallsEl.textContent = `${data.stats.drawCalls} DC`;
 
-    this.statFpsEl.textContent = `${data.stats.fps}`;
-    this.statMsEl.textContent = `${data.stats.frameMs.toFixed(1)} ms`;
-    this.statDcEl.textContent = `${data.stats.drawCalls}`;
-    this.statTrisEl.textContent = `${(data.stats.triangles / 1000).toFixed(1)}k`;
+    this.statFpsEl.textContent = `${data.stats.fps} / ${data.stats.frameMs.toFixed(0)}ms`;
+    this.statDcEl.textContent = `${data.stats.drawCalls} / ${(data.stats.triangles / 1000).toFixed(0)}k`;
+    this.statKelvinEl.textContent = `${data.stats.kelvin}K`;
+    const luxStr = data.stats.lux >= 1000 ? `${(data.stats.lux / 1000).toFixed(0)}k` : String(data.stats.lux);
+    this.statLuxEl.textContent = `${luxStr} / EV${data.stats.ev100}`;
   }
 }
+

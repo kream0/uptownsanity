@@ -7,11 +7,15 @@ import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
 import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { FXAAShader } from 'three/examples/jsm/shaders/FXAAShader.js';
+import { LightingSystem, kelvinToColor } from './LightingSystem';
 
 export type TimeOfDay = 'golden' | 'noon' | 'dusk' | 'night';
 export type WeatherMode = 'clear' | 'foggy' | 'rain';
 export type ToneMapMode = 'agx' | 'aces' | 'reinhard';
 export type ShadowQuality = 'high' | 'med' | 'off';
+export type ColorGradePreset = 'standard' | 'bullitt68' | 'caligold' | 'baynoir';
+export type AAMode = 'smaa' | 'fxaa' | 'off';
 
 export interface GraphicsSettings {
   tod: TimeOfDay;
@@ -19,11 +23,16 @@ export interface GraphicsSettings {
   fogDensity: number; // 0..100
   toneMap: ToneMapMode;
   exposure: number; // 0.6..1.6
+  autoExposure: boolean;
+  colorGrade: ColorGradePreset;
   bloom: boolean;
   gtao: boolean;
   lensFx: boolean;
-  smaa: boolean;
+  aaMode: AAMode;
   shadows: ShadowQuality;
+  giProbes: boolean;
+  practicalLights: boolean;
+  lensflare: boolean;
   renderScale: number; // 0.7..1.0
 }
 
@@ -32,17 +41,23 @@ export interface FrameStats {
   frameMs: number;
   drawCalls: number;
   triangles: number;
+  kelvin: number;
+  lux: number;
+  ev100: number;
 }
 
 const CinematicLensShader = {
   uniforms: {
     tDiffuse: { value: null },
+    uResolution: { value: new THREE.Vector2(1280, 720) },
     uSpeed: { value: 0.0 },
     uImpact: { value: 0.0 },
     uTime: { value: 0.0 },
     uVignette: { value: 0.34 },
-    uGrain: { value: 0.032 },
+    uGrain: { value: 0.028 },
+    uSharpen: { value: 0.22 },
     uTint: { value: new THREE.Vector3(1.02, 1.0, 0.96) },
+    uGradeMode: { value: 0 }, // 0=standard, 1=bullitt68, 2=caligold, 3=baynoir
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -53,12 +68,15 @@ const CinematicLensShader = {
   `,
   fragmentShader: /* glsl */ `
     uniform sampler2D tDiffuse;
+    uniform vec2 uResolution;
     uniform float uSpeed;
     uniform float uImpact;
     uniform float uTime;
     uniform float uVignette;
     uniform float uGrain;
+    uniform float uSharpen;
     uniform vec3 uTint;
+    uniform int uGradeMode;
     varying vec2 vUv;
 
     float hash12(vec2 p) {
@@ -67,13 +85,34 @@ const CinematicLensShader = {
       return fract((p3.x + p3.y) * p3.z);
     }
 
+    vec3 applyColorGrade(vec3 c, int mode) {
+      float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+      if (mode == 1) {
+        // Bullitt '68 Film LUT: cool cyan shadows, warm tungsten highlights, filmic contrast
+        vec3 shadows = vec3(0.92, 0.99, 1.04);
+        vec3 highs = vec3(1.08, 1.01, 0.91);
+        c *= mix(shadows, highs, smoothstep(0.15, 0.8, lum));
+        c = mix(vec3(lum), c, 1.08);
+      } else if (mode == 2) {
+        // California Gold LUT: rich amber warmth & lifted golden midtones
+        c *= vec3(1.08, 1.02, 0.88);
+        c = mix(vec3(lum), c, 1.18);
+      } else if (mode == 3) {
+        // Bay Noir LUT: moody desaturated steel-blue shadows + punchy crimson/amber highlights
+        vec3 mono = vec3(lum) * vec3(0.92, 0.96, 1.06);
+        float hotMask = smoothstep(0.35, 0.85, c.r - max(c.g, c.b) * 0.65);
+        c = mix(mono, c * 1.15, 0.25 + hotMask * 0.75);
+      }
+      return c;
+    }
+
     void main() {
       vec2 center = vec2(0.5, 0.48);
       vec2 dir = vUv - center;
       float dist = length(dir);
 
-      // Speed-reactive radial motion blur (edges streak at high speed)
-      float blurAmt = clamp(uSpeed * 0.011, 0.0, 0.014) * smoothstep(0.18, 0.85, dist);
+      // Speed-reactive radial motion blur
+      float blurAmt = clamp(uSpeed * 0.011, 0.0, 0.015) * smoothstep(0.18, 0.85, dist);
       vec3 col = texture2D(tDiffuse, vUv).rgb;
       if (blurAmt > 0.0005) {
         vec3 acc = col * 0.40;
@@ -81,10 +120,19 @@ const CinematicLensShader = {
         acc += texture2D(tDiffuse, vUv - dir * blurAmt * 0.90).rgb * 0.20;
         acc += texture2D(tDiffuse, vUv - dir * blurAmt * 1.40).rgb * 0.15;
         col = acc;
+      } else if (uSharpen > 0.01) {
+        // Contrast Adaptive Sharpening (CAS-style unsharp mask)
+        vec2 px = 1.0 / uResolution;
+        vec3 n = texture2D(tDiffuse, vUv + vec2(0.0, px.y)).rgb;
+        vec3 s = texture2D(tDiffuse, vUv - vec2(0.0, px.y)).rgb;
+        vec3 e = texture2D(tDiffuse, vUv + vec2(px.x, 0.0)).rgb;
+        vec3 w = texture2D(tDiffuse, vUv - vec2(px.x, 0.0)).rgb;
+        vec3 avg = (n + s + e + w) * 0.25;
+        col += (col - avg) * uSharpen;
       }
 
       // Subtle Chromatic Aberration (amplified on speed & collision impact)
-      float ca = (0.0009 + uSpeed * 0.0018 + uImpact * 0.008) * smoothstep(0.25, 0.9, dist);
+      float ca = (0.0008 + uSpeed * 0.0018 + uImpact * 0.009) * smoothstep(0.25, 0.9, dist);
       if (ca > 0.0003) {
         float r = texture2D(tDiffuse, vUv + dir * ca).r;
         float b = texture2D(tDiffuse, vUv - dir * ca).b;
@@ -92,8 +140,15 @@ const CinematicLensShader = {
         col.b = mix(col.b, b, 0.65);
       }
 
-      // White balance / color grading tint
+      // Subtle horizontal anamorphic streak on super-bright HDR highlights (sun / headlights / sparks)
+      vec2 pxStep = vec2(5.0 / uResolution.x, 0.0);
+      vec3 hL = max(texture2D(tDiffuse, vUv - pxStep * 2.5).rgb - vec3(1.15), vec3(0.0));
+      vec3 hR = max(texture2D(tDiffuse, vUv + pxStep * 2.5).rgb - vec3(1.15), vec3(0.0));
+      col += (hL + hR) * vec3(0.18, 0.22, 0.34);
+
+      // White balance + selectable Color Grading LUT
       col *= uTint;
+      col = applyColorGrade(col, uGradeMode);
 
       // Vignette
       float vig = smoothstep(0.95, 0.34, dist);
@@ -115,7 +170,8 @@ interface TodConfig {
   rayleigh: number;
   mieCoefficient: number;
   mieDirectionalG: number;
-  sunColor: number;
+  kelvin: number;
+  lux: number;
   sunIntensity: number;
   hemiSky: number;
   hemiGround: number;
@@ -125,6 +181,7 @@ interface TodConfig {
   tint: [number, number, number];
   emissiveIntensity: number;
   starsOpacity: number;
+  sunVisible: boolean;
 }
 
 const TOD_PRESETS: Record<TimeOfDay, TodConfig> = {
@@ -135,16 +192,18 @@ const TOD_PRESETS: Record<TimeOfDay, TodConfig> = {
     rayleigh: 2.3,
     mieCoefficient: 0.006,
     mieDirectionalG: 0.84,
-    sunColor: 0xffc88a,
-    sunIntensity: 3.4,
+    kelvin: 3800,
+    lux: 48000,
+    sunIntensity: 3.3,
     hemiSky: 0x87b4e0,
     hemiGround: 0x5c4b3c,
     hemiIntensity: 0.72,
     fogColor: 0xd8b493,
-    fogBaseDensity: 0.0018,
+    fogBaseDensity: 0.0017,
     tint: [1.04, 1.0, 0.94],
-    emissiveIntensity: 0.35,
+    emissiveIntensity: 0.38,
     starsOpacity: 0.0,
+    sunVisible: true,
   },
   noon: {
     elevation: 54,
@@ -153,16 +212,18 @@ const TOD_PRESETS: Record<TimeOfDay, TodConfig> = {
     rayleigh: 1.25,
     mieCoefficient: 0.004,
     mieDirectionalG: 0.78,
-    sunColor: 0xfff6e8,
-    sunIntensity: 3.8,
+    kelvin: 5800,
+    lux: 105000,
+    sunIntensity: 3.7,
     hemiSky: 0xaad4ff,
     hemiGround: 0x5f6368,
     hemiIntensity: 0.85,
     fogColor: 0xb8cfe6,
     fogBaseDensity: 0.0012,
     tint: [1.0, 1.0, 1.01],
-    emissiveIntensity: 0.05,
+    emissiveIntensity: 0.06,
     starsOpacity: 0.0,
+    sunVisible: true,
   },
   dusk: {
     elevation: 3.2,
@@ -171,16 +232,18 @@ const TOD_PRESETS: Record<TimeOfDay, TodConfig> = {
     rayleigh: 3.4,
     mieCoefficient: 0.011,
     mieDirectionalG: 0.88,
-    sunColor: 0xff8552,
-    sunIntensity: 2.1,
+    kelvin: 3100,
+    lux: 9500,
+    sunIntensity: 2.0,
     hemiSky: 0x4b5c8a,
     hemiGround: 0x2c242b,
-    hemiIntensity: 0.55,
+    hemiIntensity: 0.56,
     fogColor: 0x7c6878,
-    fogBaseDensity: 0.0028,
+    fogBaseDensity: 0.0026,
     tint: [1.03, 0.97, 1.02],
-    emissiveIntensity: 1.35,
+    emissiveIntensity: 1.45,
     starsOpacity: 0.45,
+    sunVisible: true,
   },
   night: {
     elevation: -2.0,
@@ -189,16 +252,18 @@ const TOD_PRESETS: Record<TimeOfDay, TodConfig> = {
     rayleigh: 0.5,
     mieCoefficient: 0.005,
     mieDirectionalG: 0.7,
-    sunColor: 0x8cb4f5,
+    kelvin: 7800,
+    lux: 180,
     sunIntensity: 0.85,
     hemiSky: 0x223352,
     hemiGround: 0x111419,
-    hemiIntensity: 0.42,
+    hemiIntensity: 0.44,
     fogColor: 0x111927,
-    fogBaseDensity: 0.0029,
+    fogBaseDensity: 0.0028,
     tint: [0.94, 0.98, 1.07],
-    emissiveIntensity: 2.2,
+    emissiveIntensity: 2.4,
     starsOpacity: 0.95,
+    sunVisible: false,
   },
 };
 
@@ -206,10 +271,11 @@ export class RenderPipeline {
   public readonly renderer: THREE.WebGLRenderer;
   public readonly scene: THREE.Scene;
   public readonly camera: THREE.PerspectiveCamera;
-  public readonly sunLight: THREE.DirectionalLight;
-  public readonly hemiLight: THREE.HemisphereLight;
   public readonly sky: Sky;
+  public readonly lighting: LightingSystem;
   public readonly sunDirection = new THREE.Vector3();
+  public readonly sunColor = new THREE.Color(0xffc88a);
+  public readonly isSoftwareGPU: boolean;
 
   private composer: EffectComposer;
   private renderPass: RenderPass;
@@ -218,6 +284,7 @@ export class RenderPipeline {
   private lensPass: ShaderPass;
   private outputPass: OutputPass;
   private smaaPass: SMAAPass;
+  private fxaaPass: ShaderPass;
 
   private pmrem: THREE.PMREMGenerator;
   private envRT: THREE.WebGLRenderTarget | null = null;
@@ -225,6 +292,7 @@ export class RenderPipeline {
   private rainMesh: THREE.LineSegments;
   private rainPositions: Float32Array;
   private rainEnabled = false;
+  private adaptedExposure = 1.08;
 
   public settings: GraphicsSettings = {
     tod: 'golden',
@@ -232,11 +300,16 @@ export class RenderPipeline {
     fogDensity: 28,
     toneMap: 'agx',
     exposure: 1.08,
+    autoExposure: true,
+    colorGrade: 'standard',
     bloom: true,
     gtao: false,
     lensFx: true,
-    smaa: true,
+    aaMode: 'smaa',
     shadows: 'high',
+    giProbes: true,
+    practicalLights: true,
+    lensflare: true,
     renderScale: 1.0,
   };
 
@@ -252,16 +325,17 @@ export class RenderPipeline {
     });
     this.renderer.info.autoReset = false;
 
-    // Detect software WebGL rasterizers (e.g. SwiftShader / llvmpipe) to use responsive Render Graph defaults
     const gl = this.renderer.getContext();
     const dbg = gl.getExtension('WEBGL_debug_renderer_info');
     const rendererStr = dbg
       ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL))
       : String(gl.getParameter(gl.RENDERER));
-    if (/swiftshader|llvmpipe|software|mesa offscreen|basic render/i.test(rendererStr)) {
+    this.isSoftwareGPU = /swiftshader|llvmpipe|software|mesa offscreen|basic render/i.test(rendererStr);
+
+    if (this.isSoftwareGPU) {
       this.settings.bloom = false;
       this.settings.lensFx = false;
-      this.settings.smaa = false;
+      this.settings.aaMode = 'off';
       this.settings.shadows = 'med';
       this.settings.renderScale = 0.7;
     }
@@ -275,7 +349,7 @@ export class RenderPipeline {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.FogExp2(0xd8b493, 0.0018);
+    this.scene.fog = new THREE.FogExp2(0xd8b493, 0.0017);
 
     this.camera = new THREE.PerspectiveCamera(
       62,
@@ -293,26 +367,9 @@ export class RenderPipeline {
     this.stars = this.createStarField();
     this.scene.add(this.stars);
 
-    // Sky Light / Spherical Harmonics Hemisphere Fill
-    this.hemiLight = new THREE.HemisphereLight(0x87b4e0, 0x5c4b3c, 0.72);
-    this.scene.add(this.hemiLight);
-
-    // Primary Shadow-Casting Sun / Moon Light
-    this.sunLight = new THREE.DirectionalLight(0xffc88a, 3.4);
-    this.sunLight.castShadow = this.settings.shadows !== 'off';
+    // AAA LightingSystem: CSM + SH LightProbe GI + Reflection Probe + LTC Area Lights + Practical Lamps + Sun Lensflare
     const initShadowSize = this.settings.shadows === 'high' ? 2048 : 1024;
-    this.sunLight.shadow.mapSize.set(initShadowSize, initShadowSize);
-    this.sunLight.shadow.camera.near = 10;
-    this.sunLight.shadow.camera.far = 420;
-    const d = 115;
-    this.sunLight.shadow.camera.left = -d;
-    this.sunLight.shadow.camera.right = d;
-    this.sunLight.shadow.camera.top = d;
-    this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.00045;
-    this.sunLight.shadow.normalBias = 0.04;
-    this.scene.add(this.sunLight);
-    this.scene.add(this.sunLight.target);
+    this.lighting = new LightingSystem(this.scene, this.camera, initShadowSize, this.isSoftwareGPU);
 
     // Rain particle system
     const { lines, positions } = this.createRainSystem();
@@ -344,7 +401,7 @@ export class RenderPipeline {
 
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(width, height),
-      0.34,
+      0.32,
       0.55,
       1.05
     );
@@ -352,6 +409,7 @@ export class RenderPipeline {
     this.composer.addPass(this.bloomPass);
 
     this.lensPass = new ShaderPass(CinematicLensShader);
+    this.lensPass.uniforms['uResolution'].value.set(width, height);
     this.lensPass.enabled = this.settings.lensFx;
     this.composer.addPass(this.lensPass);
 
@@ -359,11 +417,20 @@ export class RenderPipeline {
     this.composer.addPass(this.outputPass);
 
     this.smaaPass = new SMAAPass(width, height);
-    this.smaaPass.enabled = this.settings.smaa;
+    this.smaaPass.enabled = this.settings.aaMode === 'smaa';
     this.composer.addPass(this.smaaPass);
+
+    this.fxaaPass = new ShaderPass(FXAAShader);
+    this.fxaaPass.uniforms['resolution'].value.set(1 / width, 1 / height);
+    this.fxaaPass.enabled = this.settings.aaMode === 'fxaa';
+    this.composer.addPass(this.fxaaPass);
 
     this.applySettings(this.settings);
     window.addEventListener('resize', this.handleResize);
+  }
+
+  public get hemiLight(): THREE.HemisphereLight {
+    return this.lighting.hemiLight;
   }
 
   public onEnvironmentChange(cb: (emissiveMult: number, wetness: number) => void): void {
@@ -436,25 +503,27 @@ export class RenderPipeline {
     } else {
       this.renderer.toneMapping = THREE.ReinhardToneMapping;
     }
+    this.adaptedExposure = this.settings.exposure;
     this.renderer.toneMappingExposure = this.settings.exposure;
 
-    // Passes
+    // Post-Processing Passes
     this.bloomPass.enabled = this.settings.bloom;
     this.gtaoPass.enabled = this.settings.gtao;
-    this.lensPass.enabled = this.settings.lensFx;
-    this.smaaPass.enabled = this.settings.smaa;
+    this.lensPass.enabled = this.settings.lensFx || this.settings.colorGrade !== 'standard';
+    this.smaaPass.enabled = this.settings.aaMode === 'smaa';
+    this.fxaaPass.enabled = this.settings.aaMode === 'fxaa';
 
-    // Shadows
-    if (partial.shadows && partial.shadows !== prevShadows) {
-      if (this.settings.shadows === 'off') {
-        this.sunLight.castShadow = false;
-      } else {
-        this.sunLight.castShadow = true;
-        const size = this.settings.shadows === 'high' ? 2048 : 1024;
-        this.sunLight.shadow.mapSize.set(size, size);
-        this.sunLight.shadow.map?.dispose();
-        this.sunLight.shadow.map = null;
-      }
+    const gradeMap: Record<ColorGradePreset, number> = {
+      standard: 0,
+      bullitt68: 1,
+      caligold: 2,
+      baynoir: 3,
+    };
+    this.lensPass.uniforms['uGradeMode'].value = gradeMap[this.settings.colorGrade];
+
+    // Shadows (CSM)
+    if (partial.shadows !== undefined && partial.shadows !== prevShadows) {
+      this.lighting.setShadowQuality(this.settings.shadows);
     }
 
     // Atmosphere, Sky & IBL
@@ -470,19 +539,28 @@ export class RenderPipeline {
     this.sunDirection.setFromSphericalCoords(1, phi, theta);
     skyUniforms['sunPosition'].value.copy(this.sunDirection);
 
-    // At night, position moon high in sky for moonlight shadows
     if (this.settings.tod === 'night') {
       this.sunDirection.set(-0.4, 0.72, -0.56).normalize();
     }
 
-    this.sunLight.color.setHex(preset.sunColor);
+    this.sunColor.copy(kelvinToColor(preset.kelvin));
     const weatherSunMult =
       this.settings.weather === 'rain' ? 0.55 : this.settings.weather === 'foggy' ? 0.75 : 1.0;
-    this.sunLight.intensity = preset.sunIntensity * weatherSunMult;
 
-    this.hemiLight.color.setHex(preset.hemiSky);
-    this.hemiLight.groundColor.setHex(preset.hemiGround);
-    this.hemiLight.intensity = preset.hemiIntensity;
+    this.lighting.setGIEnabled(this.settings.giProbes);
+    this.lighting.setPracticalLightsEnabled(this.settings.practicalLights, preset.emissiveIntensity);
+    this.lighting.setLensflareEnabled(this.settings.lensflare, preset.sunVisible && this.settings.weather === 'clear');
+    this.lighting.configureAtmosphere({
+      sunDir: this.sunDirection,
+      kelvin: preset.kelvin,
+      sunIntensity: preset.sunIntensity * weatherSunMult,
+      lux: Math.round(preset.lux * weatherSunMult),
+      hemiSky: preset.hemiSky,
+      hemiGround: preset.hemiGround,
+      hemiIntensity: preset.hemiIntensity,
+      emissiveMult: preset.emissiveIntensity,
+      sunVisible: preset.sunVisible && this.settings.weather === 'clear',
+    });
 
     // Fog density combined with weather preset
     const fogMult =
@@ -496,15 +574,12 @@ export class RenderPipeline {
     );
     fog.density = preset.fogBaseDensity * fogMult * sliderFactor;
 
-    // Stars & Lens tint
     (this.stars.material as THREE.PointsMaterial).opacity = preset.starsOpacity;
     this.lensPass.uniforms['uTint'].value.set(...preset.tint);
 
-    // Rain visibility & road wetness
     this.rainEnabled = this.settings.weather === 'rain';
     this.rainMesh.visible = this.rainEnabled;
 
-    // Regenerate PMREM HDRI IBL environment when TOD changes or first initialized
     if (!this.envRT || partial.tod !== undefined || prevTod !== this.settings.tod) {
       this.rebuildEnvironmentIBL();
     }
@@ -513,7 +588,8 @@ export class RenderPipeline {
       this.handleResize();
     }
 
-    const wetness = this.settings.weather === 'rain' ? 1.0 : this.settings.weather === 'foggy' ? 0.25 : 0.0;
+    const wetness =
+      this.settings.weather === 'rain' ? 1.0 : this.settings.weather === 'foggy' ? 0.25 : 0.0;
     for (const cb of this.onEnvironmentChangedCallbacks) {
       cb(preset.emissiveIntensity, wetness);
     }
@@ -541,19 +617,36 @@ export class RenderPipeline {
     skyClone.material.dispose();
   }
 
-  public updateFocusTarget(targetPos: THREE.Vector3, dt: number, speedNorm: number, impactAmount: number): void {
-    // Snap shadow frustum center to 2m world grid to eliminate shadow edge shimmer
-    const snap = 2.0;
-    const sx = Math.round(targetPos.x / snap) * snap;
-    const sy = Math.round(targetPos.y / snap) * snap;
-    const sz = Math.round(targetPos.z / snap) * snap;
-
-    this.sunLight.target.position.set(sx, sy, sz);
-    this.sunLight.position.set(
-      sx + this.sunDirection.x * 165,
-      sy + Math.max(this.sunDirection.y, 0.22) * 165,
-      sz + this.sunDirection.z * 165
+  public updateFocusTarget(
+    targetPos: THREE.Vector3,
+    dt: number,
+    speedNorm: number,
+    impactAmount: number,
+    heroCarRoot?: THREE.Object3D
+  ): void {
+    // Update CSM, Pooled Streetlamps, Lensflare, and periodic live Reflection/GI Probe
+    this.lighting.update(
+      dt,
+      this.renderer,
+      targetPos,
+      this.sunDirection,
+      heroCarRoot,
+      !this.isSoftwareGPU
     );
+
+    // Subtle Auto-Exposure / Eye Adaptation (EV100): opens aperture in skyscraper canyons, stops down on sunlit bayfront!
+    if (this.settings.autoExposure) {
+      const inFinancialCanyon =
+        targetPos.x > 40 && targetPos.x < 195 && Math.abs(targetPos.z) < 110;
+      const canyonBoost = inFinancialCanyon ? 1.12 : 0.98;
+      const targetExp = this.settings.exposure * canyonBoost;
+      this.adaptedExposure = THREE.MathUtils.lerp(
+        this.adaptedExposure,
+        targetExp,
+        Math.min(1, dt * 1.4)
+      );
+      this.renderer.toneMappingExposure = this.adaptedExposure;
+    }
 
     // Update lens shader uniforms
     this.lensPass.uniforms['uSpeed'].value = THREE.MathUtils.lerp(
@@ -593,7 +686,12 @@ export class RenderPipeline {
     this.renderer.info.reset();
 
     const usePost =
-      this.settings.bloom || this.settings.gtao || this.settings.lensFx || this.settings.smaa;
+      this.settings.bloom ||
+      this.settings.gtao ||
+      this.settings.lensFx ||
+      this.settings.colorGrade !== 'standard' ||
+      this.settings.aaMode !== 'off';
+
     if (usePost) {
       this.composer.render();
     } else {
@@ -601,11 +699,15 @@ export class RenderPipeline {
     }
 
     const info = this.renderer.info.render;
+    const ev100 = Math.log2(Math.max(1, this.lighting.currentLux) / 2.5);
     return {
       fps: Math.round(1000 / Math.max(1, this.smoothedFrameMs)),
       frameMs: Number(this.smoothedFrameMs.toFixed(1)),
       drawCalls: info.calls,
       triangles: info.triangles,
+      kelvin: this.lighting.currentKelvin,
+      lux: this.lighting.currentLux,
+      ev100: Number(ev100.toFixed(1)),
     };
   }
 
@@ -615,11 +717,15 @@ export class RenderPipeline {
     const scale = this.settings.renderScale;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    this.lighting.updateFrustums();
 
     const pr = Math.min(window.devicePixelRatio, 2) * scale;
     this.renderer.setPixelRatio(pr);
     this.renderer.setSize(w, h, false);
     this.composer.setPixelRatio(pr);
     this.composer.setSize(w, h);
+
+    this.lensPass.uniforms['uResolution'].value.set(w, h);
+    this.fxaaPass.uniforms['resolution'].value.set(1 / (w * pr), 1 / (h * pr));
   };
 }

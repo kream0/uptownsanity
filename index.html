@@ -147,7 +147,7 @@
       <aside id="gfx-drawer" class="gfx-drawer hidden" aria-label="Graphics Engine Settings">
         <div class="drawer-header">
           <div>
-            <div class="drawer-kicker">ITERATIVE RENDER PIPELINE &middot; MVP v0.1</div>
+            <div class="drawer-kicker">ITERATIVE RENDER PIPELINE &middot; v0.2 CSM+GI</div>
             <h2>GRAPHICS &amp; ENGINE</h2>
           </div>
           <button id="btn-close-gfx" class="close-btn" type="button" aria-label="Close panel">&times;</button>
@@ -180,7 +180,31 @@
           </section>
 
           <section class="gfx-group">
-            <h3>Tone Mapping &amp; Post-Processing</h3>
+            <h3>Lighting, GI &amp; Reflections</h3>
+            <label class="gfx-row">
+              <span>CSM Shadows</span>
+              <select id="gfx-shadows">
+                <option value="high" selected>CSM 3-Split High (2048)</option>
+                <option value="med">CSM Soft Med (1024)</option>
+                <option value="off">Off</option>
+              </select>
+            </label>
+            <label class="gfx-toggle">
+              <input id="gfx-gi" type="checkbox" checked />
+              <span>SH LightProbe GI &amp; Bounce Fill</span>
+            </label>
+            <label class="gfx-toggle">
+              <input id="gfx-practical" type="checkbox" checked />
+              <span>Streamed Practical Streetlamps &amp; LTC</span>
+            </label>
+            <label class="gfx-toggle">
+              <input id="gfx-flare" type="checkbox" checked />
+              <span>Physical Sun Anamorphic Lensflare</span>
+            </label>
+          </section>
+
+          <section class="gfx-group">
+            <h3>Tone Mapping, LUTs &amp; Post-FX</h3>
             <label class="gfx-row">
               <span>Tone Mapper</span>
               <select id="gfx-tonemap">
@@ -190,8 +214,21 @@
               </select>
             </label>
             <label class="gfx-row">
+              <span>Color Grading LUT</span>
+              <select id="gfx-lut">
+                <option value="standard" selected>Natural Neutral</option>
+                <option value="bullitt68">Bullitt '68 Film</option>
+                <option value="caligold">California Gold</option>
+                <option value="baynoir">Bay Noir</option>
+              </select>
+            </label>
+            <label class="gfx-row">
               <span>EV Exposure</span>
               <input id="gfx-exposure" type="range" min="60" max="160" value="108" />
+            </label>
+            <label class="gfx-toggle">
+              <input id="gfx-autoexp" type="checkbox" checked />
+              <span>Auto-Exposure / Eye Adaptation</span>
             </label>
             <label class="gfx-toggle">
               <input id="gfx-bloom" type="checkbox" checked />
@@ -203,24 +240,20 @@
             </label>
             <label class="gfx-toggle">
               <input id="gfx-lens" type="checkbox" checked />
-              <span>Speed Motion Blur, Vignette &amp; Grain</span>
+              <span>Motion Blur, CAS Sharpen, Vignette</span>
             </label>
-            <label class="gfx-toggle">
-              <input id="gfx-smaa" type="checkbox" checked />
-              <span>SMAA Anti-Aliasing</span>
+            <label class="gfx-row">
+              <span>Anti-Aliasing</span>
+              <select id="gfx-aa">
+                <option value="smaa" selected>SMAA</option>
+                <option value="fxaa">FXAA</option>
+                <option value="off">MSAA Direct</option>
+              </select>
             </label>
           </section>
 
           <section class="gfx-group">
-            <h3>Shadows, Camera &amp; Performance</h3>
-            <label class="gfx-row">
-              <span>Shadow Quality</span>
-              <select id="gfx-shadows">
-                <option value="high" selected>PCF Soft High (2048)</option>
-                <option value="med">PCF Soft Med (1024)</option>
-                <option value="off">Off</option>
-              </select>
-            </label>
+            <h3>Camera &amp; Performance</h3>
             <label class="gfx-row">
               <span>Render Scale</span>
               <select id="gfx-scale">
@@ -240,12 +273,12 @@
           </section>
 
           <section class="gfx-group gfx-telemetry">
-            <h3>Live Frame Budget</h3>
+            <h3>Live Frame Budget &amp; Light Units</h3>
             <div class="telemetry-grid">
-              <div><span>FPS</span><strong id="stat-fps">--</strong></div>
-              <div><span>Frame</span><strong id="stat-ms">--</strong></div>
-              <div><span>Draw Calls</span><strong id="stat-dc">--</strong></div>
-              <div><span>Triangles</span><strong id="stat-tris">--</strong></div>
+              <div><span>FPS / Frame</span><strong id="stat-fps">--</strong></div>
+              <div><span>Draw / Tris</span><strong id="stat-dc">--</strong></div>
+              <div><span>Sun Temp</span><strong id="stat-kelvin">3800K</strong></div>
+              <div><span>Lux / EV100</span><strong id="stat-lux">48k / 14.2</strong></div>
             </div>
           </section>
         </div>
