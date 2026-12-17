@@ -36,8 +36,8 @@
           <div class="hud-quick-keys">
             <span><kbd>C</kbd> Cam</span>
             <span><kbd>M</kbd> Map</span>
-            <span><kbd>R</kbd> Reset</span>
-            <span><kbd>G</kbd> Graphics</span>
+            <span><kbd>F</kbd> Photo</span>
+            <span><kbd>G</kbd> Engine</span>
             <span><kbd>P</kbd> Pause</span>
           </div>
         </div>
@@ -50,7 +50,7 @@
           </div>
           <div class="target-plate">
             <div class="target-plate-header">
-              <span class="target-label">TARGET INTEGRITY</span>
+              <span class="target-label" id="hud-obj-label">TARGET INTEGRITY</span>
               <span class="target-meta" id="hud-target-dist">42m</span>
             </div>
             <div class="bar-track bar-track-lg">
@@ -73,8 +73,11 @@
             <span id="perf-calls">0 DC</span>
           </div>
           <div class="hud-action-buttons">
+            <button id="btn-toggle-music" class="hud-icon-btn" type="button" title="Toggle Adaptive Chase Music">
+              MUSIC ON
+            </button>
             <button id="btn-toggle-audio" class="hud-icon-btn" type="button" title="Toggle Audio">
-              SOUND ON
+              SFX ON
             </button>
             <button id="btn-toggle-gfx" class="hud-icon-btn" type="button" title="Graphics & Engine Inspector (G)">
               ENGINE [G]
@@ -147,7 +150,7 @@
       <aside id="gfx-drawer" class="gfx-drawer hidden" aria-label="Graphics Engine Settings">
         <div class="drawer-header">
           <div>
-            <div class="drawer-kicker">ITERATIVE RENDER PIPELINE &middot; v0.5 BVH+DOF</div>
+            <div class="drawer-kicker">ITERATIVE RENDER PIPELINE &middot; v0.6 FULL SUITE</div>
             <h2>GRAPHICS &amp; ENGINE</h2>
           </div>
           <button id="btn-close-gfx" class="close-btn" type="button" aria-label="Close panel">&times;</button>
@@ -297,15 +300,15 @@
           <div class="briefing-header">
             <div class="brand-row">
               <span class="brand-tag">GOLDEN GATE STUNT DRIVING SCHOOL</span>
-              <span class="brand-ver">BUILD 0.1 &middot; THREE.JS PBR</span>
+              <span class="brand-ver">BUILD 0.6 &middot; AAA THREE.JS ENGINE</span>
             </div>
             <h1>UPTOWN SANITY</h1>
-            <p class="subtitle">
+            <p class="subtitle" id="menu-mode-subtitle">
               Lesson 06: <strong>Bonnie &amp; Collide</strong> &mdash; San Francisco Open-City Takedown
             </p>
           </div>
 
-          <div class="director-quote">
+          <div class="director-quote" id="menu-director-quote">
             <span class="quote-mark">&ldquo;</span>
             Our action hero needs to stop a fleeing getaway car on Market &amp; Embarcadero, so
             we&rsquo;re gonna let <em>you</em>, the Stunt Driver, do the stopping. Smash it into
@@ -315,7 +318,7 @@
 
           <div class="setup-grid">
             <div class="setup-col">
-              <label class="field-label" for="select-vehicle">STUNT VEHICLE</label>
+              <label class="field-label" for="vehicle-picker">STUNT VEHICLE</label>
               <div class="vehicle-picker" id="vehicle-picker" role="radiogroup" aria-label="Select Vehicle">
                 <button type="button" class="vehicle-card active" data-vehicle="mustang">
                   <div class="veh-swatch" style="background: #1b4332"></div>
@@ -357,6 +360,15 @@
 
             <div class="setup-col">
               <div class="option-block">
+                <span class="field-label">GAME MODE</span>
+                <div class="segmented" id="mode-picker">
+                  <button type="button" class="seg-btn active" data-mode="bonnie">Bonnie &amp; Collide</button>
+                  <button type="button" class="seg-btn" data-mode="blitz">Blitz Race</button>
+                  <button type="button" class="seg-btn" data-mode="heat">The Heat</button>
+                </div>
+              </div>
+
+              <div class="option-block">
                 <span class="field-label">DIFFICULTY</span>
                 <div class="segmented" id="difficulty-picker">
                   <button type="button" class="seg-btn active" data-diff="amateur">
@@ -379,10 +391,9 @@
               </div>
 
               <div class="controls-legend">
-                <div class="legend-row"><span>Drive / Steer</span><span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> or Arrows</span></div>
-                <div class="legend-row"><span>Handbrake Drift</span><span><kbd>Space</kbd></span></div>
-                <div class="legend-row"><span>Stunt Nitro</span><span><kbd>Shift</kbd></span></div>
-                <div class="legend-row"><span>Camera / Map / Engine</span><span><kbd>C</kbd> / <kbd>M</kbd> / <kbd>G</kbd></span></div>
+                <div class="legend-row"><span>Drive / Gamepad</span><span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> / Stick</span></div>
+                <div class="legend-row"><span>Handbrake / Nitro</span><span><kbd>Space</kbd> / <kbd>Shift</kbd></span></div>
+                <div class="legend-row"><span>Cam / Map / Photo / Engine</span><span><kbd>C</kbd> <kbd>M</kbd> <kbd>F</kbd> <kbd>G</kbd></span></div>
               </div>
             </div>
           </div>

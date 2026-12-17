@@ -14,6 +14,13 @@ import { BLOCK_STRIDE, getDistrictName } from './world/Terrain';
 import { VehiclePresetId, buildVehicleMesh } from './gameplay/CarBuilder';
 import { Vehicle, VehicleInput, resolveVehicleCollision } from './gameplay/VehiclePhysics';
 import { TargetChaseAI, TrafficCarAI } from './gameplay/TrafficAndTargetAI';
+import {
+  BLITZ_ROUTE,
+  CheckpointBeacon,
+  GameModeId,
+  HEAT_SAFE_ZONE,
+  PolicePursuitAI,
+} from './gameplay/GameModes';
 import { ParticleSystem } from './vfx/ParticleSystem';
 import { CameraMode, GameFeelRig } from './vfx/GameFeel';
 import { Minimap } from './ui/Minimap';
@@ -31,6 +38,7 @@ class UptownSanityGame {
   private pedestrians = new PedestrianManager();
   private particles = new ParticleSystem();
   private gameFeel = new GameFeelRig();
+  private beacon = new CheckpointBeacon();
   private minimap: Minimap;
   private hud: HUDController;
 
@@ -51,10 +59,19 @@ class UptownSanityGame {
   private player!: Vehicle;
   private target!: Vehicle;
   private targetAI = new TargetChaseAI();
+  private cops: Array<{ vehicle: Vehicle; ai: PolicePursuitAI }> = [];
   private traffic: Array<{ vehicle: Vehicle; ai: TrafficCarAI }> = [];
 
   private state: GameState = 'menu';
-  private activeConfig: MissionConfig = { vehicle: 'mustang', difficulty: 'amateur', tod: 'golden' };
+  private activeMode: GameModeId = 'bonnie';
+  private activeConfig: MissionConfig = {
+    mode: 'bonnie',
+    vehicle: 'mustang',
+    difficulty: 'amateur',
+    tod: 'golden',
+  };
+
+  private blitzIndex = 0;
   private countdownTimer = 0;
   private lastCountdownStep = 4;
   private remainingTime = 95;
@@ -63,6 +80,11 @@ class UptownSanityGame {
   private peakImpactMph = 0;
   private midCueTriggered = false;
   private lowCueTriggered = false;
+
+  // Stunt Big-Air jump tracker
+  private airStartPos = new THREE.Vector3();
+  private wasGrounded = true;
+  private airTime = 0;
 
   private keys = new Set<string>();
   private lastFrameTime = performance.now();
@@ -83,6 +105,7 @@ class UptownSanityGame {
     this.pipeline.scene.add(this.props.group);
     this.pipeline.scene.add(this.pedestrians.group);
     this.pipeline.scene.add(this.particles.group);
+    this.pipeline.scene.add(this.beacon.group);
     this.pipeline.scene.add(this.gameFeel.compassArrow);
 
     // Register city materials for 3-cascade CSM shadow blending + wet puddle/ripple road shaders
@@ -124,16 +147,17 @@ class UptownSanityGame {
       }
     });
 
-    // Spawn initial player, getaway target, and civilian SF traffic
+    // Spawn vehicles
     this.spawnPlayer('mustang');
     this.spawnTarget();
+    this.spawnPolice();
     this.spawnTraffic();
 
     // Wire HUD & controls
     this.hud = new HUDController({
-      onStartMission: (cfg) => this.startMission(cfg, false),
-      onStartCruise: (cfg) => this.startMission(cfg, true),
-      onRetry: () => this.startMission(this.activeConfig, this.state === 'cruise'),
+      onStartMission: (cfg) => this.startMission(cfg),
+      onStartCruise: (cfg) => this.startMission({ ...cfg, mode: 'cruise' }),
+      onRetry: () => this.startMission(this.activeConfig),
       onBackMenu: () => this.returnToMenu(),
       onPreviewVehicle: (preset) => {
         this.spawnPlayer(preset);
@@ -148,15 +172,19 @@ class UptownSanityGame {
         this.audio.setMuted(!this.audio.muted);
         return this.audio.muted;
       },
+      onToggleMusic: () => {
+        this.audio.unlock();
+        this.audio.musicEnabled = !this.audio.musicEnabled;
+        return this.audio.musicEnabled;
+      },
       onOpenPhotoMode: () => this.togglePhotoMode(),
     });
 
     this.bindPhotoModeUI();
-
     this.hud.syncGraphicsControls(this.pipeline.settings);
     this.bindKeyboard();
     this.returnToMenu();
-    // Initial Reflection Probe & Spherical Harmonics GI capture on Embarcadero
+
     if (!this.pipeline.isSoftwareGPU) {
       this.pipeline.lighting.captureReflectionAndGIProbe(
         this.pipeline.renderer,
@@ -178,7 +206,10 @@ class UptownSanityGame {
     this.pipeline.lighting.setupMaterialForCSM(visual.paintMaterial);
     this.player = new Vehicle(preset, visual);
     this.pipeline.scene.add(visual.root);
-    this.audio.setVehicleProfile(preset === 'bus');
+
+    this.audio.setVehicleProfile(
+      preset === 'bus' ? 'bus' : preset === 'panoz' ? 'supercar' : 'muscle'
+    );
 
     const isDark =
       this.pipeline.settings.tod === 'dusk' || this.pipeline.settings.tod === 'night';
@@ -189,8 +220,20 @@ class UptownSanityGame {
 
   private spawnTarget(): void {
     const visual = buildVehicleMesh('target', 0xd62828, false);
+    this.pipeline.lighting.setupMaterialForCSM(visual.paintMaterial);
     this.target = new Vehicle('target', visual);
     this.pipeline.scene.add(visual.root);
+  }
+
+  private spawnPolice(): void {
+    for (let i = 0; i < 2; i++) {
+      const visual = buildVehicleMesh('interceptor', undefined, false);
+      this.pipeline.lighting.setupMaterialForCSM(visual.paintMaterial);
+      const v = new Vehicle('interceptor', visual);
+      visual.root.visible = false;
+      this.pipeline.scene.add(visual.root);
+      this.cops.push({ vehicle: v, ai: new PolicePursuitAI() });
+    }
   }
 
   private spawnTraffic(): void {
@@ -222,26 +265,22 @@ class UptownSanityGame {
     this.state = 'menu';
     this.hud.showMenu();
     this.hud.setCountdown(null);
+    this.beacon.hide();
     this.player.reset(2 * BLOCK_STRIDE, 1 * BLOCK_STRIDE + 18, Math.PI);
     this.target.reset(2 * BLOCK_STRIDE, 0 * BLOCK_STRIDE + 34, Math.PI);
+    this.target.visual.root.visible = true;
+    for (const c of this.cops) c.vehicle.visual.root.visible = false;
     this.audio.updateEngine(0, 0, 0, false);
   }
 
-  private startMission(cfg: MissionConfig, isCruise: boolean): void {
+  private startMission(cfg: MissionConfig): void {
     this.audio.unlock();
     this.activeConfig = { ...cfg };
+    this.activeMode = cfg.mode;
     this.pipeline.applySettings({ tod: cfg.tod });
     this.spawnPlayer(cfg.vehicle);
     this.props.reset();
     this.particles.clearSkids();
-
-    // Classic Embarcadero / Market St starting grid: Target starts 42m ahead heading North!
-    this.player.reset(2 * BLOCK_STRIDE, 1 * BLOCK_STRIDE + 22, Math.PI);
-    this.target.reset(2 * BLOCK_STRIDE, 1 * BLOCK_STRIDE - 20, Math.PI);
-    this.targetAI.reset(2, 1, 2, 0);
-    this.target.visual.root.visible = !isCruise;
-
-    this.gameFeel.snapToVehicle(this.player, this.pipeline.camera);
 
     this.remainingTime = cfg.difficulty === 'pro' ? 70 : 95;
     this.elapsedTime = 0;
@@ -249,24 +288,53 @@ class UptownSanityGame {
     this.peakImpactMph = 0;
     this.midCueTriggered = false;
     this.lowCueTriggered = false;
+    this.blitzIndex = 0;
+    this.wasGrounded = true;
+    this.airTime = 0;
 
-    this.hud.showHUD(isCruise);
+    // Configure entities per Midtown Madness mode
+    this.beacon.hide();
+    this.target.visual.root.visible = cfg.mode === 'bonnie';
+    for (const c of this.cops) c.vehicle.visual.root.visible = cfg.mode === 'heat';
 
-    if (isCruise) {
+    if (cfg.mode === 'bonnie') {
+      this.player.reset(2 * BLOCK_STRIDE, 1 * BLOCK_STRIDE + 22, Math.PI);
+      this.target.reset(2 * BLOCK_STRIDE, 1 * BLOCK_STRIDE - 20, Math.PI);
+      this.targetAI.reset(2, 1, 2, 0);
+    } else if (cfg.mode === 'blitz') {
+      this.player.reset(2 * BLOCK_STRIDE, 1 * BLOCK_STRIDE + 18, Math.PI);
+      const cp0 = BLITZ_ROUTE[0];
+      this.beacon.setPosition(cp0.x, cp0.z, 0xfbbf24);
+    } else if (cfg.mode === 'heat') {
+      this.player.reset(-2 * BLOCK_STRIDE, 2 * BLOCK_STRIDE, Math.PI * 0.5);
+      this.cops[0].vehicle.reset(-2 * BLOCK_STRIDE - 22, 2 * BLOCK_STRIDE, Math.PI * 0.5);
+      this.cops[1].vehicle.reset(-2 * BLOCK_STRIDE, 2 * BLOCK_STRIDE + 22, Math.PI);
+      this.beacon.setPosition(HEAT_SAFE_ZONE.x, HEAT_SAFE_ZONE.z, 0x10b981);
+    } else {
+      this.player.reset(2 * BLOCK_STRIDE, 1 * BLOCK_STRIDE + 18, Math.PI);
+    }
+
+    this.gameFeel.snapToVehicle(this.player, this.pipeline.camera);
+    this.hud.showHUD(cfg.mode);
+
+    if (cfg.mode === 'cruise') {
       this.state = 'cruise';
       this.hud.setCountdown(null);
       this.hud.showRadio(
-        'Free Cruise active! Explore San Francisco hills, launch off stunt ramps, or hit [G] to tweak the rendering pipeline.',
-        5200
+        'Free Cruise SF! Launch off hill crests & stunt ramps for Big Air, smash hydrants, press [F] for BVH Photo Mode or [G] for Engine controls.',
+        5500
       );
     } else {
       this.state = 'countdown';
       this.countdownTimer = 3.2;
       this.lastCountdownStep = 4;
-      this.hud.showRadio(
-        "Our action hero needs to stop a car, so we're gonna let you, the Stunt Driver, do the stopping!",
-        4800
-      );
+      const introLine =
+        cfg.mode === 'bonnie'
+          ? "Our action hero needs to stop a car, so we're gonna let you, the Stunt Driver, do the stopping!"
+          : cfg.mode === 'blitz'
+            ? 'Golden Gate Blitz! Hit all 6 glowing San Francisco checkpoints before time runs out!'
+            : "The Heat Is On! Outrun both SFPD Interceptors and reach the Embarcadero Safehouse!";
+      this.hud.showRadio(introLine, 5000);
     }
   }
 
@@ -295,16 +363,22 @@ class UptownSanityGame {
         this.hud.syncCameraSelector(next);
         this.hud.showCallout(`CAM: ${next.toUpperCase()}`);
       } else if (code === 'KeyR' && (this.state === 'playing' || this.state === 'cruise')) {
-        // Snap player back onto nearest road centerline if flipped/stuck
         const rx = Math.round(this.player.pos.x / BLOCK_STRIDE) * BLOCK_STRIDE;
         const rz = Math.round(this.player.pos.z / BLOCK_STRIDE) * BLOCK_STRIDE;
         this.player.pos.set(rx, this.player.pos.y + 0.5, rz);
         this.player.vel.set(0, 0, 0);
         this.player.yawVel = 0;
         this.hud.showCallout('CAR RESET');
-      } else if ((code === 'KeyP' || code === 'Escape') && (this.state === 'playing' || this.state === 'cruise' || this.state === 'paused')) {
+      } else if (
+        (code === 'KeyP' || code === 'Escape') &&
+        (this.state === 'playing' || this.state === 'cruise' || this.state === 'paused')
+      ) {
+        if (!this.photoOverlayEl.classList.contains('hidden')) {
+          this.togglePhotoMode();
+          return;
+        }
         if (this.state === 'paused') {
-          this.state = this.target.visual.root.visible ? 'playing' : 'cruise';
+          this.state = this.activeMode === 'cruise' ? 'cruise' : 'playing';
           this.hud.hideResult();
         } else {
           this.state = 'paused';
@@ -313,7 +387,7 @@ class UptownSanityGame {
             victory: true,
             badge: 'PAUSED',
             title: 'CAMERAS ON HOLD',
-            description: 'Press P or ESC to resume driving, or restart the stunt run.',
+            description: 'Press P or ESC to resume driving, or restart the run.',
             elapsedSec: this.elapsedTime,
             hits: this.totalHits,
             peakImpactMph: this.peakImpactMph,
@@ -333,24 +407,32 @@ class UptownSanityGame {
     const down = this.keys.has('KeyS') || this.keys.has('ArrowDown');
     const left = this.keys.has('KeyA') || this.keys.has('ArrowLeft');
     const right = this.keys.has('KeyD') || this.keys.has('ArrowRight');
-    const handbrake = this.keys.has('Space');
-    const nitro = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+    let throttle = (up ? 1 : 0) - (down ? 1 : 0);
+    let steer = (left ? 1 : 0) - (right ? 1 : 0);
+    let handbrake = this.keys.has('Space');
+    let nitro = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
 
-    return {
-      throttle: (up ? 1 : 0) - (down ? 1 : 0),
-      steer: (left ? 1 : 0) - (right ? 1 : 0),
-      brake: false,
-      handbrake,
-      nitro,
-    };
+    // Gamepad API support (triggers, left stick, A/B buttons)
+    if (navigator.getGamepads) {
+      const pad = navigator.getGamepads()[0];
+      if (pad) {
+        const stickX = Math.abs(pad.axes[0] ?? 0) > 0.12 ? -(pad.axes[0] ?? 0) : 0;
+        const rt = pad.buttons[7]?.value ?? 0;
+        const lt = pad.buttons[6]?.value ?? 0;
+        if (Math.abs(stickX) > Math.abs(steer)) steer = stickX;
+        if (rt > 0.08 || lt > 0.08) throttle = rt - lt;
+        if (pad.buttons[0]?.pressed) handbrake = true;
+        if (pad.buttons[1]?.pressed || pad.buttons[2]?.pressed) nitro = true;
+      }
+    }
+
+    return { throttle, steer, brake: false, handbrake, nitro };
   }
 
   private finishMission(victory: boolean, badge: string, title: string, description: string): void {
     this.state = 'ended';
     this.audio.updateEngine(0, 0, 0, false);
-    if (victory) {
-      this.audio.playVictory();
-    }
+    if (victory) this.audio.playVictory();
     this.hud.showResult({
       victory,
       badge,
@@ -366,7 +448,7 @@ class UptownSanityGame {
   private stepSimulation(dt: number): void {
     this.simClock += dt;
 
-    // Update animated foliage wind, wet rain ripples, volumetric clouds/god-rays & SF Bay waves
+    // Update animated foliage wind, wet rain ripples, volumetric clouds/god-rays, landmarks & SF Bay waves
     this.weatherUniforms.uTime.value = this.simClock;
     for (const u of this.city.foliageUniforms) {
       u.uTime.value = this.simClock;
@@ -391,13 +473,13 @@ class UptownSanityGame {
       this.pipeline.settings.lensflare
     );
     this.landmarks.update(dt, this.simClock, this.player.pos);
+    this.beacon.update(this.simClock);
 
     if (this.state === 'menu' || this.state === 'paused') {
       this.particles.update(dt);
       return;
     }
 
-    // Countdown sequence (3... 2... 1... ACTION!)
     if (this.state === 'countdown') {
       this.countdownTimer -= dt;
       const step = Math.ceil(this.countdownTimer);
@@ -412,21 +494,19 @@ class UptownSanityGame {
         this.audio.playBeep(true);
         window.setTimeout(() => this.hud.setCountdown(null), 700);
       }
-      // Allow revving engine on the starting line!
       const pIn = this.readPlayerInput();
       this.audio.updateEngine(0.2 + Math.max(0, pIn.throttle) * 0.45, pIn.throttle, 0, true);
       this.particles.update(dt);
       return;
     }
 
-    // Hit-stop micro-freeze for meaty impact feel
     if (this.gameFeel.hitStopTimer > 0) {
       this.gameFeel.hitStopTimer -= dt;
       this.particles.update(dt * 0.25);
       return;
     }
 
-    const isChase = this.state === 'playing';
+    const isPlaying = this.state === 'playing';
     const playerInput: VehicleInput =
       this.state === 'ended'
         ? { throttle: 0, steer: 0, brake: true, handbrake: true, nitro: false }
@@ -436,13 +516,26 @@ class UptownSanityGame {
     this.player.update(dt, playerInput, this.city.colliders, this.wetness, (pt, spd) => {
       this.particles.emitSparks(pt, Math.min(18, Math.floor(spd)), 0.9);
       this.audio.playCrash(spd / 32, false);
-      if (spd > 14) {
-        this.gameFeel.triggerImpact(Math.min(0.45, spd / 40), false);
-      }
+      if (spd > 14) this.gameFeel.triggerImpact(Math.min(0.45, spd / 40), false);
     });
 
-    // Update Target Car AI in Bonnie & Collide mode
-    if (isChase || (this.state === 'ended' && this.target.visual.root.visible)) {
+    // Big Air Stunt Jump Tracker!
+    if (this.wasGrounded && !this.player.grounded) {
+      this.airStartPos.copy(this.player.pos);
+      this.airTime = 0;
+    } else if (!this.player.grounded) {
+      this.airTime += dt;
+    } else if (!this.wasGrounded && this.player.grounded && this.airTime > 0.55) {
+      const jumpDist = Math.round(this.player.pos.distanceTo(this.airStartPos));
+      if (jumpDist >= 16) {
+        this.hud.showCallout(`BIG AIR! ${jumpDist}m JUMP!`);
+        this.particles.emitSparks(this.player.pos.clone().add(new THREE.Vector3(0, 0.2, 0)), 14, 0.8);
+      }
+    }
+    this.wasGrounded = this.player.grounded;
+
+    // Update Bonnie & Collide Target Car
+    if (this.activeMode === 'bonnie' && (isPlaying || this.state === 'ended')) {
       const tInput = this.targetAI.computeInput(
         dt,
         this.target,
@@ -451,16 +544,40 @@ class UptownSanityGame {
       );
       this.target.update(dt, tInput, this.city.colliders, this.wetness, (pt, spd) => {
         this.particles.emitSparks(pt, 10, 0.8);
-        // Pinning/shoving target into a San Francisco building wall deals bonus crunch damage!
-        if (isChase && spd > 9 && this.target.pos.distanceTo(this.player.pos) < 12) {
+        if (isPlaying && spd > 9 && this.target.pos.distanceTo(this.player.pos) < 12) {
           this.target.takeDamage(spd * 0.45);
           this.hud.showCallout('WALL CRUSH!');
         }
       });
     }
 
+    // Update SFPD Pursuit Cops in "The Heat Is On"
+    const activeCops: Vehicle[] = [];
+    if (this.activeMode === 'heat') {
+      for (const c of this.cops) {
+        activeCops.push(c.vehicle);
+        const ci = c.ai.computeInput(dt, c.vehicle, this.player, this.activeConfig.difficulty);
+        c.vehicle.update(dt, ci, this.city.colliders, this.wetness);
+        const copHit = resolveVehicleCollision(c.vehicle, this.player);
+        if (copHit && c.vehicle.canRegisterHit()) {
+          c.vehicle.markHitRegistered();
+          this.player.takeDamage(copHit.damageToB * 0.55);
+          this.totalHits++;
+          this.particles.emitSparks(copHit.point, 22, 1.1);
+          this.audio.playCrash(copHit.closingSpeed / 22, true);
+          this.gameFeel.triggerImpact(Math.min(0.85, copHit.closingSpeed / 22), false);
+          this.hud.flashScreen('damage-flash');
+          this.hud.showCallout('SFPD RAM!');
+        }
+      }
+    }
+
     // Update Civilian SF Traffic
-    const allVehicles: Vehicle[] = [this.player, ...this.traffic.map((t) => t.vehicle)];
+    const allVehicles: Vehicle[] = [
+      this.player,
+      ...this.traffic.map((t) => t.vehicle),
+      ...activeCops,
+    ];
     if (this.target.visual.root.visible) allVehicles.push(this.target);
 
     for (const t of this.traffic) {
@@ -468,8 +585,8 @@ class UptownSanityGame {
       t.vehicle.update(dt, ti, this.city.colliders, this.wetness);
     }
 
-    // Vehicle-to-Vehicle Collisions: Player vs Target (Core Bonnie & Collide loop!)
-    if (isChase) {
+    // Bonnie & Collide Player-vs-Target Takedown Collisions
+    if (isPlaying && this.activeMode === 'bonnie') {
       const evt = resolveVehicleCollision(this.player, this.target);
       if (evt && this.target.canRegisterHit()) {
         this.target.markHitRegistered();
@@ -485,43 +602,42 @@ class UptownSanityGame {
         this.hud.flashScreen('hit-flash');
         this.hud.showCallout(`${evt.callout} -${Math.round(evt.damageToB)}%`);
 
-        // Stunt Director dynamic radio reactions
         if (!this.midCueTriggered && this.target.hp < 65 && this.target.hp > 25) {
           this.midCueTriggered = true;
           this.hud.showRadio('Beautiful smash! Stay on its bumper and box it into a corner!', 3600);
         } else if (!this.lowCueTriggered && this.target.hp <= 28 && this.target.hp > 0) {
           this.lowCueTriggered = true;
-          this.hud.showRadio("It's smoking black — one more heavy ram will finish it off!", 3600);
+          this.hud.showRadio("It's leaking oil and smoking black — one more heavy ram!", 3600);
         }
       }
     }
 
-    // Player & Target vs Civilian Traffic collisions
+    // Civilian Traffic & Cable Car Collisions
     for (const t of this.traffic) {
       const pEvt = resolveVehicleCollision(this.player, t.vehicle);
       if (pEvt) {
-        this.player.takeDamage(pEvt.damageToA * 0.5);
+        this.player.takeDamage(pEvt.damageToA * 0.45);
         this.particles.emitSparks(pEvt.point, 16, 0.9);
         this.audio.playCrash(pEvt.closingSpeed / 28, false);
         this.gameFeel.triggerImpact(Math.min(0.45, pEvt.closingSpeed / 30), false);
       }
       if (this.target.visual.root.visible) {
         const tEvt = resolveVehicleCollision(this.target, t.vehicle);
-        if (tEvt) {
-          this.particles.emitSparks(tEvt.point, 10, 0.7);
-        }
+        if (tEvt) this.particles.emitSparks(tEvt.point, 10, 0.7);
       }
     }
 
-    // Destructible SF Street Props (Hydrants, Mailboxes, Crates, Cones)
-    const activeRamCars = this.target.visual.root.visible ? [this.player, this.target] : [this.player];
+    // Destructible SF Street Props
+    const activeRamCars = [
+      this.player,
+      ...(this.target.visual.root.visible ? [this.target] : []),
+      ...activeCops,
+    ];
     for (const car of activeRamCars) {
       this.props.checkVehicleCollision(car.pos, car.vel, car.radius, (prop, spd) => {
         if (car === this.player) {
           this.audio.playPropSmash(prop.kind === 'hydrant');
-          if (prop.kind === 'hydrant') {
-            this.hud.showCallout('HYDRANT BLAST!');
-          }
+          if (prop.kind === 'hydrant') this.hud.showCallout('HYDRANT BLAST!');
           this.gameFeel.triggerImpact(Math.min(0.22, spd / 55), false);
         }
         this.particles.emitSparks(prop.pos, 8, 0.65);
@@ -531,19 +647,17 @@ class UptownSanityGame {
       if (Math.random() < 0.75) this.particles.emitWaterJet(origin);
     });
 
-    // Dodging SF Pedestrians
+    // Articulated Dodging SF Pedestrians
     this.pedestrians.update(
       dt,
       activeRamCars.map((c) => ({ pos: c.pos, vel: c.vel }))
     );
 
-    // VFX: Tire Drift Smoke, Skid Marks, Nitro Exhaust, and Engine Damage Smoke
+    // VFX: Tire Drift Smoke, Skid Marks, Nitro Exhaust, Oil Slicks & Engine Damage Smoke
     this.smokeAccum += dt;
     this.skidAccum += dt;
     if (this.smokeAccum > 0.045) {
       this.smokeAccum = 0;
-
-      // Player tire smoke & nitro
       if (this.player.grounded && this.player.slipAmount > 0.35 && this.player.speedMps > 6) {
         const rear = this.player.pos
           .clone()
@@ -556,8 +670,6 @@ class UptownSanityGame {
         exhaust.y += 0.45;
         this.particles.emitNitroFlame(exhaust, backDir);
       }
-
-      // Progressive engine smoke & leaking oil slicks on damaged vehicles
       for (const car of activeRamCars) {
         const hpRatio = car.hp / car.spec.maxHp;
         if (hpRatio < 0.75) {
@@ -592,36 +704,53 @@ class UptownSanityGame {
 
     this.particles.update(dt);
 
-    // Update procedural V8 / Bus audio
+    // Spatial HRTF Audio, Canyon Convolution Reverb, Doppler Siren & Adaptive Chase Music!
+    const inCanyon =
+      this.player.pos.x > 40 && this.player.pos.x < 195 && Math.abs(this.player.pos.z) < 115;
+    let chaseIntensity = 0.25;
+    let sirenPos: THREE.Vector3 | undefined;
+    let sirenRelVel = 0;
+
+    if (this.activeMode === 'bonnie') {
+      const dist = this.player.pos.distanceTo(this.target.pos);
+      chaseIntensity = THREE.MathUtils.clamp(1 - dist / 120, 0.2, 1.0);
+    } else if (this.activeMode === 'heat' && activeCops.length > 0) {
+      const nearest =
+        activeCops[0].pos.distanceToSquared(this.player.pos) <
+        activeCops[1].pos.distanceToSquared(this.player.pos)
+          ? activeCops[0]
+          : activeCops[1];
+      sirenPos = nearest.pos;
+      const toCop = nearest.pos.clone().sub(this.player.pos).normalize();
+      sirenRelVel = this.player.vel.clone().sub(nearest.vel).dot(toCop);
+      chaseIntensity = THREE.MathUtils.clamp(1 - nearest.pos.distanceTo(this.player.pos) / 90, 0.4, 1.0);
+    } else if (this.activeMode === 'blitz') {
+      chaseIntensity = THREE.MathUtils.clamp(this.player.speedMps / 48, 0.35, 1.0);
+    }
+
     this.audio.updateEngine(
       this.player.rpm,
       playerInput.throttle,
       this.player.slipAmount,
       this.state === 'playing' || this.state === 'cruise'
     );
+    this.audio.updateSpatialAndMusic(
+      dt,
+      this.player.pos,
+      this.player.yaw,
+      inCanyon,
+      chaseIntensity,
+      this.state === 'playing' || this.state === 'cruise',
+      sirenPos,
+      sirenRelVel
+    );
 
-    // Mission Win / Fail checks
-    if (isChase) {
+    // Mode Win / Fail Rules
+    if (isPlaying) {
       this.elapsedTime += dt;
       this.remainingTime -= dt;
 
-      if (this.target.hp <= 0) {
-        this.particles.emitSparks(this.target.pos.clone().add(new THREE.Vector3(0, 1, 0)), 48, 1.6);
-        this.finishMission(
-          true,
-          'BONNIE & COLLIDE CLEARED',
-          'THAT POOR CAR IS LEAKING!',
-          'Great work, Stunt Driver! You smashed the getaway car into submission all over San Francisco.'
-        );
-      } else if (this.target.inWater) {
-        this.particles.emitSplash(this.target.pos);
-        this.finishMission(
-          true,
-          'BONNIE & COLLIDE CLEARED',
-          'SENT INTO THE BAY!',
-          'Unconventional stunt driving — you shoved the getaway car straight into San Francisco Bay!'
-        );
-      } else if (this.player.inWater) {
+      if (this.player.inWater) {
         this.particles.emitSplash(this.player.pos);
         this.hud.flashScreen('water-flash');
         this.finishMission(
@@ -630,30 +759,104 @@ class UptownSanityGame {
           'SLEEP WITH THE FISHES!',
           'You plunged off the Embarcadero into San Francisco Bay. Watch the waterfront edge!'
         );
-      } else if (this.player.hp <= 0) {
+        return;
+      }
+      if (this.player.hp <= 0) {
         this.hud.flashScreen('damage-flash');
         this.finishMission(
           false,
           'MISSION FAILED',
           'STUNT CAR TOTALED!',
-          'Your vehicle took too much punishment. Aim clean T-bones and PIT slams to protect your front end.'
+          'Your chassis took too much punishment across San Francisco.'
         );
-      } else if (this.remainingTime <= 0) {
+        return;
+      }
+      if (this.remainingTime <= 0) {
         this.remainingTime = 0;
         this.finishMission(
           false,
           'MISSION FAILED',
           "TIME'S UP!",
-          'The getaway car slipped through downtown San Francisco before you could stop it.'
+          'The San Francisco clock hit zero before you finished the objective.'
         );
+        return;
+      }
+
+      if (this.activeMode === 'bonnie') {
+        if (this.target.hp <= 0) {
+          this.particles.emitSparks(this.target.pos.clone().add(new THREE.Vector3(0, 1, 0)), 48, 1.6);
+          this.finishMission(
+            true,
+            'BONNIE & COLLIDE CLEARED',
+            'THAT POOR CAR IS LEAKING!',
+            'Great work, Stunt Driver! You smashed the getaway car into submission all over San Francisco.'
+          );
+        } else if (this.target.inWater) {
+          this.particles.emitSplash(this.target.pos);
+          this.finishMission(
+            true,
+            'BONNIE & COLLIDE CLEARED',
+            'SENT INTO THE BAY!',
+            'Unconventional stunt driving — you shoved the getaway car straight into San Francisco Bay!'
+          );
+        }
+      } else if (this.activeMode === 'blitz') {
+        const cp = BLITZ_ROUTE[this.blitzIndex];
+        const dist = Math.hypot(this.player.pos.x - cp.x, this.player.pos.z - cp.z);
+        if (dist < 11.5) {
+          this.audio.playCheckpoint();
+          this.blitzIndex++;
+          this.totalHits++;
+          if (this.blitzIndex >= BLITZ_ROUTE.length) {
+            this.beacon.hide();
+            this.finishMission(
+              true,
+              'GOLDEN GATE BLITZ CLEARED',
+              'RECORD SAN FRANCISCO RUN!',
+              `You blasted through all ${BLITZ_ROUTE.length} checkpoints across Chinatown, Russian Hill, and Embarcadero!`
+            );
+          } else {
+            const next = BLITZ_ROUTE[this.blitzIndex];
+            this.beacon.setPosition(next.x, next.z, 0xfbbf24);
+            this.hud.showCallout(`CHECKPOINT ${this.blitzIndex}/${BLITZ_ROUTE.length}!`);
+            this.hud.showRadio(`Next gate: ${next.label}! Keep your foot down!`, 3000);
+          }
+        }
+      } else if (this.activeMode === 'heat') {
+        const dist = Math.hypot(
+          this.player.pos.x - HEAT_SAFE_ZONE.x,
+          this.player.pos.z - HEAT_SAFE_ZONE.z
+        );
+        if (dist < 13.0) {
+          this.audio.playCheckpoint();
+          this.beacon.hide();
+          this.finishMission(
+            true,
+            'THE HEAT IS ON CLEARED',
+            'ESCAPED SFPD!',
+            'Clean getaway! You shook the SFPD Interceptors and reached the Embarcadero Pier Safehouse!'
+          );
+        }
       }
     } else if (this.state === 'cruise' && this.player.inWater) {
-      // Respawn cleanly onto Embarcadero in Free Cruise
       this.particles.emitSplash(this.player.pos);
       this.hud.flashScreen('water-flash');
       this.hud.showCallout('SLEEP WITH THE FISHES!');
       this.player.reset(3 * BLOCK_STRIDE, this.player.pos.z, Math.PI);
     }
+  }
+
+  private getCurrentObjectivePos(): THREE.Vector3 | null {
+    if (this.state !== 'playing' && this.state !== 'countdown') return null;
+    if (this.activeMode === 'bonnie' && this.target.hp > 0) return this.target.pos;
+    if (this.activeMode === 'blitz' && this.blitzIndex < BLITZ_ROUTE.length) {
+      const cp = BLITZ_ROUTE[this.blitzIndex];
+      return new THREE.Vector3(cp.x, 0, cp.z);
+    }
+    if (this.activeMode === 'heat') {
+      return new THREE.Vector3(HEAT_SAFE_ZONE.x, 0, HEAT_SAFE_ZONE.z);
+    }
+    return null;
   }
 
   private loop = (): void => {
@@ -666,12 +869,11 @@ class UptownSanityGame {
 
     this.stepSimulation(dt);
 
-    // Update Camera Rig & Focus Lighting
-    const showTargetArrow = this.state === 'playing' || this.state === 'countdown';
+    const objPos = this.getCurrentObjectivePos();
     this.gameFeel.updateCamera(
       dt,
       this.player,
-      showTargetArrow ? this.target : null,
+      objPos,
       this.pipeline.camera,
       this.state === 'menu'
     );
@@ -691,20 +893,51 @@ class UptownSanityGame {
 
     const stats = this.pipeline.render(rawDtMs);
 
-    // Update HUD & Minimap
     if (this.state !== 'menu') {
-      const targetVisible = this.target.visual.root.visible;
+      const cpMapPos =
+        this.activeMode === 'blitz' && this.blitzIndex < BLITZ_ROUTE.length
+          ? BLITZ_ROUTE[this.blitzIndex]
+          : this.activeMode === 'heat'
+            ? HEAT_SAFE_ZONE
+            : null;
+      const activeCops = this.activeMode === 'heat' ? this.cops.map((c) => c.vehicle) : [];
+
       this.minimap.render(
         this.player,
-        targetVisible ? this.target : null,
-        this.traffic.map((t) => t.vehicle)
+        this.activeMode === 'bonnie' ? this.target : null,
+        this.traffic.map((t) => t.vehicle),
+        activeCops,
+        cpMapPos
       );
+
+      let objPct = (this.target.hp / this.target.spec.maxHp) * 100;
+      let objDist = this.player.pos.distanceTo(this.target.pos);
+      let objLeft: string | undefined;
+      let objRight: string | undefined;
+
+      if (this.activeMode === 'blitz') {
+        objPct = (this.blitzIndex / BLITZ_ROUTE.length) * 100;
+        const cp = BLITZ_ROUTE[Math.min(this.blitzIndex, BLITZ_ROUTE.length - 1)];
+        objDist = Math.hypot(this.player.pos.x - cp.x, this.player.pos.z - cp.z);
+        objLeft = `CP ${this.blitzIndex}/${BLITZ_ROUTE.length}`;
+        objRight = cp.label;
+      } else if (this.activeMode === 'heat') {
+        objDist = Math.hypot(
+          this.player.pos.x - HEAT_SAFE_ZONE.x,
+          this.player.pos.z - HEAT_SAFE_ZONE.z
+        );
+        objPct = THREE.MathUtils.clamp((1 - objDist / 560) * 100, 5, 100);
+        objLeft = 'PURSUIT ACTIVE';
+        objRight = '2 SFPD UNITS';
+      }
 
       this.hud.updateTelemetry({
         remainingSec: this.remainingTime,
-        targetHpPct: (this.target.hp / this.target.spec.maxHp) * 100,
-        targetDistM: this.player.pos.distanceTo(this.target.pos),
+        targetHpPct: objPct,
+        targetDistM: objDist,
         hits: this.totalHits,
+        objLeftText: objLeft,
+        objRightText: objRight,
         mph: this.player.mph,
         gear: this.player.gear,
         rpm: this.player.rpm,
@@ -749,8 +982,11 @@ class UptownSanityGame {
   }
 
   private runBVHPathTrace(): void {
-    // Sync dynamic TLAS boxes for player, target, and traffic
-    const dynCars = [this.player, ...(this.target.visual.root.visible ? [this.target] : [])];
+    const dynCars = [
+      this.player,
+      ...(this.target.visual.root.visible ? [this.target] : []),
+      ...(this.activeMode === 'heat' ? this.cops.map((c) => c.vehicle) : []),
+    ];
     this.bvh.setDynamicBoxes(
       dynCars.map((v) => {
         const col = v.visual.paintMaterial.color;

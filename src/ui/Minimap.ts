@@ -31,7 +31,13 @@ export class Minimap {
     return ((wz - this.worldMin) / this.worldSpan) * this.height;
   }
 
-  public render(player: Vehicle, target: Vehicle | null, traffic: Vehicle[]): void {
+  public render(
+    player: Vehicle,
+    target: Vehicle | null,
+    traffic: Vehicle[],
+    cops: Vehicle[] = [],
+    checkpointPos: { x: number; z: number } | null = null
+  ): void {
     const ctx = this.ctx;
     const w = this.width;
     const h = this.height;
@@ -89,6 +95,31 @@ export class Minimap {
       ctx.fill();
     }
 
+    // Pursuing SFPD Interceptor flashing red/blue dots
+    const sirenAlt = Math.sin(performance.now() * 0.018) > 0;
+    for (const c of cops) {
+      ctx.fillStyle = sirenAlt ? '#3b82f6' : '#ef4444';
+      ctx.beginPath();
+      ctx.arc(this.toCanvasX(c.pos.x), this.toCanvasY(c.pos.z), 3.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Glowing Blitz Checkpoint or Safe Zone beacon
+    if (checkpointPos) {
+      const cx = this.toCanvasX(checkpointPos.x);
+      const cy = this.toCanvasY(checkpointPos.z);
+      const pulse = 5.5 + Math.sin(performance.now() * 0.01) * 2.5;
+      ctx.strokeStyle = 'rgba(16, 185, 129, 0.85)';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(cx, cy, pulse, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = '#10b981';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
     // Fleeing Getaway Target Car (pulsing crimson radar beacon!)
     if (target) {
       const tx = this.toCanvasX(target.pos.x);
@@ -111,7 +142,6 @@ export class Minimap {
     const py = this.toCanvasY(player.pos.z);
     ctx.save();
     ctx.translate(px, py);
-    // In canvas, +Y is +Z, +X is +X; vehicle yaw=0 faces +Z
     ctx.rotate(-player.yaw);
     ctx.fillStyle = '#fbbf24';
     ctx.beginPath();

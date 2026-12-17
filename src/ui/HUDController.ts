@@ -9,9 +9,11 @@ import {
   WeatherMode,
 } from '../engine/RenderPipeline';
 import { VehiclePresetId } from '../gameplay/CarBuilder';
+import { GameModeId } from '../gameplay/GameModes';
 import { CameraMode } from '../vfx/GameFeel';
 
 export interface MissionConfig {
+  mode: GameModeId;
   vehicle: VehiclePresetId;
   difficulty: 'amateur' | 'pro';
   tod: TimeOfDay;
@@ -36,8 +38,27 @@ export function formatTime(seconds: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(hundredths).padStart(2, '0')}`;
 }
 
+const MODE_COPY: Record<Exclude<GameModeId, 'cruise'>, { sub: string; quote: string }> = {
+  bonnie: {
+    sub: 'Lesson 06: <strong>Bonnie &amp; Collide</strong> &mdash; San Francisco Open-City Takedown',
+    quote:
+      "Our action hero needs to stop a fleeing getaway car on Market & Embarcadero, so we're gonna let you, the Stunt Driver, do the stopping. Smash it into submission before the clock runs dry!",
+  },
+  blitz: {
+    sub: 'Blitz Race: <strong>Golden Gate Rush</strong> &mdash; 6 San Francisco Hill Checkpoints',
+    quote:
+      'Floor it across Chinatown Gate, Russian Hill, and Nob Hill! Tag all 6 glowing San Francisco checkpoints before time expires — watch for big air over the crests!',
+  },
+  heat: {
+    sub: 'Lesson 05: <strong>The Heat Is On</strong> &mdash; Outrun SFPD Pursuit Interceptors',
+    quote:
+      "Two SFPD Interceptors are locked onto your bumper! Shake 'em through the Financial District canyons and reach the Embarcadero Pier Safehouse in one piece!",
+  },
+};
+
 export class HUDController {
   public config: MissionConfig = {
+    mode: 'bonnie',
     vehicle: 'mustang',
     difficulty: 'amateur',
     tod: 'golden',
@@ -53,6 +74,7 @@ export class HUDController {
   private timerPlateEl = document.getElementById('timer-plate')!;
   private timerValEl = document.getElementById('hud-timer')!;
   private targetPlateEl = document.querySelector('.target-plate') as HTMLElement;
+  private objLabelEl = document.getElementById('hud-obj-label')!;
   private targetDistEl = document.getElementById('hud-target-dist')!;
   private targetBarEl = document.getElementById('hud-target-bar')!;
   private targetHpEl = document.getElementById('hud-target-hp')!;
@@ -82,6 +104,7 @@ export class HUDController {
   private statLuxEl = document.getElementById('stat-lux')!;
 
   private btnAudio = document.getElementById('btn-toggle-audio') as HTMLButtonElement;
+  private btnMusic = document.getElementById('btn-toggle-music') as HTMLButtonElement;
   private gfxTodSel = document.getElementById('gfx-tod') as HTMLSelectElement;
   private gfxCameraSel = document.getElementById('gfx-camera') as HTMLSelectElement;
 
@@ -98,6 +121,7 @@ export class HUDController {
     onGraphicsChange: (partial: Partial<GraphicsSettings>) => void;
     onCameraChange: (mode: CameraMode) => void;
     onToggleAudio: () => boolean;
+    onToggleMusic: () => boolean;
     onOpenPhotoMode: () => void;
   }) {
     document.querySelectorAll('#vehicle-picker .vehicle-card').forEach((btn) => {
@@ -109,6 +133,21 @@ export class HUDController {
         const v = (btn as HTMLElement).dataset.vehicle as VehiclePresetId;
         this.config.vehicle = v;
         callbacks.onPreviewVehicle(v);
+      });
+    });
+
+    document.querySelectorAll('#mode-picker .seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document
+          .querySelectorAll('#mode-picker .seg-btn')
+          .forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        const mode = (btn as HTMLElement).dataset.mode as Exclude<GameModeId, 'cruise'>;
+        this.config.mode = mode;
+        const copy = MODE_COPY[mode];
+        document.getElementById('menu-mode-subtitle')!.innerHTML = copy.sub;
+        document.getElementById('menu-director-quote')!.innerHTML =
+          `<span class="quote-mark">&ldquo;</span> ${copy.quote} <span class="quote-mark">&rdquo;</span>`;
       });
     });
 
@@ -139,7 +178,7 @@ export class HUDController {
       callbacks.onStartMission({ ...this.config });
     });
     document.getElementById('btn-free-cruise')!.addEventListener('click', () => {
-      callbacks.onStartCruise({ ...this.config });
+      callbacks.onStartCruise({ ...this.config, mode: 'cruise' });
     });
     document.getElementById('btn-retry')!.addEventListener('click', () => {
       callbacks.onRetry();
@@ -159,7 +198,11 @@ export class HUDController {
     });
     this.btnAudio.addEventListener('click', () => {
       const muted = callbacks.onToggleAudio();
-      this.btnAudio.textContent = muted ? 'SOUND OFF' : 'SOUND ON';
+      this.btnAudio.textContent = muted ? 'SFX OFF' : 'SFX ON';
+    });
+    this.btnMusic.addEventListener('click', () => {
+      const on = callbacks.onToggleMusic();
+      this.btnMusic.textContent = on ? 'MUSIC ON' : 'MUSIC OFF';
     });
 
     // Graphics Inspector bindings
@@ -230,13 +273,26 @@ export class HUDController {
     this.gfxDrawerEl.classList.add('hidden');
   }
 
-  public showHUD(isCruise: boolean): void {
+  public showHUD(mode: GameModeId): void {
     this.menuEl.classList.add('hidden');
     this.resultEl.classList.add('hidden');
     this.hudEl.classList.remove('hidden');
+    const isCruise = mode === 'cruise';
     this.targetPlateEl.classList.toggle('hidden', isCruise);
     this.timerPlateEl.classList.toggle('hidden', isCruise);
-    this.missionNameEl.textContent = isCruise ? 'FREE CRUISE SF' : 'BONNIE & COLLIDE';
+
+    if (mode === 'bonnie') {
+      this.missionNameEl.textContent = 'BONNIE & COLLIDE';
+      this.objLabelEl.textContent = 'TARGET INTEGRITY';
+    } else if (mode === 'blitz') {
+      this.missionNameEl.textContent = 'GOLDEN GATE BLITZ';
+      this.objLabelEl.textContent = 'BLITZ PROGRESS';
+    } else if (mode === 'heat') {
+      this.missionNameEl.textContent = 'THE HEAT IS ON';
+      this.objLabelEl.textContent = 'ESCAPE TO SAFEHOUSE';
+    } else {
+      this.missionNameEl.textContent = 'FREE CRUISE SF';
+    }
   }
 
   public showResult(data: ResultData): void {
@@ -334,6 +390,8 @@ export class HUDController {
     targetHpPct: number;
     targetDistM: number;
     hits: number;
+    objLeftText?: string;
+    objRightText?: string;
     mph: number;
     gear: number;
     rpm: number;
@@ -345,11 +403,11 @@ export class HUDController {
     this.timerValEl.textContent = formatTime(data.remainingSec);
     this.timerPlateEl.classList.toggle('urgent', data.remainingSec <= 15);
 
-    const tHp = Math.max(0, Math.round(data.targetHpPct));
+    const tHp = Math.max(0, Math.min(100, Math.round(data.targetHpPct)));
     this.targetBarEl.style.width = `${tHp}%`;
-    this.targetHpEl.textContent = `${tHp}%`;
+    this.targetHpEl.textContent = data.objLeftText ?? `${tHp}%`;
     this.targetDistEl.textContent = `${Math.round(data.targetDistM)}m`;
-    this.hitsEl.textContent = `HITS: ${data.hits}`;
+    this.hitsEl.textContent = data.objRightText ?? `HITS: ${data.hits}`;
 
     this.speedEl.textContent = String(data.mph);
     this.gearEl.textContent = data.gear === 0 ? 'R' : String(data.gear);

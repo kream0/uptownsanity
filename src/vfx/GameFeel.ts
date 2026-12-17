@@ -74,7 +74,7 @@ export class GameFeelRig {
   public updateCamera(
     dt: number,
     player: Vehicle,
-    target: Vehicle | null,
+    objectivePos: THREE.Vector3 | null,
     camera: THREE.PerspectiveCamera,
     isMenuOrbit: boolean
   ): void {
@@ -182,12 +182,12 @@ export class GameFeelRig {
     camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, Math.min(1, dt * 6));
     camera.updateProjectionMatrix();
 
-    // Update Midtown Madness overhead 3D directional arrow above player pointing toward Target Car!
-    if (target && target.hp > 0) {
+    // Update Midtown Madness overhead 3D directional arrow above player pointing toward current objective!
+    if (objectivePos) {
       this.compassArrow.visible = true;
       const arrowY = player.spec.id === 'bus' ? 4.9 : 3.55;
       this.compassArrow.position.set(player.pos.x, player.pos.y + arrowY, player.pos.z);
-      const angle = Math.atan2(target.pos.x - player.pos.x, target.pos.z - player.pos.z);
+      const angle = Math.atan2(objectivePos.x - player.pos.x, objectivePos.z - player.pos.z);
       this.compassArrow.rotation.y = angle;
     } else {
       this.compassArrow.visible = false;
