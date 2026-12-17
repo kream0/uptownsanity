@@ -12,9 +12,10 @@ export type PropKind = 'hydrant' | 'crate' | 'cone' | 'mailbox';
 
 export interface DestructibleProp {
   kind: PropKind;
-  mesh: THREE.Object3D;
+  instIdx: number;
   homePos: THREE.Vector3;
   pos: THREE.Vector3;
+  rot: THREE.Euler;
   vel: THREE.Vector3;
   angVel: THREE.Vector3;
   radius: number;
@@ -22,48 +23,62 @@ export interface DestructibleProp {
   geyserTimer: number;
 }
 
+const _dummy = new THREE.Object3D();
+
 /**
- * Manages knockable Midtown Madness street props (fire hydrants that erupt with water,
- * traffic cones, blue mailboxes, and stunt crates) with rigid-body tumbling physics.
+ * GPU-Instanced Knockable Midtown Madness Street Props (7 draw calls total, down from ~120!):
+ * Fire hydrants (with erupting water geysers), striped reflective safety cones,
+ * blue USPS mailboxes, and wooden stunt crates with rigid-body tumbling physics.
  */
 export class DestructiblePropsManager {
   public readonly group = new THREE.Group();
   public readonly props: DestructibleProp[] = [];
+
+  private hydrantBodyInst!: THREE.InstancedMesh;
+  private hydrantCapInst!: THREE.InstancedMesh;
+  private mailboxInst!: THREE.InstancedMesh;
+  private crateInst!: THREE.InstancedMesh;
+  private coneBaseInst!: THREE.InstancedMesh;
+  private coneBodyInst!: THREE.InstancedMesh;
+  private coneStripeInst!: THREE.InstancedMesh;
 
   constructor() {
     this.spawnCityProps();
   }
 
   private spawnCityProps(): void {
-    const hydrantRed = new THREE.MeshStandardMaterial({
-      color: 0xdc2626,
-      roughness: 0.4,
-      metalness: 0.4,
+    const hydrantRed = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.4, metalness: 0.4 });
+    const hydrantCap = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.35, metalness: 0.7 });
+    const coneOrange = new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.5 });
+    const coneBaseMat = new THREE.MeshStandardMaterial({ color: 0x181b20, roughness: 0.9 });
+    const coneStripeMat = new THREE.MeshStandardMaterial({
+      color: 0xf8fafc,
+      emissive: new THREE.Color(0xffffff),
+      emissiveIntensity: 0.2,
+      roughness: 0.25,
     });
-    const hydrantCap = new THREE.MeshStandardMaterial({
-      color: 0xe2e8f0,
-      roughness: 0.35,
-      metalness: 0.7,
-    });
-    const coneOrange = new THREE.MeshStandardMaterial({
-      color: 0xf97316,
-      roughness: 0.5,
-    });
-    const mailboxBlue = new THREE.MeshStandardMaterial({
-      color: 0x1d4ed8,
-      roughness: 0.45,
-      metalness: 0.45,
-    });
-    const crateWood = new THREE.MeshStandardMaterial({
-      color: 0xb48453,
-      roughness: 0.85,
-    });
+    const mailboxBlue = new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.45, metalness: 0.45 });
+    const crateWood = new THREE.MeshStandardMaterial({ color: 0xb48453, roughness: 0.85 });
 
     const hydrantBodyGeo = new THREE.CylinderGeometry(0.24, 0.28, 0.95, 8);
+    hydrantBodyGeo.translate(0, 0.48, 0);
     const hydrantTopGeo = new THREE.SphereGeometry(0.24, 8, 6);
-    const coneGeo = new THREE.ConeGeometry(0.32, 0.85, 8);
+    hydrantTopGeo.translate(0, 0.95, 0);
     const mailboxGeo = new THREE.BoxGeometry(0.58, 1.15, 0.52);
+    mailboxGeo.translate(0, 0.58, 0);
     const crateGeo = new THREE.BoxGeometry(1.05, 1.05, 1.05);
+    crateGeo.translate(0, 0.53, 0);
+    const coneBaseGeo = new THREE.BoxGeometry(0.46, 0.06, 0.46);
+    coneBaseGeo.translate(0, 0.03, 0);
+    const coneBodyGeo = new THREE.CylinderGeometry(0.055, 0.21, 0.72, 10);
+    coneBodyGeo.translate(0, 0.39, 0);
+    const coneStripeGeo = new THREE.CylinderGeometry(0.11, 0.155, 0.14, 10);
+    coneStripeGeo.translate(0, 0.5, 0);
+
+    const hydrants: THREE.Vector3[] = [];
+    const mailboxes: THREE.Vector3[] = [];
+    const crates: THREE.Vector3[] = [];
+    const cones: THREE.Vector3[] = [];
 
     let idx = 0;
     for (let ix = GRID_MIN; ix <= GRID_MAX; ix++) {
@@ -75,45 +90,30 @@ export class DestructiblePropsManager {
         if (px > BAY_SHORELINE_X - 2) continue;
 
         idx++;
-        const kind: PropKind =
-          idx % 3 === 0 ? 'hydrant' : idx % 3 === 1 ? 'mailbox' : 'crate';
+        const kind: PropKind = idx % 3 === 0 ? 'hydrant' : idx % 3 === 1 ? 'mailbox' : 'crate';
         const py = getTerrainHeight(px, pz);
+        const pos = new THREE.Vector3(px, py, pz);
 
-        let obj: THREE.Object3D;
+        let instIdx = 0;
         let radius = 0.65;
         if (kind === 'hydrant') {
-          const g = new THREE.Group();
-          const body = new THREE.Mesh(hydrantBodyGeo, hydrantRed);
-          body.position.y = 0.48;
-          body.castShadow = true;
-          const cap = new THREE.Mesh(hydrantTopGeo, hydrantCap);
-          cap.position.y = 0.95;
-          g.add(body, cap);
-          obj = g;
+          instIdx = hydrants.length;
+          hydrants.push(pos);
         } else if (kind === 'mailbox') {
-          const m = new THREE.Mesh(mailboxGeo, mailboxBlue);
-          m.position.y = 0.58;
-          m.castShadow = true;
-          const g = new THREE.Group();
-          g.add(m);
-          obj = g;
+          instIdx = mailboxes.length;
+          mailboxes.push(pos);
         } else {
-          const m = new THREE.Mesh(crateGeo, crateWood);
-          m.position.y = 0.53;
-          m.castShadow = true;
-          const g = new THREE.Group();
-          g.add(m);
-          obj = g;
+          instIdx = crates.length;
+          crates.push(pos);
           radius = 0.8;
         }
 
-        obj.position.set(px, py, pz);
-        this.group.add(obj);
         this.props.push({
           kind,
-          mesh: obj,
-          homePos: new THREE.Vector3(px, py, pz),
-          pos: new THREE.Vector3(px, py, pz),
+          instIdx,
+          homePos: pos.clone(),
+          pos: pos.clone(),
+          rot: new THREE.Euler(),
           vel: new THREE.Vector3(),
           angVel: new THREE.Vector3(),
           radius,
@@ -121,37 +121,20 @@ export class DestructiblePropsManager {
           geyserTimer: 0,
         });
 
-        // Add row of 3 realistic safety cones with dark rubber base & white reflective collar
         if ((ix === 2 || ix === 0) && Math.abs(iz) <= 1) {
-          const coneBaseMat = new THREE.MeshStandardMaterial({ color: 0x181b20, roughness: 0.9 });
-          const coneStripeMat = new THREE.MeshStandardMaterial({
-            color: 0xf8fafc,
-            emissive: new THREE.Color(0xffffff),
-            emissiveIntensity: 0.2,
-            roughness: 0.25,
-          });
-          const coneBaseGeo = new THREE.BoxGeometry(0.46, 0.06, 0.46);
-          const coneBodyGeo = new THREE.CylinderGeometry(0.055, 0.21, 0.72, 10);
-          const coneStripeGeo = new THREE.CylinderGeometry(0.11, 0.155, 0.14, 10);
           for (let c = 0; c < 3; c++) {
             const kx = cx - HALF_ROAD + 1.5;
             const kz = cz + 14 + c * 4.5;
             const ky = getTerrainHeight(kx, kz);
-            const g = new THREE.Group();
-            const base = new THREE.Mesh(coneBaseGeo, coneBaseMat);
-            base.position.y = 0.03;
-            const cone = new THREE.Mesh(coneBodyGeo, coneOrange);
-            cone.position.y = 0.39;
-            const stripe = new THREE.Mesh(coneStripeGeo, coneStripeMat);
-            stripe.position.y = 0.5;
-            g.add(base, cone, stripe);
-            g.position.set(kx, ky, kz);
-            this.group.add(g);
+            const cPos = new THREE.Vector3(kx, ky, kz);
+            const cIdx = cones.length;
+            cones.push(cPos);
             this.props.push({
               kind: 'cone',
-              mesh: g,
-              homePos: new THREE.Vector3(kx, ky, kz),
-              pos: new THREE.Vector3(kx, ky, kz),
+              instIdx: cIdx,
+              homePos: cPos.clone(),
+              pos: cPos.clone(),
+              rot: new THREE.Euler(),
               vel: new THREE.Vector3(),
               angVel: new THREE.Vector3(),
               radius: 0.55,
@@ -162,6 +145,62 @@ export class DestructiblePropsManager {
         }
       }
     }
+
+    this.hydrantBodyInst = new THREE.InstancedMesh(hydrantBodyGeo, hydrantRed, Math.max(1, hydrants.length));
+    this.hydrantCapInst = new THREE.InstancedMesh(hydrantTopGeo, hydrantCap, Math.max(1, hydrants.length));
+    this.mailboxInst = new THREE.InstancedMesh(mailboxGeo, mailboxBlue, Math.max(1, mailboxes.length));
+    this.crateInst = new THREE.InstancedMesh(crateGeo, crateWood, Math.max(1, crates.length));
+    this.coneBaseInst = new THREE.InstancedMesh(coneBaseGeo, coneBaseMat, Math.max(1, cones.length));
+    this.coneBodyInst = new THREE.InstancedMesh(coneBodyGeo, coneOrange, Math.max(1, cones.length));
+    this.coneStripeInst = new THREE.InstancedMesh(coneStripeGeo, coneStripeMat, Math.max(1, cones.length));
+
+    const allInst = [
+      this.hydrantBodyInst,
+      this.hydrantCapInst,
+      this.mailboxInst,
+      this.crateInst,
+      this.coneBaseInst,
+      this.coneBodyInst,
+      this.coneStripeInst,
+    ];
+    for (const im of allInst) {
+      im.frustumCulled = false;
+      this.group.add(im);
+    }
+    this.hydrantBodyInst.castShadow = true;
+    this.mailboxInst.castShadow = true;
+    this.crateInst.castShadow = true;
+
+    this.reset();
+  }
+
+  private writePropMatrix(p: DestructibleProp): void {
+    _dummy.position.copy(p.pos);
+    _dummy.rotation.copy(p.rot);
+    _dummy.scale.set(1, 1, 1);
+    _dummy.updateMatrix();
+    if (p.kind === 'hydrant') {
+      this.hydrantBodyInst.setMatrixAt(p.instIdx, _dummy.matrix);
+      this.hydrantCapInst.setMatrixAt(p.instIdx, _dummy.matrix);
+    } else if (p.kind === 'mailbox') {
+      this.mailboxInst.setMatrixAt(p.instIdx, _dummy.matrix);
+    } else if (p.kind === 'crate') {
+      this.crateInst.setMatrixAt(p.instIdx, _dummy.matrix);
+    } else {
+      this.coneBaseInst.setMatrixAt(p.instIdx, _dummy.matrix);
+      this.coneBodyInst.setMatrixAt(p.instIdx, _dummy.matrix);
+      this.coneStripeInst.setMatrixAt(p.instIdx, _dummy.matrix);
+    }
+  }
+
+  private markAllDirty(): void {
+    this.hydrantBodyInst.instanceMatrix.needsUpdate = true;
+    this.hydrantCapInst.instanceMatrix.needsUpdate = true;
+    this.mailboxInst.instanceMatrix.needsUpdate = true;
+    this.crateInst.instanceMatrix.needsUpdate = true;
+    this.coneBaseInst.instanceMatrix.needsUpdate = true;
+    this.coneBodyInst.instanceMatrix.needsUpdate = true;
+    this.coneStripeInst.instanceMatrix.needsUpdate = true;
   }
 
   public reset(): void {
@@ -169,11 +208,12 @@ export class DestructiblePropsManager {
       p.knocked = false;
       p.geyserTimer = 0;
       p.pos.copy(p.homePos);
+      p.rot.set(0, 0, 0);
       p.vel.set(0, 0, 0);
       p.angVel.set(0, 0, 0);
-      p.mesh.position.copy(p.homePos);
-      p.mesh.rotation.set(0, 0, 0);
+      this.writePropMatrix(p);
     }
+    this.markAllDirty();
   }
 
   public checkVehicleCollision(
@@ -216,6 +256,7 @@ export class DestructiblePropsManager {
     dt: number,
     emitWaterGeyser: (origin: THREE.Vector3) => void
   ): void {
+    let anyMoved = false;
     for (const p of this.props) {
       if (!p.knocked) continue;
 
@@ -237,11 +278,15 @@ export class DestructiblePropsManager {
           p.angVel.multiplyScalar(0.75);
         }
 
-        p.mesh.position.copy(p.pos);
-        p.mesh.rotation.x += p.angVel.x * dt;
-        p.mesh.rotation.y += p.angVel.y * dt;
-        p.mesh.rotation.z += p.angVel.z * dt;
+        p.rot.x += p.angVel.x * dt;
+        p.rot.y += p.angVel.y * dt;
+        p.rot.z += p.angVel.z * dt;
+        this.writePropMatrix(p);
+        anyMoved = true;
       }
+    }
+    if (anyMoved) {
+      this.markAllDirty();
     }
   }
 }

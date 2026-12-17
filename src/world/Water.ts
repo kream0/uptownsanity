@@ -26,7 +26,7 @@ export class BayWater {
   constructor() {
     this.mesh = new THREE.Group();
 
-    const geo = new THREE.PlaneGeometry(1400, 1800, 56, 56);
+    const geo = new THREE.PlaneGeometry(1400, 1800, 36, 36);
     geo.rotateX(-Math.PI / 2);
 
     this.material = new THREE.ShaderMaterial({

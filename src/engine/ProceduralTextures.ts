@@ -35,33 +35,33 @@ function heightCanvasToNormalTexture(
   const outCtx = outCanvas.getContext('2d')!;
   const outImg = outCtx.createImageData(w, h);
   const dst = outImg.data;
-
-  const sample = (x: number, y: number): number => {
-    const cx = ((x % w) + w) % w;
-    const cy = ((y % h) + h) % h;
-    return src[(cy * w + cx) * 4] / 255;
-  };
+  const inv255 = 1 / 255;
 
   for (let y = 0; y < h; y++) {
+    const ym = (y === 0 ? h - 1 : y - 1) * w;
+    const y0 = y * w;
+    const yp = (y === h - 1 ? 0 : y + 1) * w;
     for (let x = 0; x < w; x++) {
-      const tl = sample(x - 1, y - 1);
-      const t = sample(x, y - 1);
-      const tr = sample(x + 1, y - 1);
-      const l = sample(x - 1, y);
-      const r = sample(x + 1, y);
-      const bl = sample(x - 1, y + 1);
-      const b = sample(x, y + 1);
-      const br = sample(x + 1, y + 1);
+      const xm = x === 0 ? w - 1 : x - 1;
+      const xp = x === w - 1 ? 0 : x + 1;
+
+      const tl = src[(ym + xm) << 2] * inv255;
+      const t = src[(ym + x) << 2] * inv255;
+      const tr = src[(ym + xp) << 2] * inv255;
+      const l = src[(y0 + xm) << 2] * inv255;
+      const r = src[(y0 + xp) << 2] * inv255;
+      const bl = src[(yp + xm) << 2] * inv255;
+      const b = src[(yp + x) << 2] * inv255;
+      const br = src[(yp + xp) << 2] * inv255;
 
       const dx = (tr + 2 * r + br - (tl + 2 * l + bl)) * strength;
       const dy = (bl + 2 * b + br - (tl + 2 * t + tr)) * strength;
-      const dz = 1.0;
-      const invLen = 1 / Math.sqrt(dx * dx + dy * dy + dz * dz);
+      const invLen = 1 / Math.sqrt(dx * dx + dy * dy + 1.0);
 
-      const i = (y * w + x) * 4;
-      dst[i] = Math.round((-dx * invLen * 0.5 + 0.5) * 255);
-      dst[i + 1] = Math.round((-dy * invLen * 0.5 + 0.5) * 255);
-      dst[i + 2] = Math.round((dz * invLen * 0.5 + 0.5) * 255);
+      const i = (y0 + x) << 2;
+      dst[i] = ((-dx * invLen * 0.5 + 0.5) * 255) | 0;
+      dst[i + 1] = ((-dy * invLen * 0.5 + 0.5) * 255) | 0;
+      dst[i + 2] = ((invLen * 0.5 + 0.5) * 255) | 0;
       dst[i + 3] = 255;
     }
   }
@@ -100,7 +100,7 @@ function finalizeTexture(
  * - Recessed SF cable-car twin steel rails + center grip slot + curb gutter shading
  */
 export function createRoadTextureSet(): PBRTextureSet {
-  const size = 512;
+  const size = 256;
   const rng = mulberry32(4201);
 
   const albedo = document.createElement('canvas');
@@ -151,81 +151,79 @@ export function createRoadTextureSet(): PBRTextureSet {
   hCtx.putImageData(imgH, 0, 0);
 
   // Subtle asphalt patching & resurfacing tonal blotches
-  for (let p = 0; p < 12; p++) {
+  for (let p = 0; p < 10; p++) {
     const px = rng() * size;
     const py = rng() * size;
-    const rad = 36 + rng() * 72;
+    const rad = 18 + rng() * 36;
     const dark = rng() > 0.5;
-    const g = ctx.createRadialGradient(px, py, 4, px, py, rad);
+    const g = ctx.createRadialGradient(px, py, 2, px, py, rad);
     g.addColorStop(0, dark ? 'rgba(22, 24, 28, 0.24)' : 'rgba(92, 96, 102, 0.16)');
     g.addColorStop(1, 'rgba(40, 44, 50, 0)');
     ctx.fillStyle = g;
     ctx.fillRect(px - rad, py - rad, rad * 2, rad * 2);
 
-    const rg = rCtx.createRadialGradient(px, py, 4, px, py, rad);
+    const rg = rCtx.createRadialGradient(px, py, 2, px, py, rad);
     rg.addColorStop(0, dark ? 'rgba(135, 135, 135, 0.45)' : 'rgba(220, 220, 220, 0.25)');
     rg.addColorStop(1, 'rgba(200, 200, 200, 0)');
     rCtx.fillStyle = rg;
     rCtx.fillRect(px - rad, py - rad, rad * 2, rad * 2);
   }
 
-  // Polished dark tire-track wheel ruts + oil drip centers in both lanes (huge realism cue!)
+  // Polished dark tire-track wheel ruts + oil drip centers in both lanes
   for (const laneX of [size * 0.25, size * 0.75]) {
-    for (const trackOff of [-34, 34]) {
-      const grad = ctx.createLinearGradient(laneX + trackOff - 22, 0, laneX + trackOff + 22, 0);
+    for (const trackOff of [-17, 17]) {
+      const grad = ctx.createLinearGradient(laneX + trackOff - 11, 0, laneX + trackOff + 11, 0);
       grad.addColorStop(0, 'rgba(16, 18, 22, 0)');
       grad.addColorStop(0.5, 'rgba(16, 18, 22, 0.34)');
       grad.addColorStop(1, 'rgba(16, 18, 22, 0)');
       ctx.fillStyle = grad;
-      ctx.fillRect(laneX + trackOff - 22, 0, 44, size);
+      ctx.fillRect(laneX + trackOff - 11, 0, 22, size);
 
-      // Slightly smoother (shinier) worn tire tracks in roughness map
-      const rGrad = rCtx.createLinearGradient(laneX + trackOff - 20, 0, laneX + trackOff + 20, 0);
+      const rGrad = rCtx.createLinearGradient(laneX + trackOff - 10, 0, laneX + trackOff + 10, 0);
       rGrad.addColorStop(0, 'rgba(130, 130, 130, 0)');
       rGrad.addColorStop(0.5, 'rgba(128, 128, 128, 0.55)');
       rGrad.addColorStop(1, 'rgba(130, 130, 130, 0)');
       rCtx.fillStyle = rGrad;
-      rCtx.fillRect(laneX + trackOff - 20, 0, 40, size);
+      rCtx.fillRect(laneX + trackOff - 10, 0, 20, size);
     }
-    // Center lane subtle oil-drip streak
-    const oilGrad = ctx.createLinearGradient(laneX - 18, 0, laneX + 18, 0);
+    const oilGrad = ctx.createLinearGradient(laneX - 9, 0, laneX + 9, 0);
     oilGrad.addColorStop(0, 'rgba(12, 13, 15, 0)');
     oilGrad.addColorStop(0.5, 'rgba(12, 13, 15, 0.26)');
     oilGrad.addColorStop(1, 'rgba(12, 13, 15, 0)');
     ctx.fillStyle = oilGrad;
-    ctx.fillRect(laneX - 18, 0, 36, size);
+    ctx.fillRect(laneX - 9, 0, 18, size);
   }
 
-  // Curb-edge gutter shadow & concrete drainage apron along both outer road edges!
-  const leftGutter = ctx.createLinearGradient(0, 0, 34, 0);
+  // Curb-edge gutter shadow & concrete drainage apron along both outer road edges
+  const leftGutter = ctx.createLinearGradient(0, 0, 17, 0);
   leftGutter.addColorStop(0, 'rgba(15, 17, 20, 0.62)');
   leftGutter.addColorStop(0.45, 'rgba(118, 120, 122, 0.24)');
   leftGutter.addColorStop(1, 'rgba(0, 0, 0, 0)');
   ctx.fillStyle = leftGutter;
-  ctx.fillRect(0, 0, 34, size);
+  ctx.fillRect(0, 0, 17, size);
 
-  const rightGutter = ctx.createLinearGradient(size, 0, size - 34, 0);
+  const rightGutter = ctx.createLinearGradient(size, 0, size - 17, 0);
   rightGutter.addColorStop(0, 'rgba(15, 17, 20, 0.62)');
   rightGutter.addColorStop(0.45, 'rgba(118, 120, 122, 0.24)');
   rightGutter.addColorStop(1, 'rgba(0, 0, 0, 0)');
   ctx.fillStyle = rightGutter;
-  ctx.fillRect(size - 34, 0, 34, size);
+  ctx.fillRect(size - 17, 0, 17, size);
 
-  // Realistic tar-sealed asphalt cracks (dark shiny sealant lines!)
+  // Realistic tar-sealed asphalt cracks
   ctx.strokeStyle = 'rgba(14, 16, 19, 0.72)';
-  ctx.lineWidth = 2.2;
+  ctx.lineWidth = 1.2;
   rCtx.strokeStyle = 'rgba(70, 70, 70, 0.8)';
-  rCtx.lineWidth = 3.0;
-  for (let c = 0; c < 8; c++) {
+  rCtx.lineWidth = 1.8;
+  for (let c = 0; c < 6; c++) {
     let cx = rng() * size;
     let cy = rng() * size;
     ctx.beginPath();
     rCtx.beginPath();
     ctx.moveTo(cx, cy);
     rCtx.moveTo(cx, cy);
-    for (let s = 0; s < 7; s++) {
-      cx += (rng() - 0.5) * 52;
-      cy += (rng() - 0.15) * 38;
+    for (let s = 0; s < 6; s++) {
+      cx += (rng() - 0.5) * 26;
+      cy += (rng() - 0.15) * 20;
       ctx.lineTo(cx, cy);
       rCtx.lineTo(cx, cy);
     }
@@ -233,10 +231,10 @@ export function createRoadTextureSet(): PBRTextureSet {
     rCtx.stroke();
   }
 
-  // San Francisco Cable-Car Twin Steel Rails + Center Cable Slot (realistic metallic sheen!)
+  // San Francisco Cable-Car Twin Steel Rails + Center Cable Slot
   const drawSteelRail = (x: number, w: number) => {
     ctx.fillStyle = '#181a1e';
-    ctx.fillRect(x - 2, 0, w + 4, size);
+    ctx.fillRect(x - 1, 0, w + 2, size);
     ctx.fillStyle = '#8b939c';
     ctx.fillRect(x, 0, w, size);
     rCtx.fillStyle = '#383838';
@@ -244,26 +242,24 @@ export function createRoadTextureSet(): PBRTextureSet {
     hCtx.fillStyle = '#404040';
     hCtx.fillRect(x - 1, 0, w + 2, size);
   };
-  drawSteelRail(size * 0.435, 3);
-  drawSteelRail(size * 0.56, 3);
-  // Center cable grip slot
+  drawSteelRail(size * 0.435, 1.8);
+  drawSteelRail(size * 0.56, 1.8);
   ctx.fillStyle = '#121417';
-  ctx.fillRect(size * 0.498, 0, 3, size);
+  ctx.fillRect(size * 0.498, 0, 1.8, size);
 
-  // Weathered, slightly distressed Double-Yellow SF Centerlines (with realistic paint wear!)
+  // Weathered Double-Yellow SF Centerlines
   ctx.fillStyle = '#d4a119';
-  ctx.fillRect(size * 0.478, 0, 5, size);
-  ctx.fillRect(size * 0.511, 0, 5, size);
-  // Subtle paint scuffing over yellow stripes
-  for (let s = 0; s < 140; s++) {
+  ctx.fillRect(size * 0.478, 0, 2.8, size);
+  ctx.fillRect(size * 0.511, 0, 2.8, size);
+  for (let s = 0; s < 80; s++) {
     ctx.fillStyle = `rgba(48, 51, 56, ${0.15 + rng() * 0.35})`;
-    ctx.fillRect(size * 0.476 + rng() * 24, rng() * size, 2 + rng() * 4, 3 + rng() * 10);
+    ctx.fillRect(size * 0.476 + rng() * 12, rng() * size, 1 + rng() * 2, 2 + rng() * 5);
   }
 
   // Faded outer shoulder white lines
   ctx.fillStyle = 'rgba(214, 218, 222, 0.55)';
-  ctx.fillRect(size * 0.055, 0, 4, size);
-  ctx.fillRect(size * 0.938, 0, 4, size);
+  ctx.fillRect(size * 0.055, 0, 2, size);
+  ctx.fillRect(size * 0.938, 0, 2, size);
 
   return {
     map: finalizeTexture(albedo, true),
@@ -277,7 +273,7 @@ export function createRoadTextureSet(): PBRTextureSet {
  * stop limit bars, tire turn marks, and cast-iron manhole covers.
  */
 export function createIntersectionTextureSet(): PBRTextureSet {
-  const size = 512;
+  const size = 256;
   const rng = mulberry32(4209);
 
   const albedo = document.createElement('canvas');
@@ -320,7 +316,7 @@ export function createIntersectionTextureSet(): PBRTextureSet {
 
   // Subtle curved tire-turn darkening arcs across the intersection
   ctx.strokeStyle = 'rgba(18, 20, 24, 0.25)';
-  ctx.lineWidth = 22;
+  ctx.lineWidth = 11;
   ctx.beginPath();
   ctx.arc(0, 0, size * 0.42, 0, Math.PI * 0.5);
   ctx.stroke();
@@ -331,29 +327,29 @@ export function createIntersectionTextureSet(): PBRTextureSet {
   // Cast-iron SF utility manhole cover near center
   ctx.fillStyle = '#42474e';
   ctx.beginPath();
-  ctx.arc(size * 0.54, size * 0.46, 15, 0, Math.PI * 2);
+  ctx.arc(size * 0.54, size * 0.46, 8, 0, Math.PI * 2);
   ctx.fill();
   ctx.strokeStyle = '#1d2024';
-  ctx.lineWidth = 2.5;
+  ctx.lineWidth = 1.5;
   ctx.stroke();
 
   // Weathered white continental crosswalk bars + stop lines
   ctx.fillStyle = 'rgba(222, 226, 230, 0.72)';
   const stripeCount = 8;
-  const margin = 56;
+  const margin = 28;
   const span = size - margin * 2;
   const step = span / stripeCount;
   for (let i = 0; i < stripeCount; i++) {
-    const p = margin + i * step + 6;
-    ctx.fillRect(p, 16, step * 0.52, 42);
-    ctx.fillRect(p, size - 58, step * 0.52, 42);
-    ctx.fillRect(16, p, 42, step * 0.52);
-    ctx.fillRect(size - 58, p, 42, step * 0.52);
+    const p = margin + i * step + 3;
+    ctx.fillRect(p, 8, step * 0.52, 21);
+    ctx.fillRect(p, size - 29, step * 0.52, 21);
+    ctx.fillRect(8, p, 21, step * 0.52);
+    ctx.fillRect(size - 29, p, 21, step * 0.52);
   }
   // Tire scuff marks eroding the crosswalk paint realistically
-  for (let s = 0; s < 220; s++) {
+  for (let s = 0; s < 120; s++) {
     ctx.fillStyle = `rgba(44, 47, 52, ${0.18 + rng() * 0.32})`;
-    ctx.fillRect(rng() * size, rng() * size, 3 + rng() * 8, 3 + rng() * 8);
+    ctx.fillRect(rng() * size, rng() * size, 2 + rng() * 5, 2 + rng() * 5);
   }
 
   return {
@@ -374,8 +370,8 @@ export function createBuildingTextureSet(
   baseHex: string,
   seed: number
 ): PBRTextureSet {
-  const w = 512;
-  const h = 512;
+  const w = 256;
+  const h = 256;
   const rng = mulberry32(seed);
 
   const albedo = document.createElement('canvas');
@@ -451,32 +447,31 @@ export function createBuildingTextureSet(
   for (let c = 0; c <= cols; c++) {
     const px = c * cellW;
     ctx.fillStyle = style === 'financial' ? 'rgba(22, 27, 34, 0.45)' : 'rgba(255, 252, 245, 0.16)';
-    ctx.fillRect(px - 3, 0, 6, h);
+    ctx.fillRect(px - 1.5, 0, 3, h);
     hCtx.fillStyle = '#c8c8c8';
-    hCtx.fillRect(px - 3, 0, 6, h);
+    hCtx.fillRect(px - 1.5, 0, 3, h);
   }
 
   // Horizontal spandrel slabs & cast architectural cornice shadows
   for (let r = 0; r < rows; r++) {
     const y = r * cellH;
     ctx.fillStyle = style === 'victorian' ? '#ede7db' : style === 'financial' ? '#2c333c' : '#53453d';
-    ctx.fillRect(0, y, w, style === 'victorian' ? 7 : 6);
-    // Drop shadow cast below every cornice lip!
-    const shGrad = ctx.createLinearGradient(0, y + 6, 0, y + 18);
+    ctx.fillRect(0, y, w, style === 'victorian' ? 4 : 3);
+    const shGrad = ctx.createLinearGradient(0, y + 3, 0, y + 9);
     shGrad.addColorStop(0, 'rgba(8, 10, 14, 0.42)');
     shGrad.addColorStop(1, 'rgba(8, 10, 14, 0)');
     ctx.fillStyle = shGrad;
-    ctx.fillRect(0, y + 6, w, 12);
+    ctx.fillRect(0, y + 3, w, 6);
     hCtx.fillStyle = '#dedede';
-    hCtx.fillRect(0, y, w, 6);
+    hCtx.fillRect(0, y, w, 3);
   }
 
   // Windows with realistic interior depth, blinds, reflections, and shadow-casting headers
   for (let r = 0; r < rows; r++) {
     const isGroundStorefront = r === rows - 1;
     for (let c = 0; c < cols; c++) {
-      const padX = style === 'financial' ? 5 : isGroundStorefront ? 10 : 15;
-      const padY = style === 'financial' ? 8 : isGroundStorefront ? 8 : 16;
+      const padX = style === 'financial' ? 2.5 : isGroundStorefront ? 5 : 7.5;
+      const padY = style === 'financial' ? 4 : isGroundStorefront ? 4 : 8;
       const wx = c * cellW + padX;
       const wy = r * cellH + padY;
       const ww = cellW - padX * 2;
@@ -484,9 +479,9 @@ export function createBuildingTextureSet(
 
       // Exterior stone/wood frame + top lintel shadow
       ctx.fillStyle = style === 'victorian' ? '#ece6da' : style === 'financial' ? '#1c222a' : '#3a3430';
-      ctx.fillRect(wx - 4, wy - 4, ww + 8, wh + 8);
+      ctx.fillRect(wx - 2, wy - 2, ww + 4, wh + 4);
       hCtx.fillStyle = '#d8d8d8';
-      hCtx.fillRect(wx - 4, wy - 4, ww + 8, wh + 8);
+      hCtx.fillRect(wx - 2, wy - 2, ww + 4, wh + 4);
 
       // Deep dark recessed room interior
       const litRoll = rng();

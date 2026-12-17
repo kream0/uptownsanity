@@ -91,6 +91,8 @@ class UptownSanityGame {
   private simClock = 0;
   private smokeAccum = 0;
   private skidAccum = 0;
+  private frameCount = 0;
+  private slowFrameStreak = 0;
 
   constructor() {
     const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
@@ -110,12 +112,17 @@ class UptownSanityGame {
     this.pipeline.scene.add(this.beacon.group);
     this.pipeline.scene.add(this.gameFeel.compassArrow);
 
-    // Register city materials for 3-cascade CSM shadow blending + wet puddle/ripple road shaders
+    // Register core shadow-receiving city materials for 2-cascade CSM (deduplicated to minimize shader compiles!)
+    const csmSeen = new Set<THREE.Material>();
     this.city.group.traverse((obj) => {
-      if (obj instanceof THREE.Mesh) {
+      if (obj instanceof THREE.Mesh && obj.receiveShadow) {
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
         for (const m of mats) {
-          if (m instanceof THREE.MeshStandardMaterial || m instanceof THREE.MeshPhysicalMaterial) {
+          if (
+            !csmSeen.has(m) &&
+            (m instanceof THREE.MeshStandardMaterial || m instanceof THREE.MeshPhysicalMaterial)
+          ) {
+            csmSeen.add(m);
             this.pipeline.lighting.setupMaterialForCSM(m);
           }
         }
@@ -144,8 +151,17 @@ class UptownSanityGame {
         m.roughness = THREE.MathUtils.lerp(0.84, 0.2, wetness);
         m.metalness = THREE.MathUtils.lerp(0.08, 0.38, wetness);
       }
-      if (this.player?.visual.headlightSpot) {
-        this.player.visual.headlightSpot.intensity = emissiveMult > 1.0 ? 55 : 0;
+      const spot = this.player?.visual.headlightSpot;
+      if (spot && this.player) {
+        const wantSpot = emissiveMult > 1.0 && !this.pipeline.isSoftwareGPU;
+        if (wantSpot && !spot.parent) {
+          this.player.visual.bodyGroup.add(spot);
+          this.player.visual.bodyGroup.add(spot.target);
+        } else if (!wantSpot && spot.parent) {
+          this.player.visual.bodyGroup.remove(spot);
+          this.player.visual.bodyGroup.remove(spot.target);
+        }
+        spot.intensity = wantSpot ? 55 : 0;
       }
     });
 
@@ -186,14 +202,13 @@ class UptownSanityGame {
     this.hud.syncGraphicsControls(this.pipeline.settings);
     this.bindKeyboard();
     this.returnToMenu();
-
-    if (!this.pipeline.isSoftwareGPU) {
-      this.pipeline.lighting.captureReflectionAndGIProbe(
-        this.pipeline.renderer,
-        this.player.pos,
-        this.player.visual.root
-      );
-    }
+    (window as unknown as { __UPTOWN_PERF__: Record<string, number | boolean> }).__UPTOWN_PERF__ = {
+      isSoftwareGPU: this.pipeline.isSoftwareGPU,
+      lastRenderMs: 0,
+      drawCalls: 0,
+      triangles: 0,
+      startMissionMs: 0,
+    };
     this.loop();
   }
 
@@ -202,9 +217,6 @@ class UptownSanityGame {
       this.pipeline.scene.remove(this.player.visual.root);
     }
     const visual = buildVehicleMesh(preset, undefined, true);
-    if (!this.pipeline.isSoftwareGPU) {
-      visual.paintMaterial.envMap = this.pipeline.lighting.reflectionTexture;
-    }
     this.pipeline.lighting.setupMaterialForCSM(visual.paintMaterial);
     this.player = new Vehicle(preset, visual);
     this.pipeline.scene.add(visual.root);
@@ -216,7 +228,12 @@ class UptownSanityGame {
     const isDark =
       this.pipeline.settings.tod === 'dusk' || this.pipeline.settings.tod === 'night';
     if (visual.headlightSpot) {
-      visual.headlightSpot.intensity = isDark ? 55 : 0;
+      const wantSpot = isDark && !this.pipeline.isSoftwareGPU;
+      if (!wantSpot && visual.headlightSpot.parent) {
+        visual.bodyGroup.remove(visual.headlightSpot);
+        visual.bodyGroup.remove(visual.headlightSpot.target);
+      }
+      visual.headlightSpot.intensity = wantSpot ? 55 : 0;
     }
   }
 
@@ -279,8 +296,12 @@ class UptownSanityGame {
     this.audio.unlock();
     this.activeConfig = { ...cfg };
     this.activeMode = cfg.mode;
-    this.pipeline.applySettings({ tod: cfg.tod });
-    this.spawnPlayer(cfg.vehicle);
+    if (this.pipeline.settings.tod !== cfg.tod) {
+      this.pipeline.applySettings({ tod: cfg.tod });
+    }
+    if (!this.player || this.player.spec.id !== cfg.vehicle) {
+      this.spawnPlayer(cfg.vehicle);
+    }
     this.props.reset();
     this.particles.clearSkids();
 
@@ -934,18 +955,36 @@ class UptownSanityGame {
     const tRender0 = performance.now();
     const stats = this.pipeline.render(rawDtMs);
     const renderMs = performance.now() - tRender0;
+    this.frameCount++;
+    const perfObj = (window as unknown as { __UPTOWN_PERF__?: Record<string, number | boolean> }).__UPTOWN_PERF__;
+    if (perfObj) {
+      perfObj.lastRenderMs = Math.round(renderMs * 10) / 10;
+      perfObj.drawCalls = stats.drawCalls;
+      perfObj.triangles = stats.triangles;
+    }
 
-    // Adaptive Frame Budget Protection: if a software/low-end renderer takes >260ms on a frame,
-    // automatically step down heavy post-FX/scale so the browser compositor stays silky responsive!
-    if (renderMs > 260 && (this.pipeline.settings.bloom || this.pipeline.settings.shadows !== 'off' || this.pipeline.settings.renderScale > 0.6)) {
-      this.pipeline.applySettings({
-        bloom: false,
-        lensFx: false,
-        aaMode: 'off',
-        shadows: 'off',
-        renderScale: 0.55,
-      });
-      this.hud.syncGraphicsControls(this.pipeline.settings);
+    // Adaptive Frame Budget Protection: only step down if 4 consecutive post-warmup frames exceed 220ms
+    // (never trigger on Frame 1 WebGL shader compilation, which would cause a double shader recompile!)
+    if (this.frameCount > 6 && renderMs > 220) {
+      this.slowFrameStreak++;
+      if (
+        this.slowFrameStreak >= 4 &&
+        (this.pipeline.settings.bloom ||
+          this.pipeline.settings.shadows !== 'off' ||
+          this.pipeline.settings.renderScale > 0.65)
+      ) {
+        this.slowFrameStreak = 0;
+        this.pipeline.applySettings({
+          bloom: false,
+          lensFx: false,
+          aaMode: 'off',
+          shadows: 'off',
+          renderScale: 0.6,
+        });
+        this.hud.syncGraphicsControls(this.pipeline.settings);
+      }
+    } else if (renderMs < 120) {
+      this.slowFrameStreak = 0;
     }
 
     if (this.state !== 'menu') {

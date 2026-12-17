@@ -23,6 +23,7 @@ import {
   createTreeFoliageTexture,
 } from '../engine/ProceduralTextures';
 import {
+  batchGroupByMaterial,
   createFullGoldenGateBridge,
   createPaintedLadyVictorian,
 } from './PhotoLandmarks';
@@ -107,18 +108,23 @@ export function buildSanFranciscoCity(): CityBuildResult {
     metalness: 0.08,
   });
 
-  const roadTexEW = createRoadTextureSet();
-  roadTexEW.map.rotation = Math.PI / 2;
-  roadTexEW.map.center.set(0.5, 0.5);
-  roadTexEW.normalMap.rotation = Math.PI / 2;
-  roadTexEW.normalMap.center.set(0.5, 0.5);
-  roadTexEW.roughnessMap.rotation = Math.PI / 2;
-  roadTexEW.roughnessMap.center.set(0.5, 0.5);
+  const roadMapEW = roadTex.map.clone();
+  roadMapEW.needsUpdate = true;
+  roadMapEW.rotation = Math.PI / 2;
+  roadMapEW.center.set(0.5, 0.5);
+  const roadNormEW = roadTex.normalMap.clone();
+  roadNormEW.needsUpdate = true;
+  roadNormEW.rotation = Math.PI / 2;
+  roadNormEW.center.set(0.5, 0.5);
+  const roadRoughEW = roadTex.roughnessMap.clone();
+  roadRoughEW.needsUpdate = true;
+  roadRoughEW.rotation = Math.PI / 2;
+  roadRoughEW.center.set(0.5, 0.5);
 
   const roadMatEW = new THREE.MeshStandardMaterial({
-    map: roadTexEW.map,
-    normalMap: roadTexEW.normalMap,
-    roughnessMap: roadTexEW.roughnessMap,
+    map: roadMapEW,
+    normalMap: roadNormEW,
+    roughnessMap: roadRoughEW,
     roughness: 0.82,
     metalness: 0.08,
   });
@@ -775,6 +781,7 @@ function buildPaintedLadiesBlock(
   const count = 6;
   const houseW = 7.6;
   const startX = cx - ((count - 1) * houseW) * 0.5;
+  const blockGroup = new THREE.Group();
 
   // Front row facing South (+Z) onto Union Square Park + Rear row facing North (-Z) onto the avenue
   for (const rowSign of [1, -1]) {
@@ -786,7 +793,7 @@ function buildPaintedLadiesBlock(
       const house = createPaintedLadyVictorian(wall, trim, accent, emissiveMaterials, 7.0);
       house.position.set(hx, hy, rz);
       house.rotation.y = rowSign > 0 ? 0 : Math.PI;
-      group.add(house);
+      blockGroup.add(house);
     }
 
     colliders.push({
@@ -797,6 +804,7 @@ function buildPaintedLadiesBlock(
       maxY: getTerrainHeight(cx, rz) + 16,
     });
   }
+  group.add(batchGroupByMaterial(blockGroup));
 }
 
 function buildGoldenGateLandmark(

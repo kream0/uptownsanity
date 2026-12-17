@@ -50,16 +50,25 @@ export class AudioEngine {
       (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
 
+    this.initialized = true;
     const ctx = new AudioCtx();
     this.ctx = ctx;
+    if (ctx.state === 'suspended') {
+      void ctx.resume();
+    }
 
+    // Build ConvolverNode IR, screech noise buffer, and HRTF panner off the click handler so UI transition is instant!
+    window.setTimeout(() => this.buildAudioGraph(ctx), 40);
+  }
+
+  private buildAudioGraph(ctx: AudioContext): void {
     const master = ctx.createGain();
     master.gain.value = this.muted ? 0 : 0.44;
     master.connect(ctx.destination);
     this.masterGain = master;
 
-    // Procedural Urban Canyon Convolution Reverb (synthesized stereo exponential decay IR)
-    const irLen = Math.floor(ctx.sampleRate * 1.15);
+    // Procedural Urban Canyon Convolution Reverb (tight 0.65s stereo exponential decay IR)
+    const irLen = Math.floor(ctx.sampleRate * 0.65);
     const irBuf = ctx.createBuffer(2, irLen, ctx.sampleRate);
     for (let ch = 0; ch < 2; ch++) {
       const data = irBuf.getChannelData(ch);
@@ -109,7 +118,7 @@ export class AudioEngine {
     this.engineGain = engGain;
 
     // Continuous noise source for tire screech
-    const noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+    const noiseBuf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 1.2), ctx.sampleRate);
     const data = noiseBuf.getChannelData(0);
     for (let i = 0; i < data.length; i++) {
       data[i] = Math.random() * 2 - 1;
@@ -162,8 +171,6 @@ export class AudioEngine {
     this.sirenOsc = sirenOsc;
     this.sirenGain = sirenGain;
     this.sirenPanner = panner;
-
-    this.initialized = true;
   }
 
   public setVehicleProfile(profile: 'muscle' | 'bus' | 'supercar'): void {

@@ -153,7 +153,7 @@ export interface BuiltVehicleMesh {
   sirenRed?: THREE.MeshStandardMaterial;
   sirenBlue?: THREE.MeshStandardMaterial;
   targetBeacon?: THREE.Group;
-  paintMaterial: THREE.MeshPhysicalMaterial;
+  paintMaterial: THREE.MeshStandardMaterial;
   hoodMesh?: THREE.Mesh;
 }
 
@@ -300,11 +300,19 @@ function extrudePointsSide(
  * - Center chrome spinner hub cap & inner dark brake rotor
  * - Optional classic 1968 redline tire accent on Magnum 500 (Charger R/T)!
  */
+const _wheelTemplateCache = new Map<string, THREE.Mesh>();
+
 function buildDetailedWheel(
   radius: number,
   width: number,
   style: 'torqthrust' | 'magnum500' | 'steel' | 'bus'
 ): THREE.Mesh {
+  const cacheKey = `${radius.toFixed(2)}_${width.toFixed(2)}_${style}`;
+  const cached = _wheelTemplateCache.get(cacheKey);
+  if (cached) {
+    return cached.clone(true);
+  }
+
   const tireMat = new THREE.MeshStandardMaterial({
     color: 0x17191d,
     roughness: 0.82,
@@ -402,7 +410,8 @@ function buildDetailedWheel(
   }
 
   batchStaticChildren(wheelMesh);
-  return wheelMesh;
+  _wheelTemplateCache.set(cacheKey, wheelMesh);
+  return wheelMesh.clone(true);
 }
 
 function batchStaticChildren(parent: THREE.Object3D, exclude = new Set<THREE.Object3D>()): void {
@@ -499,10 +508,10 @@ function addWheelWellArches(
 function buildMustang68Fastback(
   bodyGroup: THREE.Group,
   spec: VehicleSpec,
-  paintMat: THREE.MeshPhysicalMaterial,
+  paintMat: THREE.MeshStandardMaterial,
   chromeMat: THREE.MeshStandardMaterial,
   darkTrimMat: THREE.MeshStandardMaterial,
-  glassMat: THREE.MeshPhysicalMaterial,
+  glassMat: THREE.MeshStandardMaterial,
   headlightMat: THREE.MeshStandardMaterial,
   brakeLightMat: THREE.MeshStandardMaterial
 ): THREE.Mesh {
@@ -749,10 +758,10 @@ function buildMustang68Fastback(
 function buildCharger68RT(
   bodyGroup: THREE.Group,
   spec: VehicleSpec,
-  paintMat: THREE.MeshPhysicalMaterial,
+  paintMat: THREE.MeshStandardMaterial,
   chromeMat: THREE.MeshStandardMaterial,
   darkTrimMat: THREE.MeshStandardMaterial,
-  glassMat: THREE.MeshPhysicalMaterial,
+  glassMat: THREE.MeshStandardMaterial,
   headlightMat: THREE.MeshStandardMaterial,
   brakeLightMat: THREE.MeshStandardMaterial
 ): THREE.Mesh {
@@ -942,16 +951,24 @@ export function buildVehicleMesh(
   if (preset === 'traffic') primaryColor = colorOverride ?? 0xd9a106;
   if (colorOverride !== undefined && preset !== 'traffic') primaryColor = colorOverride;
 
-  const paintMaterial = new THREE.MeshPhysicalMaterial({
-    color: primaryColor,
-    metalness: preset === 'bus' ? 0.24 : preset === 'panoz' ? 0.84 : 0.72,
-    roughness: preset === 'bus' ? 0.28 : preset === 'panoz' ? 0.1 : 0.13,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.03,
-    iridescence: preset === 'panoz' ? 0.55 : 0.04,
-    iridescenceIOR: 1.35,
-    envMapIntensity: 1.9,
-  });
+  const isHero = preset !== 'traffic';
+  const paintMaterial: THREE.MeshStandardMaterial = isHero
+    ? new THREE.MeshPhysicalMaterial({
+        color: primaryColor,
+        metalness: preset === 'bus' ? 0.24 : preset === 'panoz' ? 0.84 : 0.72,
+        roughness: preset === 'bus' ? 0.28 : preset === 'panoz' ? 0.1 : 0.13,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.03,
+        iridescence: preset === 'panoz' ? 0.55 : 0,
+        iridescenceIOR: 1.35,
+        envMapIntensity: 1.9,
+      })
+    : new THREE.MeshStandardMaterial({
+        color: primaryColor,
+        metalness: 0.58,
+        roughness: 0.22,
+        envMapIntensity: 1.5,
+      });
 
   const chromeMat = new THREE.MeshStandardMaterial({
     color: 0xf4f7fa,
@@ -966,17 +983,24 @@ export function buildVehicleMesh(
     metalness: 0.3,
   });
 
-  const glassMat = new THREE.MeshPhysicalMaterial({
-    color: 0x04080e,
-    metalness: 0.32,
-    roughness: 0.02,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.02,
-    envMapIntensity: 2.2,
-    transparent: true,
-    opacity: 0.92,
-    side: THREE.DoubleSide,
-  });
+  const glassMat = isHero
+    ? new THREE.MeshPhysicalMaterial({
+        color: 0x04080e,
+        metalness: 0.32,
+        roughness: 0.02,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.02,
+        envMapIntensity: 2.2,
+        transparent: true,
+        opacity: 0.92,
+        side: THREE.DoubleSide,
+      })
+    : new THREE.MeshStandardMaterial({
+        color: 0x0a121c,
+        metalness: 0.4,
+        roughness: 0.08,
+        envMapIntensity: 1.8,
+      });
 
   const headlightMat = new THREE.MeshStandardMaterial({
     color: 0xfff8e7,
