@@ -71,11 +71,11 @@ export class VolumetricAtmosphere {
 
         float fbm(vec2 p) {
           float v = 0.0;
-          float a = 0.52;
+          float a = 0.54;
           mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
-          for (int i = 0; i < 5; i++) {
+          for (int i = 0; i < 3; i++) {
             v += a * noise(p);
-            p = rot * p * 2.04 + vec2(1.7, 9.2);
+            p = rot * p * 2.06 + vec2(1.7, 9.2);
             a *= 0.5;
           }
           return v;
@@ -90,8 +90,8 @@ export class VolumetricAtmosphere {
           vec2 drift = vec2(uTime * 0.018, -uTime * 0.009);
 
           float d1 = fbm(uv + drift);
-          float d2 = fbm(uv * 2.3 - drift * 1.4 + d1 * 0.8);
-          float density = smoothstep(1.0 - uCoverage, 1.0 - uCoverage + 0.36, d1 * 0.72 + d2 * 0.34);
+          float d2 = noise(uv * 3.1 - drift * 1.5 + d1 * 0.9);
+          float density = smoothstep(1.0 - uCoverage, 1.0 - uCoverage + 0.36, d1 * 0.76 + d2 * 0.28);
 
           // Fade cleanly near horizon for seamless aerial perspective
           float horizonFade = smoothstep(0.04, 0.24, dir.y);
@@ -100,8 +100,8 @@ export class VolumetricAtmosphere {
 
           // Forward Mie silver-lining scattering + Beer-Lambert self-shadowing
           vec2 sunStep = uSunDir.xz * 0.18;
-          float shadowSample = fbm(uv + drift + sunStep);
-          float selfShadow = clamp(1.0 - (shadowSample - d1) * 2.2, 0.25, 1.0);
+          float shadowSample = noise(uv * 2.0 + drift * 2.0 + sunStep * 2.0);
+          float selfShadow = clamp(1.0 - (shadowSample - d1) * 1.4, 0.32, 1.0);
           float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
           float mieHalo = pow(sunDot, 7.0) * 0.85 + pow(sunDot, 32.0) * 0.65;
 

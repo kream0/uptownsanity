@@ -957,6 +957,7 @@ class UptownSanityGame {
       this.runBVHPathTrace();
     });
     document.getElementById('btn-save-png')!.addEventListener('click', () => {
+      this.pipeline.render(16);
       const url = this.pipeline.renderer.domElement.toDataURL('image/png');
       const a = document.createElement('a');
       a.href = url;
@@ -1020,4 +1021,9 @@ class UptownSanityGame {
   }
 }
 
-new UptownSanityGame();
+const _studioParam = new URLSearchParams(window.location.search).get('studio');
+if (_studioParam) {
+  import('./engine/StudioMode').then(({ launchModelStudio }) => launchModelStudio(_studioParam));
+} else {
+  new UptownSanityGame();
+}

@@ -328,7 +328,6 @@ export class RenderPipeline {
       antialias: true,
       powerPreference: 'high-performance',
       stencil: false,
-      preserveDrawingBuffer: true, // Enables Photo Mode PNG snapshot export!
     });
     this.renderer.info.autoReset = false;
 
@@ -343,7 +342,7 @@ export class RenderPipeline {
       this.settings.bloom = false;
       this.settings.lensFx = false;
       this.settings.aaMode = 'off';
-      this.settings.shadows = 'med';
+      this.settings.shadows = 'off';
       this.settings.renderScale = 0.7;
     }
 

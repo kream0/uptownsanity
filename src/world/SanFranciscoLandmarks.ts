@@ -277,39 +277,44 @@ export class SanFranciscoLandmarks {
     const awningGeo = new THREE.BoxGeometry(6.5, 0.35, 2.2);
     const signGeo = new THREE.BoxGeometry(4.2, 1.05, 0.25);
 
-    const signMats = neonColors.map((hex) => {
-      const m = new THREE.MeshStandardMaterial({
-        color: hex,
-        emissive: new THREE.Color(hex),
-        emissiveIntensity: 1.5,
-        roughness: 0.25,
-      });
-      this.emissiveMaterials.push(m);
-      return m;
-    });
-
-    const awningMat = new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.85 });
-
-    let n = 0;
+    const coords: Array<{ x: number; y: number; z: number }> = [];
     for (let ix = GRID_MIN + 1; ix <= GRID_MAX - 1; ix++) {
       for (let iz = GRID_MIN + 1; iz <= GRID_MAX - 1; iz++) {
         if ((ix + iz) % 2 !== 0) continue;
         const sx = ix * BLOCK_STRIDE + HALF_ROAD + 2.8;
         const sz = iz * BLOCK_STRIDE + 24;
-        const sy = getTerrainHeight(sx, sz);
-
-        const awning = new THREE.Mesh(awningGeo, awningMat);
-        awning.position.set(sx, sy + 3.4, sz);
-        awning.rotation.y = Math.PI / 2;
-        this.group.add(awning);
-
-        const sign = new THREE.Mesh(signGeo, signMats[n % signMats.length]);
-        sign.position.set(sx - 0.9, sy + 4.8, sz);
-        sign.rotation.y = Math.PI / 2;
-        this.group.add(sign);
-        n++;
+        coords.push({ x: sx, y: getTerrainHeight(sx, sz), z: sz });
       }
     }
+    if (coords.length === 0) return;
+
+    const awningMat = new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.85 });
+    const signMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      emissive: new THREE.Color(0xffb86b),
+      emissiveIntensity: 1.5,
+      roughness: 0.25,
+    });
+    this.emissiveMaterials.push(signMat);
+
+    const awnings = new THREE.InstancedMesh(awningGeo, awningMat, coords.length);
+    const signs = new THREE.InstancedMesh(signGeo, signMat, coords.length);
+    const dummy = new THREE.Object3D();
+    const col = new THREE.Color();
+
+    coords.forEach((c, i) => {
+      dummy.position.set(c.x, c.y + 3.4, c.z);
+      dummy.rotation.set(0, Math.PI / 2, 0);
+      dummy.updateMatrix();
+      awnings.setMatrixAt(i, dummy.matrix);
+
+      dummy.position.set(c.x - 0.9, c.y + 4.8, c.z);
+      dummy.updateMatrix();
+      signs.setMatrixAt(i, dummy.matrix);
+      col.setHex(neonColors[i % neonColors.length]);
+      signs.setColorAt(i, col);
+    });
+    this.group.add(awnings, signs);
   }
 
   public update(dt: number, time: number, playerPos: THREE.Vector3): void {

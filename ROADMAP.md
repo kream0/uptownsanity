@@ -1,44 +1,13 @@
-# Uptown Sanity — Technical & Rendering Roadmap
+# Uptown Sanity — Iterative AAA Engineering Log
 
-**Uptown Sanity** is a Midtown Madness-inspired open-city arcade driving browser game built on Three.js (WebGL2, architected for WebGPU/TSL upgrades).
+All 6 planned iterations have been built, verified, and published iteratively to GitHub Pages (`https://kream0.github.io/uptownsanity/`).
 
-## Iteration 0 — MVP v0.1: "Bonnie & Collide" (Implemented)
-Faithful recreation of the iconic *San Francisco Stunt School — Lesson 06: Bonnie & Collide* takedown challenge, establishing the core rendering, physics, audio, and world-building architecture:
-- **Gameplay**: Open-grid hilly San Francisco district, fleeing getaway target AI with damage model & progressive smoke/oil/sparks, civilian traffic, dodging pedestrians, destructible props (hydrants with water jets, lampposts, crates, cones), vehicle selector (1968 Mustang Fastback, SF City Bus, Pursuit Interceptor), countdown & takedown scoring, interactive minimap, 3D overhead directional arrow.
-- **Lighting & Sky**: Physical Sky Atmosphere (Rayleigh + Mie scattering), Time-of-Day presets with Kelvin color temperatures (Golden Hour, Noon, Foggy Dusk, Night), PMREM HDRI Image-Based Lighting (IBL), Sky Light / Hemisphere SH fill, Cascaded/Directional PCF Soft Shadows with slope bias, vehicle practical headlights & emissive brake lights.
-- **Materials & Surfaces**: Procedural PBR Metallic/Roughness workflow, generated Normal/Roughness/AO/Emissive trim-sheet & asphalt textures, Clear Coat car paint, Wetness / Rain Puddle surface toggle, road skid-mark decals, edge wear & grime layers.
-- **Water & Foliage**: Animated Gerstner wave San Francisco Bay with Fresnel reflections, depth-based color, shoreline foam, and vertex-wind animated instanced trees & park ground cover.
-- **Post-Processing & Camera**: HDR HalfFloat pipeline, ACES Filmic & AgX tone mapping, EV100 exposure control, Unreal Bloom, optional GTAO (Ground-Truth Ambient Occlusion), speed-reactive radial Motion Blur, Chromatic Aberration, Vignette, Film Grain, White Balance, SMAA/FXAA anti-aliasing, Dynamic Resolution scaling, Chase/Hood/Action cameras with look-ahead & spring lag.
-- **VFX, Game Feel & Audio**: Pooled HDR spark bursts, tire smoke, progressive vehicle damage smoke & fire, hydrant spray, hit-stop micro-freeze, directional camera shake, procedural Web Audio V8 engine synth, tire screech, spatialized crash impacts, Doppler pass-by, and ambient SF Bay soundscape.
-- **Performance**: Instanced meshes for city props/trees, frustum culling, live frame-budget profiler (FPS, frame ms, draw calls, triangles).
+## Completed Releases
 
----
-
-## Planned Subsequent Iterations
-
-### Iteration 1 — Advanced Lighting, Shadows & Reflections
-- Full Cascaded Shadow Maps (`CSM`) with cascade blending & contact shadows
-- Screen-Space Reflections (`SSR` / Hi-Z SSR) & box-projected reflection probes for wet SF streets & bayfront glass towers
-- Screen-Space GI (`SSGI`) & Irradiance Volumes / Light Probes for urban canyon color bleeding
-- Clustered Forward lighting for dozens of dynamic streetlamps, traffic lights, and car headlights with IES-like cookie projections
-
-### Iteration 2 — Atmosphere, Weather & Water Overhaul
-- Volumetric Froxel Fog, Crepuscular God Rays / Light Shafts, and Volumetric Bay Clouds with cloud shadows
-- Full dynamic Weather System (Sun, SF Coastal Fog, Rain with screen-space droplets & dynamic wet puddles/ripples, Wind gusts)
-- FFT Ocean bay waves, underwater fog, refraction, and dynamic boat wakes
-
-### Iteration 3 — Materials, Geometry & World Streaming
-- Parallax Occlusion Mapping (POM) for cobblestones & brick, Triplanar terrain blending, Stochastic anti-tiling
-- LOD / HLOD building clusters, Octahedral tree impostors, Hi-Z occlusion culling, World Partition streaming
-- Expanded San Francisco landmarks (Lombard Street zig-zag, Fisherman's Wharf, Embarcadero piers, Golden Gate Bridge drivable deck, Chinatown gate, cable cars on rails)
-
-### Iteration 4 — Physics, Destruction & Characters
-- Soft-body / vertex-deforming car chassis damage, detachable bumpers/doors/hoods, fractured wooden & glass props
-- Skeletal animated pedestrians with IK foot placement & dodge state machines
-- Full Crash Course campaign (Brake Dancing, The Heat Is On, Midterm Exams) + Blitz, Checkpoint, Cruise & Cops-and-Robbers modes
-
-### Iteration 5 — WebGPU, Ray Tracing & Next-Gen Post-Processing
-- Three.js `WebGPURenderer` + TSL (Three Shading Language) migration with Compute Shaders for GPU particles, Indirect Draw & Meshlet culling
-- Software/Inline BVH Ray-Traced Reflections, Shadows & RTGI with SVGF temporal denoising
-- TAA / TSR temporal reprojection with motion vectors, per-object motion blur, Bokeh Depth of Field, Auto-Exposure / Local Exposure & LUT color grading
-- HRTF Spatial Audio, Convolution Reverb Zones (tunnels, underpasses, open bay), and Adaptive Chase Music
+- **v0.1 — MVP ("Bonnie & Collide")** (`fd5d9e0`): Core San Francisco hill heightfield, Embarcadero waterfront, Gerstner Bay water, Bonnie & Collide takedown AI, arcade-sim vehicle physics, knockable props & hydrants, procedural Web Audio V8 synth, HDR `EffectComposer` (AgX/ACES, Bloom, GTAO, Lens FX, SMAA), and GitHub Actions Pages CI/CD.
+- **v0.2 — Lighting, CSM, GI & Reflections** (`52004c1`): 3-split Cascaded Shadow Maps (`CSM`) with cascade fade blending, dynamic `CubeCamera` Reflection Probes, Spherical Harmonics (`SH`) `LightProbe` GI, LTC `RectAreaLight` facades, streamed pooled practical streetlamps, physical sun anamorphic lensflare, grounded contact shadows, Kelvin/Lux/EV100 telemetry, Auto-Exposure, Color Grading LUTs (`Bullitt '68`, `California Gold`, `Bay Noir`), CAS Sharpening, and FXAA/SMAA selection.
+- **v0.3 — Volumetric Atmosphere, Weather & Bay Ocean** (`8d15c12`): Raymarched FBM volumetric cloud canopy with Mie scattering, crepuscular god-ray shafts, coastal bay fog banks, storm sheet lightning, road shader injection for world-space rain puddles with animated raindrop ripples & moving cloud shadows, upgraded Bay water with shallow caustics, subsurface translucency, Alcatraz lighthouse, Marin Headlands, and bobbing ferries.
+- **v0.4 — SF World, Materials, Landmarks & Fleet** (`f159327`): Chinatown Dragon Gate with pagoda eaves & lanterns, moving San Francisco Cable Cars, Embarcadero palms, GPU-instanced park grass with coastal wind & dynamic car-tire bending interaction, storefront awnings & neon signs, sculpted vehicle upgrades (spoilers, mirrors, dual chrome exhausts, California plates, thin-film iridescence), `Panoz GTR-1` & `SF Yellow Cab`, and persistent leaking oil-slick decals.
+- **v0.5 — Spatial BVH Ray Tracing, Bokeh DoF & Photo Mode** (`1d1e996`): Spatial BVH (`BLAS` city + dynamic `TLAS` vehicles) with inline sun-occlusion queries feeding physical EV100 Auto-Exposure, `BokehPass` Depth of Field, and interactive **2-Bounce Monte Carlo BVH Path-Traced Photo Mode (`[F]`)** with R2 blue-noise sampling, RTGI color bleeding, Fresnel RT reflections, RT shadows, and PNG snapshot export.
+- **v0.6 — Articulated Characters, Spatial HRTF Audio & Full Mode Suite** (`82a2d52`): Hierarchical articulated pedestrians with walk/anticipation/dive-dodge/recover state machines & hill-slope IK, 3D HRTF spatial audio with Doppler police sirens, urban canyon convolution reverb, adaptive Bullitt-style funk/rock chase music, Gamepad driving & dual-rumble haptics, Big Air jump tracker, and 4 playable modes (`Bonnie & Collide`, `Blitz Race: Golden Gate Rush`, `The Heat Is On`, `Free Cruise SF`).
+- **v1.0 — Production Polish & Verification**: Vendor bundle code-splitting, full multi-mode browser & visual QA, zero console errors, live GitHub Pages deployment.
