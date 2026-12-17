@@ -2,8 +2,10 @@ import './styles/main.css';
 import * as THREE from 'three';
 import { RenderPipeline } from './engine/RenderPipeline';
 import { AudioEngine } from './engine/AudioEngine';
+import { WeatherShaderUniforms, enhanceRoadMaterialWithWeather } from './engine/WeatherMaterials';
 import { buildSanFranciscoCity } from './world/CityBuilder';
 import { BayWater } from './world/Water';
+import { VolumetricAtmosphere } from './world/VolumetricAtmosphere';
 import { DestructiblePropsManager } from './world/Props';
 import { PedestrianManager } from './world/Pedestrians';
 import { BLOCK_STRIDE, getDistrictName } from './world/Terrain';
@@ -21,6 +23,7 @@ class UptownSanityGame {
   private pipeline: RenderPipeline;
   private audio = new AudioEngine();
   private water = new BayWater();
+  private atmosphere = new VolumetricAtmosphere();
   private props = new DestructiblePropsManager();
   private pedestrians = new PedestrianManager();
   private particles = new ParticleSystem();
@@ -30,6 +33,11 @@ class UptownSanityGame {
 
   private city = buildSanFranciscoCity();
   private wetness = 0;
+  private weatherUniforms: WeatherShaderUniforms = {
+    uTime: { value: 0 },
+    uWetness: { value: 0 },
+    uCloudShadowStrength: { value: 0.14 },
+  };
 
   private player!: Vehicle;
   private target!: Vehicle;
@@ -61,12 +69,13 @@ class UptownSanityGame {
     // Assemble San Francisco World
     this.pipeline.scene.add(this.city.group);
     this.pipeline.scene.add(this.water.mesh);
+    this.pipeline.scene.add(this.atmosphere.group);
     this.pipeline.scene.add(this.props.group);
     this.pipeline.scene.add(this.pedestrians.group);
     this.pipeline.scene.add(this.particles.group);
     this.pipeline.scene.add(this.gameFeel.compassArrow);
 
-    // Register city materials for 3-cascade CSM shadow blending
+    // Register city materials for 3-cascade CSM shadow blending + wet puddle/ripple road shaders
     this.city.group.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
@@ -77,10 +86,16 @@ class UptownSanityGame {
         }
       }
     });
+    for (const roadMat of this.city.roadMaterials) {
+      enhanceRoadMaterialWithWeather(roadMat, this.weatherUniforms);
+    }
 
     // Sync city emissive windows, streetlamps, and wet road roughness when lighting/weather changes
     this.pipeline.onEnvironmentChange((emissiveMult, wetness) => {
       this.wetness = wetness;
+      this.weatherUniforms.uWetness.value = wetness;
+      this.weatherUniforms.uCloudShadowStrength.value =
+        this.pipeline.settings.tod === 'night' ? 0.0 : wetness > 0.5 ? 0.24 : 0.14;
       for (const m of this.city.emissiveMaterials) {
         m.emissiveIntensity = emissiveMult;
       }
@@ -333,7 +348,8 @@ class UptownSanityGame {
   private stepSimulation(dt: number): void {
     this.simClock += dt;
 
-    // Update animated foliage wind & Gerstner SF Bay waves
+    // Update animated foliage wind, wet rain ripples, volumetric clouds/god-rays & SF Bay waves
+    this.weatherUniforms.uTime.value = this.simClock;
     for (const u of this.city.foliageUniforms) {
       u.uTime.value = this.simClock;
     }
@@ -345,6 +361,16 @@ class UptownSanityGame {
       this.pipeline.hemiLight.color,
       fog.color,
       fog.density
+    );
+    this.atmosphere.update(
+      dt,
+      this.simClock,
+      this.pipeline.camera.position,
+      this.pipeline.sunDirection,
+      this.pipeline.sunColor,
+      this.pipeline.settings.tod,
+      this.pipeline.settings.weather,
+      this.pipeline.settings.lensflare
     );
 
     if (this.state === 'menu' || this.state === 'paused') {
