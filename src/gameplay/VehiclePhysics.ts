@@ -98,7 +98,7 @@ export class Vehicle {
     this.rollSpring = 0;
     this.hitCooldown = 0;
     this.applyDamageVisuals();
-    this.syncVisual(0.016, false);
+    this.syncVisual(0.016, false, true);
   }
 
   public update(
@@ -365,7 +365,7 @@ export class Vehicle {
     this.visual.paintMaterial.roughness = 0.22 + (1 - ratio) * 0.45;
   }
 
-  private syncVisual(dt: number, braking: boolean): void {
+  private syncVisual(dt: number, braking: boolean, snap = false): void {
     this.visual.root.position.copy(this.pos);
 
     // Align smoothly to terrain normal when grounded, slight nose dip when airborne
@@ -377,7 +377,11 @@ export class Vehicle {
     _slopeQuat.setFromUnitVectors(_up, _normal);
     _yawQuat.setFromAxisAngle(_up, this.yaw);
     _targetQuat.multiplyQuaternions(_slopeQuat, _yawQuat);
-    this.visualQuat.slerp(_targetQuat, Math.min(1, dt * (this.grounded ? 14 : 4)));
+    if (snap) {
+      this.visualQuat.copy(_targetQuat);
+    } else {
+      this.visualQuat.slerp(_targetQuat, Math.min(1, dt * (this.grounded ? 14 : 4)));
+    }
     this.visual.root.quaternion.copy(this.visualQuat);
 
     // Suspension pitch & roll on inner chassis

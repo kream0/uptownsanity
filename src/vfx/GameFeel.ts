@@ -83,15 +83,15 @@ export class GameFeelRig {
     this.impactPulse = Math.max(0, this.impactPulse - dt * 3.8);
 
     if (isMenuOrbit) {
-      const t = performance.now() * 0.00028;
-      const rad = 11.5;
+      const t = performance.now() * 0.00022 + 0.65;
+      const rad = player.spec.id === 'bus' ? 11.2 : 6.9;
       camera.position.set(
         player.pos.x + Math.cos(t) * rad,
-        player.pos.y + 3.6 + Math.sin(t * 0.7) * 0.6,
+        player.pos.y + (player.spec.id === 'bus' ? 2.6 : 1.72) + Math.sin(t * 0.6) * 0.25,
         player.pos.z + Math.sin(t) * rad
       );
-      camera.lookAt(player.pos.x, player.pos.y + 1.1, player.pos.z);
-      camera.fov = THREE.MathUtils.lerp(camera.fov, 54, Math.min(1, dt * 5));
+      camera.lookAt(player.pos.x, player.pos.y + 0.65, player.pos.z);
+      camera.fov = THREE.MathUtils.lerp(camera.fov, 40, Math.min(1, dt * 6));
       camera.updateProjectionMatrix();
       this.compassArrow.visible = false;
       return;

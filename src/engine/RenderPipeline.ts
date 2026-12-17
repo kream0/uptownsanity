@@ -343,7 +343,7 @@ export class RenderPipeline {
       this.settings.lensFx = false;
       this.settings.aaMode = 'off';
       this.settings.shadows = 'off';
-      this.settings.renderScale = 0.7;
+      this.settings.renderScale = 0.6;
     }
 
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2) * this.settings.renderScale);
@@ -351,7 +351,7 @@ export class RenderPipeline {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.AgXToneMapping;
     this.renderer.toneMappingExposure = this.settings.exposure;
-    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.enabled = !this.isSoftwareGPU;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     this.scene = new THREE.Scene();

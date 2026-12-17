@@ -350,13 +350,33 @@ class UptownSanityGame {
         e.preventDefault();
       }
 
-      if (code === 'KeyG' && this.state !== 'menu') {
+      if (this.state === 'menu') {
+        if (code === 'Enter') {
+          e.preventDefault();
+          this.startMission({ ...this.hud.config });
+        } else if (code === 'ArrowRight') {
+          e.preventDefault();
+          this.hud.cycleShowroomVehicle(1, (preset) => {
+            this.spawnPlayer(preset);
+            this.player.reset(2 * BLOCK_STRIDE, 1 * BLOCK_STRIDE + 18, Math.PI);
+          });
+        } else if (code === 'ArrowLeft') {
+          e.preventDefault();
+          this.hud.cycleShowroomVehicle(-1, (preset) => {
+            this.spawnPlayer(preset);
+            this.player.reset(2 * BLOCK_STRIDE, 1 * BLOCK_STRIDE + 18, Math.PI);
+          });
+        }
+        return;
+      }
+
+      if (code === 'KeyG') {
         this.hud.toggleGraphicsDrawer();
-      } else if (code === 'KeyF' && this.state !== 'menu') {
+      } else if (code === 'KeyF') {
         this.togglePhotoMode();
-      } else if (code === 'KeyM' && this.state !== 'menu') {
+      } else if (code === 'KeyM') {
         this.hud.toggleMinimapExpanded();
-      } else if (code === 'KeyC' && this.state !== 'menu') {
+      } else if (code === 'KeyC') {
         const order: CameraMode[] = ['chase', 'hood', 'cinematic'];
         const next = order[(order.indexOf(this.gameFeel.mode) + 1) % order.length];
         this.gameFeel.mode = next;
@@ -860,8 +880,6 @@ class UptownSanityGame {
   }
 
   private loop = (): void => {
-    requestAnimationFrame(this.loop);
-
     const now = performance.now();
     const rawDtMs = now - this.lastFrameTime;
     this.lastFrameTime = now;
@@ -891,7 +909,22 @@ class UptownSanityGame {
       bvhInShadow
     );
 
+    const tRender0 = performance.now();
     const stats = this.pipeline.render(rawDtMs);
+    const renderMs = performance.now() - tRender0;
+
+    // Adaptive Frame Budget Protection: if a software/low-end renderer takes >260ms on a frame,
+    // automatically step down heavy post-FX/scale so the browser compositor stays silky responsive!
+    if (renderMs > 260 && (this.pipeline.settings.bloom || this.pipeline.settings.shadows !== 'off' || this.pipeline.settings.renderScale > 0.6)) {
+      this.pipeline.applySettings({
+        bloom: false,
+        lensFx: false,
+        aaMode: 'off',
+        shadows: 'off',
+        renderScale: 0.55,
+      });
+      this.hud.syncGraphicsControls(this.pipeline.settings);
+    }
 
     if (this.state !== 'menu') {
       const cpMapPos =
@@ -946,6 +979,12 @@ class UptownSanityGame {
         district: getDistrictName(this.player.pos.x, this.player.pos.z),
         stats,
       });
+    }
+
+    if (this.pipeline.isSoftwareGPU || renderMs > 120) {
+      window.setTimeout(() => requestAnimationFrame(this.loop), 420);
+    } else {
+      requestAnimationFrame(this.loop);
     }
   };
 
@@ -1025,5 +1064,5 @@ const _studioParam = new URLSearchParams(window.location.search).get('studio');
 if (_studioParam) {
   import('./engine/StudioMode').then(({ launchModelStudio }) => launchModelStudio(_studioParam));
 } else {
-  new UptownSanityGame();
+  window.setTimeout(() => new UptownSanityGame(), 0);
 }

@@ -3,20 +3,20 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Uptown Sanity — Bonnie &amp; Collide | San Francisco Stunt Driving</title>
+    <title>Uptown Sanity — San Francisco Stunt Driving</title>
     <meta
       name="description"
-      content="Midtown Madness inspired 3D browser driving game in Three.js. Take on San Francisco Stunt School's Bonnie & Collide takedown challenge with PBR rendering, hills, physics, and live graphics controls."
+      content="Midtown Madness inspired 3D San Francisco stunt driving game in Three.js with photo-matched 1968 muscle cars, San Francisco landmarks, PBR lighting, BVH path tracing, and authentic console racing telemetry."
     />
     <link
       rel="icon"
       type="image/svg+xml"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%2315191f'/%3E%3Cpath d='M12 44 L26 16 L38 16 L52 44 L42 44 L32 24 L22 44 Z' fill='%23f59e0b'/%3E%3C/svg%3E"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='8' fill='%230c1016'/%3E%3Cpath d='M12 44 L26 16 L38 16 L52 44 L42 44 L32 24 L22 44 Z' fill='%23ef4444'/%3E%3C/svg%3E"
     />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:ital,wght@0,600;0,700;0,800;1,700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:ital,wght@0,500;0,600;0,700;0,800;1,700;1,800&family=JetBrains+Mono:wght@500;700&display=swap"
       rel="stylesheet"
     />
   </head>
@@ -24,68 +24,74 @@
     <div id="game-root">
       <canvas id="game-canvas" aria-label="Uptown Sanity 3D Viewport"></canvas>
 
-      <!-- Impact screen flash & water splash overlay -->
+      <!-- Impact / Splash Full-Screen FX -->
       <div id="screen-fx" aria-hidden="true"></div>
 
-      <!-- In-Game HUD -->
+      <!-- =========================================================
+           AAA CONSOLE RACING DRIVING HUD (Zero Web Cards!)
+           ========================================================= -->
       <header id="hud" class="hud hidden" aria-label="Driving Telemetry">
-        <!-- Top-Left: Mission Info & Controls hint -->
+        <!-- Top-Left: Slanted Kinetic Event & Distance Strip -->
         <div class="hud-top-left">
-          <div class="hud-mission-tag">SF STUNT SCHOOL &middot; LESSON 06</div>
-          <div class="hud-mission-name">BONNIE &amp; COLLIDE</div>
-          <div class="hud-quick-keys">
-            <span><kbd>C</kbd> Cam</span>
-            <span><kbd>M</kbd> Map</span>
-            <span><kbd>F</kbd> Photo</span>
-            <span><kbd>G</kbd> Engine</span>
-            <span><kbd>P</kbd> Pause</span>
+          <div class="kinetic-ribbon primary">
+            <span class="ribbon-title hud-mission-name">BONNIE &amp; COLLIDE</span>
+            <span class="ribbon-divider">/</span>
+            <span class="ribbon-mode" id="hud-mode-code">CHASE</span>
+          </div>
+          <div class="kinetic-ribbon sub">
+            <span class="ribbon-key">DISTANCE</span>
+            <span class="ribbon-val" id="hud-target-dist">42m</span>
+            <span class="ribbon-sep">&middot;</span>
+            <span class="ribbon-val" id="hud-hits-count">HITS: 0</span>
+          </div>
+          <div class="kinetic-ribbon accent" id="hud-bonus-ribbon">
+            <span class="bonus-num" id="hud-bonus-num">SF STUNT</span>
+            <span class="bonus-label" id="hud-bonus-label">LESSON 06</span>
           </div>
         </div>
 
-        <!-- Top-Center: Timer, Target Integrity & Directional Compass -->
+        <!-- Top-Center: Brushed-Steel Chamfered Timer & Target Integrity Broadcast Plates -->
         <div class="hud-top-center">
-          <div class="timer-plate" id="timer-plate">
-            <span class="timer-label">TIME</span>
-            <span class="timer-value" id="hud-timer">01:30.00</span>
+          <div class="trapezoid-bezel timer-bezel" id="timer-plate">
+            <div class="trapezoid-inner timer-inner">
+              <span class="timer-value" id="hud-timer">01:35.00</span>
+              <span class="timer-label">EVENT TIME</span>
+            </div>
           </div>
-          <div class="target-plate">
-            <div class="target-plate-header">
-              <span class="target-label" id="hud-obj-label">TARGET INTEGRITY</span>
-              <span class="target-meta" id="hud-target-dist">42m</span>
-            </div>
-            <div class="bar-track bar-track-lg">
-              <div class="bar-fill bar-target" id="hud-target-bar" style="width: 100%"></div>
-            </div>
-            <div class="target-status-row">
-              <span id="hud-target-hp">100%</span>
-              <span id="hud-hits-count">HITS: 0</span>
+
+          <div class="trapezoid-bezel target-bezel" id="target-plate">
+            <div class="trapezoid-inner target-inner">
+              <div class="target-top-line">
+                <span class="target-label" id="hud-obj-label">TARGET INTEGRITY</span>
+                <span class="target-pct" id="hud-target-hp">100%</span>
+              </div>
+              <div class="segmented-bar-track">
+                <div class="segmented-bar-fill" id="hud-target-bar" style="width: 100%"></div>
+                <div class="segmented-bar-grid" aria-hidden="true"></div>
+              </div>
+              <div class="target-sub-tag" id="hud-target-stage">TAKEDOWN TARGET: GETAWAY '68 CHARGER</div>
             </div>
           </div>
         </div>
 
-        <!-- Top-Right: Performance & Quick Controls -->
+        <!-- Top-Right: Minimalist Telemetry Strip & Console Hotkey Prompts -->
         <div class="hud-top-right">
-          <div class="perf-strip" id="hud-perf">
+          <div class="corner-telemetry" id="hud-perf">
             <span id="perf-fps">60 FPS</span>
-            <span class="sep">&middot;</span>
+            <span class="sep">/</span>
             <span id="perf-ms">16.6ms</span>
-            <span class="sep">&middot;</span>
+            <span class="sep">/</span>
             <span id="perf-calls">0 DC</span>
           </div>
-          <div class="hud-action-buttons">
-            <button id="btn-toggle-music" class="hud-icon-btn" type="button" title="Toggle Adaptive Chase Music">
-              MUSIC ON
-            </button>
-            <button id="btn-toggle-audio" class="hud-icon-btn" type="button" title="Toggle Audio">
-              SFX ON
-            </button>
-            <button id="btn-toggle-gfx" class="hud-icon-btn" type="button" title="Graphics & Engine Inspector (G)">
-              ENGINE [G]
-            </button>
+          <div class="console-prompts">
+            <button id="btn-toggle-gfx" class="prompt-chip" type="button"><span class="keycap">G</span> ENGINE</button>
+            <button id="btn-hud-photo" class="prompt-chip" type="button"><span class="keycap">F</span> PHOTO</button>
+            <button id="btn-toggle-music" class="prompt-chip" type="button">MUS: ON</button>
+            <button id="btn-toggle-audio" class="prompt-chip" type="button">SFX: ON</button>
           </div>
         </div>
 
-        <!-- Center Dynamic Callout / Radio Subtitle -->
+        <!-- Center Dynamic Callouts / Countdown / Stunt Director Subtitle -->
         <div class="hud-center-stage">
           <div id="hud-countdown" class="countdown-text hidden">3</div>
           <div id="hud-impact-callout" class="impact-callout hidden"></div>
@@ -95,374 +101,353 @@
           </div>
         </div>
 
-        <!-- Bottom-Left: Interactive San Francisco Minimap -->
-        <div class="hud-bottom-left">
-          <div class="minimap-frame" id="minimap-frame">
-            <canvas id="minimap-canvas" width="210" height="210"></canvas>
-            <div class="minimap-footer">
-              <span>SAN FRANCISCO</span>
-              <span id="hud-district">EMBARCADERO</span>
-            </div>
+        <!-- Bottom-Left: Circular Brushed-Chrome GPS Compass Radar + Street/District Readout -->
+        <div class="hud-bottom-left" id="minimap-frame">
+          <canvas id="minimap-canvas" width="204" height="204"></canvas>
+          <div class="radar-location">
+            <div class="radar-district" id="hud-district">EMBARCADERO</div>
+            <div class="radar-sub">SAN FRANCISCO &middot; <span class="keycap-inline">M</span> ZOOM &middot; <span class="keycap-inline">C</span> CAM</div>
           </div>
         </div>
 
-        <!-- Bottom-Right: Speedometer, Gear, Boost & Vehicle Integrity -->
+        <!-- Bottom-Right: High-DPI Analog Tachometer, Digital MPH, Nitro Arc & Chassis Schematic -->
         <div class="hud-bottom-right">
-          <div class="cluster-plate">
-            <div class="cluster-top">
-              <div class="speed-readout">
-                <span id="hud-speed" class="speed-num">0</span>
-                <span class="speed-unit">MPH</span>
-              </div>
-              <div class="gear-box">
-                <span class="gear-label">GEAR</span>
-                <span id="hud-gear" class="gear-val">1</span>
-              </div>
-            </div>
-            <div class="rpm-bar-track">
-              <div id="hud-rpm-bar" class="rpm-bar-fill" style="width: 12%"></div>
-            </div>
-            <div class="cluster-meters">
-              <div class="mini-meter">
-                <div class="mini-meter-head">
-                  <span>NITRO</span>
-                  <span id="hud-boost-pct">100%</span>
-                </div>
-                <div class="bar-track">
-                  <div id="hud-boost-bar" class="bar-fill bar-boost" style="width: 100%"></div>
-                </div>
-              </div>
-              <div class="mini-meter">
-                <div class="mini-meter-head">
-                  <span>CHASSIS</span>
-                  <span id="hud-player-hp">100%</span>
-                </div>
-                <div class="bar-track">
-                  <div id="hud-player-bar" class="bar-fill bar-player" style="width: 100%"></div>
-                </div>
-              </div>
-            </div>
-          </div>
+          <canvas id="tacho-canvas" width="340" height="216"></canvas>
         </div>
       </header>
 
-      <!-- Graphics & Rendering Pipeline Inspector Drawer (Toggle with G) -->
-      <aside id="gfx-drawer" class="gfx-drawer hidden" aria-label="Graphics Engine Settings">
-        <div class="drawer-header">
+      <!-- =========================================================
+           CONSOLE-STYLE ENGINE & GRAPHICS BLADE (Toggle with [G])
+           Zero native HTML <select>, <input>, or web checkboxes!
+           ========================================================= -->
+      <aside id="gfx-drawer" class="engine-blade hidden" aria-label="Engine Settings">
+        <div class="blade-head">
           <div>
-            <div class="drawer-kicker">AAA RENDER PIPELINE &middot; v1.0 RELEASE</div>
-            <h2>GRAPHICS &amp; ENGINE</h2>
+            <div class="blade-kicker">UPTOWN ENGINE &middot; RENDER PIPELINE</div>
+            <h2>GRAPHICS &amp; OPTICS</h2>
           </div>
-          <button id="btn-close-gfx" class="close-btn" type="button" aria-label="Close panel">&times;</button>
+          <button id="btn-close-gfx" class="blade-close" type="button" aria-label="Close">ESC</button>
         </div>
 
-        <div class="drawer-body">
-          <section class="gfx-group">
-            <h3>Atmosphere &amp; Time of Day</h3>
-            <label class="gfx-row">
-              <span>Lighting Preset</span>
-              <select id="gfx-tod">
-                <option value="golden" selected>Golden Hour (3800K)</option>
-                <option value="noon">SF High Noon (5800K)</option>
-                <option value="dusk">Bay Fog Dusk (3100K)</option>
-                <option value="night">Midnight Streets (Moon)</option>
-              </select>
-            </label>
-            <label class="gfx-row">
-              <span>Weather / Wetness</span>
-              <select id="gfx-weather">
-                <option value="clear" selected>Clear Coast</option>
-                <option value="foggy">SF Bay Fog</option>
-                <option value="rain">Wet Rain &amp; Puddles</option>
-              </select>
-            </label>
-            <label class="gfx-row">
-              <span>Fog Density</span>
-              <input id="gfx-fog" type="range" min="0" max="100" value="28" />
-            </label>
-          </section>
-
-          <section class="gfx-group">
-            <h3>Lighting, GI &amp; Reflections</h3>
-            <label class="gfx-row">
-              <span>CSM Shadows</span>
-              <select id="gfx-shadows">
-                <option value="high" selected>CSM 3-Split High (2048)</option>
-                <option value="med">CSM Soft Med (1024)</option>
-                <option value="off">Off</option>
-              </select>
-            </label>
-            <label class="gfx-toggle">
-              <input id="gfx-gi" type="checkbox" checked />
-              <span>SH LightProbe GI &amp; Bounce Fill</span>
-            </label>
-            <label class="gfx-toggle">
-              <input id="gfx-practical" type="checkbox" checked />
-              <span>Streamed Practical Streetlamps &amp; LTC</span>
-            </label>
-            <label class="gfx-toggle">
-              <input id="gfx-flare" type="checkbox" checked />
-              <span>Physical Sun Anamorphic Lensflare</span>
-            </label>
-          </section>
-
-          <section class="gfx-group">
-            <h3>Tone Mapping, LUTs &amp; Post-FX</h3>
-            <label class="gfx-row">
-              <span>Tone Mapper</span>
-              <select id="gfx-tonemap">
-                <option value="agx" selected>AgX Filmic</option>
-                <option value="aces">ACES Filmic</option>
-                <option value="reinhard">Reinhard</option>
-              </select>
-            </label>
-            <label class="gfx-row">
-              <span>Color Grading LUT</span>
-              <select id="gfx-lut">
-                <option value="standard" selected>Natural Neutral</option>
-                <option value="bullitt68">Bullitt '68 Film</option>
-                <option value="caligold">California Gold</option>
-                <option value="baynoir">Bay Noir</option>
-              </select>
-            </label>
-            <label class="gfx-row">
-              <span>EV Exposure</span>
-              <input id="gfx-exposure" type="range" min="60" max="160" value="108" />
-            </label>
-            <label class="gfx-toggle">
-              <input id="gfx-autoexp" type="checkbox" checked />
-              <span>BVH Sun-Ray Auto-Exposure (EV100)</span>
-            </label>
-            <label class="gfx-toggle">
-              <input id="gfx-bloom" type="checkbox" checked />
-              <span>HDR Unreal Bloom (Headlights &amp; Sparks)</span>
-            </label>
-            <label class="gfx-toggle">
-              <input id="gfx-gtao" type="checkbox" />
-              <span>GTAO (Ground-Truth Ambient Occlusion)</span>
-            </label>
-            <label class="gfx-toggle">
-              <input id="gfx-dof" type="checkbox" />
-              <span>Bokeh Depth of Field (Physical Focus)</span>
-            </label>
-            <label class="gfx-toggle">
-              <input id="gfx-lens" type="checkbox" checked />
-              <span>Motion Blur, CAS Sharpen, Vignette</span>
-            </label>
-            <label class="gfx-row">
-              <span>Anti-Aliasing</span>
-              <select id="gfx-aa">
-                <option value="smaa" selected>SMAA</option>
-                <option value="fxaa">FXAA</option>
-                <option value="off">MSAA Direct</option>
-              </select>
-            </label>
-          </section>
-
-          <section class="gfx-group">
-            <h3>Cine Camera &amp; BVH Ray Tracing</h3>
-            <label class="gfx-row">
-              <span>Render Scale</span>
-              <select id="gfx-scale">
-                <option value="1" selected>100% Native</option>
-                <option value="0.85">85% Dynamic</option>
-                <option value="0.7">70% Performance</option>
-              </select>
-            </label>
-            <label class="gfx-row">
-              <span>Camera Mode [C]</span>
-              <select id="gfx-camera">
-                <option value="chase" selected>Classic Chase</option>
-                <option value="hood">Stunt Hood Cam</option>
-                <option value="cinematic">Low Action Cam</option>
-              </select>
-            </label>
-            <button id="btn-open-photo" class="hud-icon-btn" type="button" style="width: 100%; padding: 8px; margin-top: 2px;">
-              BVH PATH-TRACED PHOTO MODE [F]
-            </button>
-          </section>
-
-          <section class="gfx-group gfx-telemetry">
-            <h3>Live Frame Budget &amp; Light Units</h3>
-            <div class="telemetry-grid">
-              <div><span>FPS / Frame</span><strong id="stat-fps">--</strong></div>
-              <div><span>Draw / Tris</span><strong id="stat-dc">--</strong></div>
-              <div><span>Sun Temp</span><strong id="stat-kelvin">3800K</strong></div>
-              <div><span>Lux / EV100</span><strong id="stat-lux">48k / 14.2</strong></div>
+        <div class="blade-scroll">
+          <div class="blade-section">ATMOSPHERE &amp; SKY</div>
+          <div class="stepper-row" data-setting="tod">
+            <span class="step-label">TIME OF DAY</span>
+            <div class="step-ctrl">
+              <button type="button" class="step-btn" data-dir="-1" aria-label="Previous">&#9666;</button>
+              <span class="step-val" id="val-tod">GOLDEN 3800K</span>
+              <button type="button" class="step-btn" data-dir="1" aria-label="Next">&#9656;</button>
             </div>
-          </section>
+          </div>
+          <div class="stepper-row" data-setting="weather">
+            <span class="step-label">WEATHER / PUDDLES</span>
+            <div class="step-ctrl">
+              <button type="button" class="step-btn" data-dir="-1" aria-label="Previous">&#9666;</button>
+              <span class="step-val" id="val-weather">CLEAR COAST</span>
+              <button type="button" class="step-btn" data-dir="1" aria-label="Next">&#9656;</button>
+            </div>
+          </div>
+          <div class="stepper-row" data-setting="fogDensity">
+            <span class="step-label">VOLUMETRIC FOG</span>
+            <div class="step-ctrl">
+              <button type="button" class="step-btn" data-dir="-1" aria-label="Decrease">&#9666;</button>
+              <span class="step-val" id="val-fogDensity">28%</span>
+              <button type="button" class="step-btn" data-dir="1" aria-label="Increase">&#9656;</button>
+            </div>
+          </div>
+
+          <div class="blade-section">LIGHTING, CSM &amp; GI</div>
+          <div class="stepper-row" data-setting="shadows">
+            <span class="step-label">CSM SHADOWS</span>
+            <div class="step-ctrl">
+              <button type="button" class="step-btn" data-dir="-1" aria-label="Previous">&#9666;</button>
+              <span class="step-val" id="val-shadows">3-SPLIT 2048</span>
+              <button type="button" class="step-btn" data-dir="1" aria-label="Next">&#9656;</button>
+            </div>
+          </div>
+          <div class="stepper-row" data-setting="giProbes">
+            <span class="step-label">SH LIGHTPROBE GI</span>
+            <div class="step-ctrl">
+              <button type="button" class="step-btn" data-dir="-1">&#9666;</button>
+              <span class="step-val" id="val-giProbes">ON</span>
+              <button type="button" class="step-btn" data-dir="1">&#9656;</button>
+            </div>
+          </div>
+          <div class="stepper-row" data-setting="practicalLights">
+            <span class="step-label">PRACTICAL &amp; LTC LIGHTS</span>
+            <div class="step-ctrl">
+              <button type="button" class="step-btn" data-dir="-1">&#9666;</button>
+              <span class="step-val" id="val-practicalLights">ON</span>
+              <button type="button" class="step-btn" data-dir="1">&#9656;</button>
+            </div>
+          </div>
+          <div class="stepper-row" data-setting="lensflare">
+            <span class="step-label">ANAMORPHIC SUN FLARE</span>
+            <div class="step-ctrl">
+              <button type="button" class="step-btn" data-dir="-1">&#9666;</button>
+              <span class="step-val" id="val-lensflare">ON</span>
+              <button type="button" class="step-btn" data-dir="1">&#9656;</button>
+            </div>
+          </div>
+
+          <div class="blade-section">TONE MAPPING &amp; POST-FX</div>
+          <div class="stepper-row" data-setting="toneMap">
+            <span class="step-label">TONE MAPPER</span>
+            <div class="step-ctrl">
+              <button type="button" class="step-btn" data-dir="-1">&#9666;</button>
+              <span class="step-val" id="val-toneMap">AgX FILMIC</span>
+              <button type="button" class="step-btn" data-dir="1">&#9656;</button>
+            </div>
+          </div>
+          <div class="stepper-row" data-setting="colorGrade">
+            <span class="step-label">COLOR GRADING LUT</span>
+            <div class="step-ctrl">
+              <button type="button" class="step-btn" data-dir="-1">&#9666;</button>
+              <span class="step-val" id="val-colorGrade">NATURAL</span>
+              <button type="button" class="step-btn" data-dir="1">&#9656;</button>
+            </div>
+          </div>
+          <div class="stepper-row" data-setting="exposure">
+            <span class="step-label">EV EXPOSURE</span>
+            <div class="step-ctrl">
+              <button type="button" class="step-btn" data-dir="-1">&#9666;</button>
+              <span class="step-val" id="val-exposure">1.08</span>
+              <button type="button" class="step-btn" data-dir="1">&#9656;</button>
+            </div>
+          </div>
+          <div class="stepper-row" data-setting="autoExposure">
+            <span class="step-label">BVH AUTO-EXPOSURE</span>
+            <div class="step-ctrl">
+              <button type="button" class="step-btn" data-dir="-1">&#9666;</button>
+              <span class="step-val" id="val-autoExposure">ON</span>
+              <button type="button" class="step-btn" data-dir="1">&#9656;</button>
+            </div>
+          </div>
+          <div class="stepper-row" data-setting="bloom">
+            <span class="step-label">HDR UNREAL BLOOM</span>
+            <div class="step-ctrl">
+              <button type="button" class="step-btn" data-dir="-1">&#9666;</button>
+              <span class="step-val" id="val-bloom">ON</span>
+              <button type="button" class="step-btn" data-dir="1">&#9656;</button>
+            </div>
+          </div>
+          <div class="stepper-row" data-setting="gtao">
+            <span class="step-label">GTAO OCCLUSION</span>
+            <div class="step-ctrl">
+              <button type="button" class="step-btn" data-dir="-1">&#9666;</button>
+              <span class="step-val" id="val-gtao">OFF</span>
+              <button type="button" class="step-btn" data-dir="1">&#9656;</button>
+            </div>
+          </div>
+          <div class="stepper-row" data-setting="dof">
+            <span class="step-label">BOKEH DEPTH OF FIELD</span>
+            <div class="step-ctrl">
+              <button type="button" class="step-btn" data-dir="-1">&#9666;</button>
+              <span class="step-val" id="val-dof">OFF</span>
+              <button type="button" class="step-btn" data-dir="1">&#9656;</button>
+            </div>
+          </div>
+          <div class="stepper-row" data-setting="lensFx">
+            <span class="step-label">MOTION BLUR &amp; CAS</span>
+            <div class="step-ctrl">
+              <button type="button" class="step-btn" data-dir="-1">&#9666;</button>
+              <span class="step-val" id="val-lensFx">ON</span>
+              <button type="button" class="step-btn" data-dir="1">&#9656;</button>
+            </div>
+          </div>
+          <div class="stepper-row" data-setting="aaMode">
+            <span class="step-label">ANTI-ALIASING</span>
+            <div class="step-ctrl">
+              <button type="button" class="step-btn" data-dir="-1">&#9666;</button>
+              <span class="step-val" id="val-aaMode">SMAA</span>
+              <button type="button" class="step-btn" data-dir="1">&#9656;</button>
+            </div>
+          </div>
+
+          <div class="blade-section">CAMERA &amp; RAY TRACING</div>
+          <div class="stepper-row" data-setting="renderScale">
+            <span class="step-label">RENDER SCALE</span>
+            <div class="step-ctrl">
+              <button type="button" class="step-btn" data-dir="-1">&#9666;</button>
+              <span class="step-val" id="val-renderScale">100%</span>
+              <button type="button" class="step-btn" data-dir="1">&#9656;</button>
+            </div>
+          </div>
+          <div class="stepper-row" data-setting="cameraMode">
+            <span class="step-label">CAMERA RIG [C]</span>
+            <div class="step-ctrl">
+              <button type="button" class="step-btn" data-dir="-1">&#9666;</button>
+              <span class="step-val" id="val-cameraMode">CHASE CAM</span>
+              <button type="button" class="step-btn" data-dir="1">&#9656;</button>
+            </div>
+          </div>
+
+          <button id="btn-open-photo" class="blade-cta" type="button">
+            BVH PATH-TRACED PHOTO MODE [F]
+          </button>
+
+          <div class="blade-telemetry">
+            <div><span>FPS / MS</span><strong id="stat-fps">--</strong></div>
+            <div><span>DC / TRIS</span><strong id="stat-dc">--</strong></div>
+            <div><span>SUN TEMP</span><strong id="stat-kelvin">3800K</strong></div>
+            <div><span>LUX / EV100</span><strong id="stat-lux">48k / 14.2</strong></div>
+          </div>
         </div>
       </aside>
 
-      <!-- Mission Briefing / Title Screen Overlay -->
-      <main id="menu-overlay" class="overlay-backdrop">
-        <div class="briefing-card">
-          <div class="briefing-header">
-            <div class="brand-row">
-              <span class="brand-tag">GOLDEN GATE STUNT DRIVING SCHOOL</span>
-              <span class="brand-ver">BUILD 1.0 &middot; AAA THREE.JS ENGINE</span>
-            </div>
-            <h1>UPTOWN SANITY</h1>
-            <p class="subtitle" id="menu-mode-subtitle">
-              Lesson 06: <strong>Bonnie &amp; Collide</strong> &mdash; San Francisco Open-City Takedown
-            </p>
+      <!-- =========================================================
+           FULL-BLEED 3D SHOWROOM TITLE SCREEN (Zero Web Modal Card!)
+           Crystal-clear live San Francisco street & orbiting 3D car
+           ========================================================= -->
+      <main id="menu-overlay" class="showroom-overlay">
+        <!-- Top-Left Architectural Title Lockup (Unboxed!) -->
+        <section class="showroom-hero">
+          <div class="showroom-kicker">GOLDEN GATE STUNT SCHOOL &middot; SAN FRANCISCO</div>
+          <h1 class="showroom-title">UPTOWN<span>SANITY</span></h1>
+          <div class="showroom-mode-line" id="menu-mode-subtitle">
+            LESSON 06 &mdash; <strong>BONNIE &amp; COLLIDE</strong> &middot; OPEN-CITY TAKEDOWN
           </div>
+          <p class="showroom-brief" id="menu-director-quote">
+            Smash the fleeing '68 getaway muscle car into submission across Market &amp; Embarcadero before the clock hits zero.
+          </p>
+        </section>
 
-          <div class="director-quote" id="menu-director-quote">
-            <span class="quote-mark">&ldquo;</span>
-            Our action hero needs to stop a fleeing getaway car on Market &amp; Embarcadero, so
-            we&rsquo;re gonna let <em>you</em>, the Stunt Driver, do the stopping. Smash it into
-            submission before the clock runs dry!
-            <span class="quote-mark">&rdquo;</span>
-          </div>
-
-          <div class="setup-grid">
-            <div class="setup-col">
-              <label class="field-label" for="vehicle-picker">STUNT VEHICLE</label>
-              <div class="vehicle-picker" id="vehicle-picker" role="radiogroup" aria-label="Select Vehicle">
-                <button type="button" class="vehicle-card active" data-vehicle="mustang">
-                  <div class="veh-swatch" style="background: #1b4332"></div>
-                  <div class="veh-info">
-                    <strong>'68 Fastback GT</strong>
-                    <span>Balanced &middot; 121 MPH &middot; Bullitt Spec</span>
+        <!-- Bottom Console Horizontal Selector Rail & Launch Triggers -->
+        <section class="showroom-dock">
+          <div class="showroom-steppers">
+            <div class="dock-slot" data-dock="vehicle">
+              <div class="dock-label">STUNT VEHICLE</div>
+              <div class="dock-stepper">
+                <button type="button" class="dock-arrow" data-dir="-1" aria-label="Previous Vehicle">&#9666;</button>
+                <div class="dock-readout">
+                  <span class="dock-swatch" id="dock-veh-swatch" style="background: #1b4332"></span>
+                  <div>
+                    <strong id="dock-veh-name">'68 FASTBACK GT</strong>
+                    <span id="dock-veh-spec">121 MPH &middot; BULLITT SPEC</span>
                   </div>
-                </button>
-                <button type="button" class="vehicle-card" data-vehicle="interceptor">
-                  <div class="veh-swatch" style="background: #1d2939"></div>
-                  <div class="veh-info">
-                    <strong>SFPD Interceptor</strong>
-                    <span>Pushbar Ram &middot; 125 MPH &middot; Pursuit</span>
-                  </div>
-                </button>
-                <button type="button" class="vehicle-card" data-vehicle="panoz">
-                  <div class="veh-swatch" style="background: #1e3a8a"></div>
-                  <div class="veh-info">
-                    <strong>Panoz GTR-1</strong>
-                    <span>145 MPH Supercar &middot; Iridescent Paint</span>
-                  </div>
-                </button>
-                <button type="button" class="vehicle-card" data-vehicle="cab">
-                  <div class="veh-swatch" style="background: #eab308"></div>
-                  <div class="veh-info">
-                    <strong>SF Yellow Cab</strong>
-                    <span>Nimble Drift &middot; Quick Cornering</span>
-                  </div>
-                </button>
-                <button type="button" class="vehicle-card" data-vehicle="bus">
-                  <div class="veh-swatch" style="background: #b91c1c"></div>
-                  <div class="veh-info">
-                    <strong>Muni City Bus</strong>
-                    <span>Classic MM2 Wrecking Ball &middot; Heavy Mass</span>
-                  </div>
-                </button>
+                </div>
+                <button type="button" class="dock-arrow" data-dir="1" aria-label="Next Vehicle">&#9656;</button>
               </div>
             </div>
 
-            <div class="setup-col">
-              <div class="option-block">
-                <span class="field-label">GAME MODE</span>
-                <div class="segmented" id="mode-picker">
-                  <button type="button" class="seg-btn active" data-mode="bonnie">Bonnie &amp; Collide</button>
-                  <button type="button" class="seg-btn" data-mode="blitz">Blitz Race</button>
-                  <button type="button" class="seg-btn" data-mode="heat">The Heat</button>
+            <div class="dock-slot" data-dock="mode">
+              <div class="dock-label">EVENT MODE</div>
+              <div class="dock-stepper">
+                <button type="button" class="dock-arrow" data-dir="-1" aria-label="Previous Mode">&#9666;</button>
+                <div class="dock-readout">
+                  <div>
+                    <strong id="dock-mode-name">BONNIE &amp; COLLIDE</strong>
+                    <span id="dock-mode-spec">TAKEDOWN MISSION</span>
+                  </div>
                 </div>
+                <button type="button" class="dock-arrow" data-dir="1" aria-label="Next Mode">&#9656;</button>
               </div>
+            </div>
 
-              <div class="option-block">
-                <span class="field-label">DIFFICULTY</span>
-                <div class="segmented" id="difficulty-picker">
-                  <button type="button" class="seg-btn active" data-diff="amateur">
-                    Amateur (95s)
-                  </button>
-                  <button type="button" class="seg-btn" data-diff="pro">
-                    Pro (70s)
-                  </button>
+            <div class="dock-slot compact" data-dock="difficulty">
+              <div class="dock-label">CLASS</div>
+              <div class="dock-stepper">
+                <button type="button" class="dock-arrow" data-dir="-1" aria-label="Previous Difficulty">&#9666;</button>
+                <div class="dock-readout">
+                  <div>
+                    <strong id="dock-diff-name">AMATEUR</strong>
+                    <span id="dock-diff-spec">95 SEC CLOCK</span>
+                  </div>
                 </div>
+                <button type="button" class="dock-arrow" data-dir="1" aria-label="Next Difficulty">&#9656;</button>
               </div>
+            </div>
 
-              <div class="option-block">
-                <span class="field-label">TIME OF DAY</span>
-                <div class="segmented" id="menu-tod-picker">
-                  <button type="button" class="seg-btn active" data-tod="golden">Golden</button>
-                  <button type="button" class="seg-btn" data-tod="noon">Noon</button>
-                  <button type="button" class="seg-btn" data-tod="dusk">Dusk</button>
-                  <button type="button" class="seg-btn" data-tod="night">Night</button>
+            <div class="dock-slot compact" data-dock="tod">
+              <div class="dock-label">LIGHTING</div>
+              <div class="dock-stepper">
+                <button type="button" class="dock-arrow" data-dir="-1" aria-label="Previous Time of Day">&#9666;</button>
+                <div class="dock-readout">
+                  <div>
+                    <strong id="dock-tod-name">GOLDEN HOUR</strong>
+                    <span id="dock-tod-spec">3800K SUNSET</span>
+                  </div>
                 </div>
-              </div>
-
-              <div class="controls-legend">
-                <div class="legend-row"><span>Drive / Gamepad</span><span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> / Stick</span></div>
-                <div class="legend-row"><span>Handbrake / Nitro</span><span><kbd>Space</kbd> / <kbd>Shift</kbd></span></div>
-                <div class="legend-row"><span>Cam / Map / Photo / Engine</span><span><kbd>C</kbd> <kbd>M</kbd> <kbd>F</kbd> <kbd>G</kbd></span></div>
+                <button type="button" class="dock-arrow" data-dir="1" aria-label="Next Time of Day">&#9656;</button>
               </div>
             </div>
           </div>
 
-          <div class="briefing-actions">
-            <button id="btn-start-mission" class="primary-cta" type="button">
-              ROLL CAMERAS &mdash; START CHASE
+          <div class="showroom-actions">
+            <button id="btn-start-mission" class="action-trigger primary" type="button">
+              <span>START CHASE</span>
+              <span class="action-key">ENTER</span>
             </button>
-            <button id="btn-free-cruise" class="secondary-cta" type="button">
-              FREE CRUISE SF
+            <button id="btn-free-cruise" class="action-trigger secondary" type="button">
+              <span>FREE CRUISE SF</span>
             </button>
           </div>
-        </div>
+
+          <div class="showroom-footer-keys">
+            <span><em class="keycap">W A S D</em> DRIVE / GAMEPAD</span>
+            <span><em class="keycap">SPACE</em> HANDBRAKE</span>
+            <span><em class="keycap">SHIFT</em> NITRO</span>
+            <span><em class="keycap">C</em> CAM</span>
+            <span><em class="keycap">F</em> BVH PHOTO</span>
+            <span><em class="keycap">G</em> ENGINE</span>
+          </div>
+        </section>
       </main>
 
-      <!-- End of Mission / Pause Modal -->
-      <div id="result-overlay" class="overlay-backdrop hidden">
-        <div class="result-card">
-          <div id="result-badge" class="result-badge">MISSION COMPLETE</div>
+      <!-- =========================================================
+           CHAMFERED MOTORSPORT RESULT / PAUSE OVERLAY
+           ========================================================= -->
+      <div id="result-overlay" class="modal-backdrop hidden">
+        <div class="chamfer-modal">
+          <div id="result-badge" class="modal-badge">MISSION COMPLETE</div>
           <h2 id="result-title">THAT POOR CAR IS LEAKING!</h2>
-          <p id="result-desc" class="result-desc"></p>
+          <p id="result-desc" class="modal-desc"></p>
 
-          <div class="result-stats" id="result-stats">
-            <div class="stat-tile">
+          <div class="modal-stats" id="result-stats">
+            <div class="modal-stat">
               <span>ELAPSED TIME</span>
               <strong id="res-time">00:00.00</strong>
             </div>
-            <div class="stat-tile">
+            <div class="modal-stat">
               <span>TOTAL HITS</span>
               <strong id="res-hits">0</strong>
             </div>
-            <div class="stat-tile">
+            <div class="modal-stat">
               <span>PEAK IMPACT</span>
               <strong id="res-peak">0 MPH</strong>
             </div>
-            <div class="stat-tile">
+            <div class="modal-stat">
               <span>CHASSIS LEFT</span>
               <strong id="res-hp">100%</strong>
             </div>
           </div>
 
-          <div class="result-actions">
-            <button id="btn-retry" class="primary-cta" type="button">RUN IT AGAIN</button>
-            <button id="btn-back-menu" class="secondary-cta" type="button">STUNT SCHOOL MENU</button>
+          <div class="modal-actions">
+            <button id="btn-retry" class="action-trigger primary" type="button">RUN IT AGAIN</button>
+            <button id="btn-back-menu" class="action-trigger secondary" type="button">SHOWROOM MENU</button>
           </div>
         </div>
       </div>
-      <!-- BVH Path-Traced Photo Mode Modal (Toggle with F) -->
-      <div id="photo-overlay" class="overlay-backdrop hidden">
-        <div class="result-card" style="max-width: 680px;">
-          <div class="result-badge">CINE PHOTO MODE &middot; BVH PATH TRACER</div>
-          <h2>STUNT CAMERA &amp; RAY-TRACED PREVIEW</h2>
-          <p class="result-desc" id="photo-bvh-info">
-            Multi-bounce Monte Carlo BVH Path Tracer (RTGI + Fresnel RT Reflections + RT Shadows + R2 Stratified Sampling).
+
+      <!-- =========================================================
+           BVH PATH-TRACED PHOTO MODE OVERLAY (Toggle with [F])
+           ========================================================= -->
+      <div id="photo-overlay" class="modal-backdrop hidden">
+        <div class="chamfer-modal wide">
+          <div class="modal-badge">CINE PHOTO MODE &middot; BVH PATH TRACER</div>
+          <h2>2-BOUNCE RAY-TRACED CAMERA</h2>
+          <p class="modal-desc" id="photo-bvh-info">
+            Spatial BLAS/TLAS BVH Monte Carlo Path Tracer (RTGI + Fresnel RT Reflections + RT Shadows + R2 Stratified Sampling).
           </p>
-          <div style="margin-top: 14px; display: flex; justify-content: center;">
-            <canvas
-              id="rt-preview-canvas"
-              width="384"
-              height="216"
-              style="width: 100%; max-width: 576px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.2); background: #0c1015;"
-            ></canvas>
+          <div class="rt-canvas-frame">
+            <canvas id="rt-preview-canvas" width="384" height="216"></canvas>
           </div>
-          <div class="result-actions">
-            <button id="btn-run-pathtrace" class="primary-cta" type="button">
+          <div class="modal-actions">
+            <button id="btn-run-pathtrace" class="action-trigger primary" type="button">
               TRACE 2-BOUNCE BVH SHOT
             </button>
-            <button id="btn-save-png" class="secondary-cta" type="button">SAVE PNG</button>
-            <button id="btn-close-photo" class="secondary-cta" type="button">RESUME [F]</button>
+            <button id="btn-save-png" class="action-trigger secondary" type="button">SAVE PNG</button>
+            <button id="btn-close-photo" class="action-trigger secondary" type="button">RESUME [F]</button>
           </div>
         </div>
       </div>

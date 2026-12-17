@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 export type VehiclePresetId =
   | 'mustang'
@@ -378,7 +379,55 @@ function buildDetailedWheel(
     wheelMesh.add(cap);
   }
 
+  batchStaticChildren(wheelMesh);
   return wheelMesh;
+}
+
+function batchStaticChildren(parent: THREE.Object3D, exclude = new Set<THREE.Object3D>()): void {
+  parent.updateMatrixWorld(true);
+  const invRoot = new THREE.Matrix4().copy(parent.matrixWorld).invert();
+  const batches = new Map<THREE.Material, THREE.BufferGeometry[]>();
+  const toRemove: THREE.Object3D[] = [];
+  const tempGeos: THREE.BufferGeometry[] = [];
+
+  for (const child of [...parent.children]) {
+    if (exclude.has(child)) continue;
+    if (child instanceof THREE.Mesh && child.children.length === 0 && !Array.isArray(child.material)) {
+      const mat = child.material;
+      let g = child.geometry.index ? child.geometry.toNonIndexed() : child.geometry.clone();
+      if (!g.attributes.normal) g.computeVertexNormals();
+      if (!g.attributes.uv) {
+        g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+      }
+      for (const attr of Object.keys(g.attributes)) {
+        if (attr !== 'position' && attr !== 'normal' && attr !== 'uv') {
+          g.deleteAttribute(attr);
+        }
+      }
+      const rel = new THREE.Matrix4().multiplyMatrices(invRoot, child.matrixWorld);
+      g.applyMatrix4(rel);
+      tempGeos.push(g);
+      let arr = batches.get(mat);
+      if (!arr) {
+        arr = [];
+        batches.set(mat, arr);
+      }
+      arr.push(g);
+      toRemove.push(child);
+    }
+  }
+
+  for (const r of toRemove) parent.remove(r);
+  for (const [mat, geos] of batches.entries()) {
+    const merged = mergeGeometries(geos, false);
+    if (merged) {
+      const m = new THREE.Mesh(merged, mat);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      parent.add(m);
+    }
+  }
+  for (const g of tempGeos) g.dispose();
 }
 
 /**
@@ -1211,6 +1260,16 @@ export function buildVehicleMesh(
     root.add(rWheel);
     rearWheels.push(rWheel);
   }
+
+  // Batch static chassis trims/panels by material (cuts ~500 draw calls across city traffic + hero fleet!)
+  const keepSeparate = new Set<THREE.Object3D>();
+  if (hoodMesh) keepSeparate.add(hoodMesh);
+  if (targetBeacon) keepSeparate.add(targetBeacon);
+  if (headlightSpot) {
+    keepSeparate.add(headlightSpot);
+    keepSeparate.add(headlightSpot.target);
+  }
+  batchStaticChildren(bodyGroup, keepSeparate);
 
   return {
     root,

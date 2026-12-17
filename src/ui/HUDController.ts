@@ -11,6 +11,7 @@ import {
 import { VehiclePresetId } from '../gameplay/CarBuilder';
 import { GameModeId } from '../gameplay/GameModes';
 import { CameraMode } from '../vfx/GameFeel';
+import { TachometerCanvas } from './TachometerCanvas';
 
 export interface MissionConfig {
   mode: GameModeId;
@@ -38,23 +39,108 @@ export function formatTime(seconds: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(hundredths).padStart(2, '0')}`;
 }
 
-const MODE_COPY: Record<Exclude<GameModeId, 'cruise'>, { sub: string; quote: string }> = {
-  bonnie: {
-    sub: 'Lesson 06: <strong>Bonnie &amp; Collide</strong> &mdash; San Francisco Open-City Takedown',
+interface VehicleOption {
+  id: VehiclePresetId;
+  name: string;
+  spec: string;
+  swatch: string;
+}
+
+const VEHICLES: VehicleOption[] = [
+  { id: 'mustang', name: "'68 FASTBACK GT", spec: '121 MPH · BULLITT SPEC', swatch: '#1b4332' },
+  { id: 'interceptor', name: 'SFPD INTERCEPTOR', spec: '125 MPH · PUSHBAR RAM', swatch: '#1d2939' },
+  { id: 'panoz', name: 'PANOZ GTR-1', spec: '145 MPH · IRIDESCENT GT', swatch: '#1e3a8a' },
+  { id: 'cab', name: 'SF YELLOW CAB', spec: 'NIMBLE DRIFT · QUICK TURN', swatch: '#eab308' },
+  { id: 'bus', name: 'MUNI CITY BUS', spec: 'HEAVY WRECKING BALL', swatch: '#b91c1c' },
+];
+
+const MODES: Array<{
+  id: Exclude<GameModeId, 'cruise'>;
+  name: string;
+  spec: string;
+  sub: string;
+  quote: string;
+}> = [
+  {
+    id: 'bonnie',
+    name: 'BONNIE & COLLIDE',
+    spec: 'TAKEDOWN MISSION',
+    sub: 'LESSON 06 &mdash; <strong>BONNIE &amp; COLLIDE</strong> &middot; OPEN-CITY TAKEDOWN',
     quote:
-      "Our action hero needs to stop a fleeing getaway car on Market & Embarcadero, so we're gonna let you, the Stunt Driver, do the stopping. Smash it into submission before the clock runs dry!",
+      "Smash the fleeing '68 getaway muscle car into submission across Market & Embarcadero before the clock hits zero.",
   },
-  blitz: {
-    sub: 'Blitz Race: <strong>Golden Gate Rush</strong> &mdash; 6 San Francisco Hill Checkpoints',
+  {
+    id: 'blitz',
+    name: 'GOLDEN GATE BLITZ',
+    spec: '6 HILL CHECKPOINTS',
+    sub: 'BLITZ RACE &mdash; <strong>GOLDEN GATE RUSH</strong> &middot; 6 SAN FRANCISCO CHECKPOINTS',
     quote:
-      'Floor it across Chinatown Gate, Russian Hill, and Nob Hill! Tag all 6 glowing San Francisco checkpoints before time expires — watch for big air over the crests!',
+      'Floor it across Chinatown Gate, Russian Hill, and Nob Hill — catch big air over the crests and tag all 6 checkpoints!',
   },
-  heat: {
-    sub: 'Lesson 05: <strong>The Heat Is On</strong> &mdash; Outrun SFPD Pursuit Interceptors',
+  {
+    id: 'heat',
+    name: 'THE HEAT IS ON',
+    spec: 'OUTRUN SFPD PURSUIT',
+    sub: 'LESSON 05 &mdash; <strong>THE HEAT IS ON</strong> &middot; SFPD PURSUIT ESCAPE',
     quote:
-      "Two SFPD Interceptors are locked onto your bumper! Shake 'em through the Financial District canyons and reach the Embarcadero Pier Safehouse in one piece!",
+      'Two SFPD Interceptors are locked onto your rear bumper. Shake them through Financial District canyons and reach Pier Safehouse!',
   },
-};
+];
+
+const DIFFS: Array<{ id: 'amateur' | 'pro'; name: string; spec: string }> = [
+  { id: 'amateur', name: 'AMATEUR', spec: '95 SEC CLOCK' },
+  { id: 'pro', name: 'PRO', spec: '70 SEC CLOCK' },
+];
+
+const TODS: Array<{ id: TimeOfDay; name: string; spec: string; short: string }> = [
+  { id: 'golden', name: 'GOLDEN HOUR', spec: '3800K SUNSET', short: 'GOLDEN 3800K' },
+  { id: 'noon', name: 'SF HIGH NOON', spec: '5800K COASTAL', short: 'NOON 5800K' },
+  { id: 'dusk', name: 'BAY FOG DUSK', spec: '3100K TWILIGHT', short: 'DUSK 3100K' },
+  { id: 'night', name: 'MIDNIGHT SF', spec: 'MOONLIT STREETS', short: 'NIGHT MOON' },
+];
+
+const WEATHERS: Array<{ id: WeatherMode; label: string }> = [
+  { id: 'clear', label: 'CLEAR COAST' },
+  { id: 'foggy', label: 'SF BAY FOG' },
+  { id: 'rain', label: 'RAIN & PUDDLES' },
+];
+
+const SHADOWS: Array<{ id: ShadowQuality; label: string }> = [
+  { id: 'high', label: '3-SPLIT 2048' },
+  { id: 'med', label: 'SOFT 1024' },
+  { id: 'off', label: 'OFF' },
+];
+
+const TONEMAPS: Array<{ id: ToneMapMode; label: string }> = [
+  { id: 'agx', label: 'AgX FILMIC' },
+  { id: 'aces', label: 'ACES FILMIC' },
+  { id: 'reinhard', label: 'REINHARD' },
+];
+
+const LUTS: Array<{ id: ColorGradePreset; label: string }> = [
+  { id: 'standard', label: 'NATURAL' },
+  { id: 'bullitt68', label: "BULLITT '68" },
+  { id: 'caligold', label: 'CALI GOLD' },
+  { id: 'baynoir', label: 'BAY NOIR' },
+];
+
+const AAS: Array<{ id: AAMode; label: string }> = [
+  { id: 'smaa', label: 'SMAA' },
+  { id: 'fxaa', label: 'FXAA' },
+  { id: 'off', label: 'MSAA DIRECT' },
+];
+
+const SCALES: Array<{ val: number; label: string }> = [
+  { val: 1, label: '100% NATIVE' },
+  { val: 0.85, label: '85% DYNAMIC' },
+  { val: 0.7, label: '70% PERF' },
+];
+
+const CAMERAS: Array<{ id: CameraMode; label: string }> = [
+  { id: 'chase', label: 'CHASE CAM' },
+  { id: 'hood', label: 'STUNT HOOD' },
+  { id: 'cinematic', label: 'ACTION CAM' },
+];
 
 export class HUDController {
   public config: MissionConfig = {
@@ -64,30 +150,49 @@ export class HUDController {
     tod: 'golden',
   };
 
+  private tacho: TachometerCanvas;
+  private gfxState: GraphicsSettings = {
+    tod: 'golden',
+    weather: 'clear',
+    fogDensity: 28,
+    shadows: 'high',
+    giProbes: true,
+    practicalLights: true,
+    lensflare: true,
+    toneMap: 'agx',
+    colorGrade: 'standard',
+    exposure: 1.08,
+    autoExposure: true,
+    bloom: true,
+    gtao: false,
+    dof: false,
+    lensFx: true,
+    aaMode: 'smaa',
+    renderScale: 1,
+    focalLengthMm: 35,
+  };
+  private cameraMode: CameraMode = 'chase';
+  private minimapExpanded = false;
+
   private hudEl = document.getElementById('hud')!;
   private menuEl = document.getElementById('menu-overlay')!;
   private resultEl = document.getElementById('result-overlay')!;
   private gfxDrawerEl = document.getElementById('gfx-drawer')!;
   private screenFxEl = document.getElementById('screen-fx')!;
-  private minimapFrameEl = document.getElementById('minimap-frame')!;
 
   private timerPlateEl = document.getElementById('timer-plate')!;
   private timerValEl = document.getElementById('hud-timer')!;
-  private targetPlateEl = document.querySelector('.target-plate') as HTMLElement;
+  private targetPlateEl = document.getElementById('target-plate')!;
   private objLabelEl = document.getElementById('hud-obj-label')!;
   private targetDistEl = document.getElementById('hud-target-dist')!;
   private targetBarEl = document.getElementById('hud-target-bar')!;
   private targetHpEl = document.getElementById('hud-target-hp')!;
+  private targetStageEl = document.getElementById('hud-target-stage')!;
   private hitsEl = document.getElementById('hud-hits-count')!;
   private missionNameEl = document.querySelector('.hud-mission-name') as HTMLElement;
-
-  private speedEl = document.getElementById('hud-speed')!;
-  private gearEl = document.getElementById('hud-gear')!;
-  private rpmBarEl = document.getElementById('hud-rpm-bar')!;
-  private boostBarEl = document.getElementById('hud-boost-bar')!;
-  private boostPctEl = document.getElementById('hud-boost-pct')!;
-  private playerBarEl = document.getElementById('hud-player-bar')!;
-  private playerHpEl = document.getElementById('hud-player-hp')!;
+  private modeCodeEl = document.getElementById('hud-mode-code')!;
+  private bonusNumEl = document.getElementById('hud-bonus-num')!;
+  private bonusLabelEl = document.getElementById('hud-bonus-label')!;
   private districtEl = document.getElementById('hud-district')!;
 
   private countdownEl = document.getElementById('hud-countdown')!;
@@ -105,12 +210,11 @@ export class HUDController {
 
   private btnAudio = document.getElementById('btn-toggle-audio') as HTMLButtonElement;
   private btnMusic = document.getElementById('btn-toggle-music') as HTMLButtonElement;
-  private gfxTodSel = document.getElementById('gfx-tod') as HTMLSelectElement;
-  private gfxCameraSel = document.getElementById('gfx-camera') as HTMLSelectElement;
 
   private calloutTimeout = 0;
   private radioTimeout = 0;
   private flashTimeout = 0;
+  private onMinimapExpandChange?: (expanded: boolean) => void;
 
   constructor(callbacks: {
     onStartMission: (cfg: MissionConfig) => void;
@@ -123,57 +227,56 @@ export class HUDController {
     onToggleAudio: () => boolean;
     onToggleMusic: () => boolean;
     onOpenPhotoMode: () => void;
+    onMinimapZoom?: (expanded: boolean) => void;
   }) {
-    document.querySelectorAll('#vehicle-picker .vehicle-card').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        document
-          .querySelectorAll('#vehicle-picker .vehicle-card')
-          .forEach((b) => b.classList.remove('active'));
-        btn.classList.add('active');
-        const v = (btn as HTMLElement).dataset.vehicle as VehiclePresetId;
-        this.config.vehicle = v;
-        callbacks.onPreviewVehicle(v);
+    this.tacho = new TachometerCanvas(document.getElementById('tacho-canvas') as HTMLCanvasElement);
+    this.onMinimapExpandChange = callbacks.onMinimapZoom;
+
+    // 1. Showroom Bottom Console Dock Steppers
+    const bindDock = (dockKey: string, handler: (dir: number) => void) => {
+      document.querySelectorAll(`.dock-slot[data-dock="${dockKey}"] .dock-arrow`).forEach((btn) => {
+        btn.addEventListener('click', () => {
+          handler(Number((btn as HTMLElement).dataset.dir));
+        });
       });
+    };
+
+    bindDock('vehicle', (dir) => {
+      const idx = VEHICLES.findIndex((v) => v.id === this.config.vehicle);
+      const next = VEHICLES[(idx + dir + VEHICLES.length) % VEHICLES.length];
+      this.config.vehicle = next.id;
+      this.renderShowroomDock();
+      callbacks.onPreviewVehicle(next.id);
     });
 
-    document.querySelectorAll('#mode-picker .seg-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        document
-          .querySelectorAll('#mode-picker .seg-btn')
-          .forEach((b) => b.classList.remove('active'));
-        btn.classList.add('active');
-        const mode = (btn as HTMLElement).dataset.mode as Exclude<GameModeId, 'cruise'>;
-        this.config.mode = mode;
-        const copy = MODE_COPY[mode];
-        document.getElementById('menu-mode-subtitle')!.innerHTML = copy.sub;
-        document.getElementById('menu-director-quote')!.innerHTML =
-          `<span class="quote-mark">&ldquo;</span> ${copy.quote} <span class="quote-mark">&rdquo;</span>`;
-      });
+    bindDock('mode', (dir) => {
+      const idx = MODES.findIndex((m) => m.id === this.config.mode);
+      const safeIdx = idx < 0 ? 0 : idx;
+      const next = MODES[(safeIdx + dir + MODES.length) % MODES.length];
+      this.config.mode = next.id;
+      this.renderShowroomDock();
     });
 
-    document.querySelectorAll('#difficulty-picker .seg-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        document
-          .querySelectorAll('#difficulty-picker .seg-btn')
-          .forEach((b) => b.classList.remove('active'));
-        btn.classList.add('active');
-        this.config.difficulty = (btn as HTMLElement).dataset.diff as 'amateur' | 'pro';
-      });
+    bindDock('difficulty', (dir) => {
+      const idx = DIFFS.findIndex((d) => d.id === this.config.difficulty);
+      const next = DIFFS[(idx + dir + DIFFS.length) % DIFFS.length];
+      this.config.difficulty = next.id;
+      this.renderShowroomDock();
     });
 
-    document.querySelectorAll('#menu-tod-picker .seg-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        document
-          .querySelectorAll('#menu-tod-picker .seg-btn')
-          .forEach((b) => b.classList.remove('active'));
-        btn.classList.add('active');
-        const tod = (btn as HTMLElement).dataset.tod as TimeOfDay;
-        this.config.tod = tod;
-        this.gfxTodSel.value = tod;
-        callbacks.onGraphicsChange({ tod });
-      });
+    bindDock('tod', (dir) => {
+      const idx = TODS.findIndex((t) => t.id === this.config.tod);
+      const next = TODS[(idx + dir + TODS.length) % TODS.length];
+      this.config.tod = next.id;
+      this.gfxState.tod = next.id;
+      this.renderShowroomDock();
+      this.renderEngineBladeValues();
+      callbacks.onGraphicsChange({ tod: next.id });
     });
 
+    this.renderShowroomDock();
+
+    // 2. Primary Action Buttons
     document.getElementById('btn-start-mission')!.addEventListener('click', () => {
       callbacks.onStartMission({ ...this.config });
     });
@@ -187,8 +290,12 @@ export class HUDController {
       callbacks.onBackMenu();
     });
 
+    // 3. Top-Right HUD Prompts
     document.getElementById('btn-toggle-gfx')!.addEventListener('click', () => {
       this.toggleGraphicsDrawer();
+    });
+    document.getElementById('btn-hud-photo')!.addEventListener('click', () => {
+      callbacks.onOpenPhotoMode();
     });
     document.getElementById('btn-close-gfx')!.addEventListener('click', () => {
       this.gfxDrawerEl.classList.add('hidden');
@@ -198,72 +305,198 @@ export class HUDController {
     });
     this.btnAudio.addEventListener('click', () => {
       const muted = callbacks.onToggleAudio();
-      this.btnAudio.textContent = muted ? 'SFX OFF' : 'SFX ON';
+      this.btnAudio.textContent = muted ? 'SFX: OFF' : 'SFX: ON';
     });
     this.btnMusic.addEventListener('click', () => {
       const on = callbacks.onToggleMusic();
-      this.btnMusic.textContent = on ? 'MUSIC ON' : 'MUSIC OFF';
+      this.btnMusic.textContent = on ? 'MUS: ON' : 'MUS: OFF';
     });
 
-    // Graphics Inspector bindings
-    this.gfxTodSel.addEventListener('change', () => {
-      const tod = this.gfxTodSel.value as TimeOfDay;
-      this.config.tod = tod;
-      callbacks.onGraphicsChange({ tod });
-    });
-    (document.getElementById('gfx-weather') as HTMLSelectElement).addEventListener('change', (e) => {
-      callbacks.onGraphicsChange({ weather: (e.target as HTMLSelectElement).value as WeatherMode });
-    });
-    (document.getElementById('gfx-fog') as HTMLInputElement).addEventListener('input', (e) => {
-      callbacks.onGraphicsChange({ fogDensity: Number((e.target as HTMLInputElement).value) });
-    });
-    (document.getElementById('gfx-shadows') as HTMLSelectElement).addEventListener('change', (e) => {
-      callbacks.onGraphicsChange({
-        shadows: (e.target as HTMLSelectElement).value as ShadowQuality,
+    // 4. Console-Style Engine Settings < STEPPER > Bindings
+    document.querySelectorAll('#gfx-drawer .stepper-row').forEach((row) => {
+      const setting = (row as HTMLElement).dataset.setting!;
+      row.querySelectorAll('.step-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const dir = Number((btn as HTMLElement).dataset.dir);
+          this.stepEngineSetting(setting, dir, callbacks.onGraphicsChange, callbacks.onCameraChange);
+        });
       });
     });
-    (document.getElementById('gfx-gi') as HTMLInputElement).addEventListener('change', (e) => {
-      callbacks.onGraphicsChange({ giProbes: (e.target as HTMLInputElement).checked });
-    });
-    (document.getElementById('gfx-practical') as HTMLInputElement).addEventListener('change', (e) => {
-      callbacks.onGraphicsChange({ practicalLights: (e.target as HTMLInputElement).checked });
-    });
-    (document.getElementById('gfx-flare') as HTMLInputElement).addEventListener('change', (e) => {
-      callbacks.onGraphicsChange({ lensflare: (e.target as HTMLInputElement).checked });
-    });
-    (document.getElementById('gfx-tonemap') as HTMLSelectElement).addEventListener('change', (e) => {
-      callbacks.onGraphicsChange({ toneMap: (e.target as HTMLSelectElement).value as ToneMapMode });
-    });
-    (document.getElementById('gfx-lut') as HTMLSelectElement).addEventListener('change', (e) => {
-      callbacks.onGraphicsChange({ colorGrade: (e.target as HTMLSelectElement).value as ColorGradePreset });
-    });
-    (document.getElementById('gfx-exposure') as HTMLInputElement).addEventListener('input', (e) => {
-      callbacks.onGraphicsChange({ exposure: Number((e.target as HTMLInputElement).value) / 100 });
-    });
-    (document.getElementById('gfx-autoexp') as HTMLInputElement).addEventListener('change', (e) => {
-      callbacks.onGraphicsChange({ autoExposure: (e.target as HTMLInputElement).checked });
-    });
-    (document.getElementById('gfx-bloom') as HTMLInputElement).addEventListener('change', (e) => {
-      callbacks.onGraphicsChange({ bloom: (e.target as HTMLInputElement).checked });
-    });
-    (document.getElementById('gfx-gtao') as HTMLInputElement).addEventListener('change', (e) => {
-      callbacks.onGraphicsChange({ gtao: (e.target as HTMLInputElement).checked });
-    });
-    (document.getElementById('gfx-dof') as HTMLInputElement).addEventListener('change', (e) => {
-      callbacks.onGraphicsChange({ dof: (e.target as HTMLInputElement).checked });
-    });
-    (document.getElementById('gfx-lens') as HTMLInputElement).addEventListener('change', (e) => {
-      callbacks.onGraphicsChange({ lensFx: (e.target as HTMLInputElement).checked });
-    });
-    (document.getElementById('gfx-aa') as HTMLSelectElement).addEventListener('change', (e) => {
-      callbacks.onGraphicsChange({ aaMode: (e.target as HTMLSelectElement).value as AAMode });
-    });
-    (document.getElementById('gfx-scale') as HTMLSelectElement).addEventListener('change', (e) => {
-      callbacks.onGraphicsChange({ renderScale: Number((e.target as HTMLSelectElement).value) });
-    });
-    this.gfxCameraSel.addEventListener('change', () => {
-      callbacks.onCameraChange(this.gfxCameraSel.value as CameraMode);
-    });
+
+    this.renderEngineBladeValues();
+  }
+
+  public cycleShowroomVehicle(dir: number, onPreview: (v: VehiclePresetId) => void): void {
+    const idx = VEHICLES.findIndex((v) => v.id === this.config.vehicle);
+    const next = VEHICLES[(idx + dir + VEHICLES.length) % VEHICLES.length];
+    this.config.vehicle = next.id;
+    this.renderShowroomDock();
+    onPreview(next.id);
+  }
+
+  private renderShowroomDock(): void {
+    const v = VEHICLES.find((x) => x.id === this.config.vehicle) ?? VEHICLES[0];
+    document.getElementById('dock-veh-name')!.textContent = v.name;
+    document.getElementById('dock-veh-spec')!.textContent = v.spec;
+    (document.getElementById('dock-veh-swatch') as HTMLElement).style.background = v.swatch;
+
+    const m = MODES.find((x) => x.id === this.config.mode) ?? MODES[0];
+    document.getElementById('dock-mode-name')!.textContent = m.name;
+    document.getElementById('dock-mode-spec')!.textContent = m.spec;
+    document.getElementById('menu-mode-subtitle')!.innerHTML = m.sub;
+    document.getElementById('menu-director-quote')!.textContent = m.quote;
+
+    const d = DIFFS.find((x) => x.id === this.config.difficulty) ?? DIFFS[0];
+    document.getElementById('dock-diff-name')!.textContent = d.name;
+    document.getElementById('dock-diff-spec')!.textContent = d.spec;
+
+    const t = TODS.find((x) => x.id === this.config.tod) ?? TODS[0];
+    document.getElementById('dock-tod-name')!.textContent = t.name;
+    document.getElementById('dock-tod-spec')!.textContent = t.spec;
+  }
+
+  private stepEngineSetting(
+    setting: string,
+    dir: number,
+    onGraphicsChange: (partial: Partial<GraphicsSettings>) => void,
+    onCameraChange: (mode: CameraMode) => void
+  ): void {
+    const cycle = <T>(arr: T[], cur: T): T => {
+      const i = arr.indexOf(cur);
+      return arr[(i + dir + arr.length) % arr.length];
+    };
+
+    switch (setting) {
+      case 'tod': {
+        const next = cycle(TODS.map((x) => x.id), this.gfxState.tod);
+        this.gfxState.tod = next;
+        this.config.tod = next;
+        this.renderShowroomDock();
+        onGraphicsChange({ tod: next });
+        break;
+      }
+      case 'weather': {
+        const next = cycle(WEATHERS.map((x) => x.id), this.gfxState.weather);
+        this.gfxState.weather = next;
+        onGraphicsChange({ weather: next });
+        break;
+      }
+      case 'fogDensity': {
+        const next = Math.max(0, Math.min(100, Math.round(this.gfxState.fogDensity / 10) * 10 + dir * 10));
+        this.gfxState.fogDensity = next;
+        onGraphicsChange({ fogDensity: next });
+        break;
+      }
+      case 'shadows': {
+        const next = cycle(SHADOWS.map((x) => x.id), this.gfxState.shadows);
+        this.gfxState.shadows = next;
+        onGraphicsChange({ shadows: next });
+        break;
+      }
+      case 'giProbes': {
+        this.gfxState.giProbes = !this.gfxState.giProbes;
+        onGraphicsChange({ giProbes: this.gfxState.giProbes });
+        break;
+      }
+      case 'practicalLights': {
+        this.gfxState.practicalLights = !this.gfxState.practicalLights;
+        onGraphicsChange({ practicalLights: this.gfxState.practicalLights });
+        break;
+      }
+      case 'lensflare': {
+        this.gfxState.lensflare = !this.gfxState.lensflare;
+        onGraphicsChange({ lensflare: this.gfxState.lensflare });
+        break;
+      }
+      case 'toneMap': {
+        const next = cycle(TONEMAPS.map((x) => x.id), this.gfxState.toneMap);
+        this.gfxState.toneMap = next;
+        onGraphicsChange({ toneMap: next });
+        break;
+      }
+      case 'colorGrade': {
+        const next = cycle(LUTS.map((x) => x.id), this.gfxState.colorGrade);
+        this.gfxState.colorGrade = next;
+        onGraphicsChange({ colorGrade: next });
+        break;
+      }
+      case 'exposure': {
+        const next = Math.max(0.6, Math.min(1.6, Number((this.gfxState.exposure + dir * 0.08).toFixed(2))));
+        this.gfxState.exposure = next;
+        onGraphicsChange({ exposure: next });
+        break;
+      }
+      case 'autoExposure': {
+        this.gfxState.autoExposure = !this.gfxState.autoExposure;
+        onGraphicsChange({ autoExposure: this.gfxState.autoExposure });
+        break;
+      }
+      case 'bloom': {
+        this.gfxState.bloom = !this.gfxState.bloom;
+        onGraphicsChange({ bloom: this.gfxState.bloom });
+        break;
+      }
+      case 'gtao': {
+        this.gfxState.gtao = !this.gfxState.gtao;
+        onGraphicsChange({ gtao: this.gfxState.gtao });
+        break;
+      }
+      case 'dof': {
+        this.gfxState.dof = !this.gfxState.dof;
+        onGraphicsChange({ dof: this.gfxState.dof });
+        break;
+      }
+      case 'lensFx': {
+        this.gfxState.lensFx = !this.gfxState.lensFx;
+        onGraphicsChange({ lensFx: this.gfxState.lensFx });
+        break;
+      }
+      case 'aaMode': {
+        const next = cycle(AAS.map((x) => x.id), this.gfxState.aaMode);
+        this.gfxState.aaMode = next;
+        onGraphicsChange({ aaMode: next });
+        break;
+      }
+      case 'renderScale': {
+        const next = cycle(SCALES.map((x) => x.val), this.gfxState.renderScale);
+        this.gfxState.renderScale = next;
+        onGraphicsChange({ renderScale: next });
+        break;
+      }
+      case 'cameraMode': {
+        const next = cycle(CAMERAS.map((x) => x.id), this.cameraMode);
+        this.cameraMode = next;
+        onCameraChange(next);
+        break;
+      }
+    }
+    this.renderEngineBladeValues();
+  }
+
+  private renderEngineBladeValues(): void {
+    const s = this.gfxState;
+    const set = (id: string, text: string) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = text;
+    };
+    set('val-tod', TODS.find((x) => x.id === s.tod)?.short ?? s.tod.toUpperCase());
+    set('val-weather', WEATHERS.find((x) => x.id === s.weather)?.label ?? s.weather.toUpperCase());
+    set('val-fogDensity', `${Math.round(s.fogDensity)}%`);
+    set('val-shadows', SHADOWS.find((x) => x.id === s.shadows)?.label ?? s.shadows.toUpperCase());
+    set('val-giProbes', s.giProbes ? 'ON' : 'OFF');
+    set('val-practicalLights', s.practicalLights ? 'ON' : 'OFF');
+    set('val-lensflare', s.lensflare ? 'ON' : 'OFF');
+    set('val-toneMap', TONEMAPS.find((x) => x.id === s.toneMap)?.label ?? s.toneMap.toUpperCase());
+    set('val-colorGrade', LUTS.find((x) => x.id === s.colorGrade)?.label ?? s.colorGrade.toUpperCase());
+    set('val-exposure', s.exposure.toFixed(2));
+    set('val-autoExposure', s.autoExposure ? 'ON' : 'OFF');
+    set('val-bloom', s.bloom ? 'ON' : 'OFF');
+    set('val-gtao', s.gtao ? 'ON' : 'OFF');
+    set('val-dof', s.dof ? 'ON' : 'OFF');
+    set('val-lensFx', s.lensFx ? 'ON' : 'OFF');
+    set('val-aaMode', AAS.find((x) => x.id === s.aaMode)?.label ?? s.aaMode.toUpperCase());
+    set('val-renderScale', SCALES.find((x) => Math.abs(x.val - s.renderScale) < 0.05)?.label ?? `${Math.round(s.renderScale * 100)}%`);
+    set('val-cameraMode', CAMERAS.find((x) => x.id === this.cameraMode)?.label ?? this.cameraMode.toUpperCase());
   }
 
   public showMenu(): void {
@@ -283,15 +516,30 @@ export class HUDController {
 
     if (mode === 'bonnie') {
       this.missionNameEl.textContent = 'BONNIE & COLLIDE';
+      this.modeCodeEl.textContent = 'CHASE';
       this.objLabelEl.textContent = 'TARGET INTEGRITY';
+      this.targetStageEl.textContent = "TAKEDOWN TARGET: GETAWAY '68 CHARGER";
+      this.bonusNumEl.textContent = 'STUNT SCHOOL';
+      this.bonusLabelEl.textContent = 'LESSON 06';
     } else if (mode === 'blitz') {
       this.missionNameEl.textContent = 'GOLDEN GATE BLITZ';
+      this.modeCodeEl.textContent = 'RACE';
       this.objLabelEl.textContent = 'BLITZ PROGRESS';
+      this.targetStageEl.textContent = 'CHECKPOINT RUN: SAN FRANCISCO';
+      this.bonusNumEl.textContent = 'BLITZ';
+      this.bonusLabelEl.textContent = '6 CHECKPOINTS';
     } else if (mode === 'heat') {
       this.missionNameEl.textContent = 'THE HEAT IS ON';
+      this.modeCodeEl.textContent = 'PURSUIT';
       this.objLabelEl.textContent = 'ESCAPE TO SAFEHOUSE';
+      this.targetStageEl.textContent = 'SFPD INTERCEPTORS IN PURSUIT';
+      this.bonusNumEl.textContent = '2 UNITS';
+      this.bonusLabelEl.textContent = 'EVADE & ESCAPE';
     } else {
       this.missionNameEl.textContent = 'FREE CRUISE SF';
+      this.modeCodeEl.textContent = 'ROAM';
+      this.bonusNumEl.textContent = 'OPEN CITY';
+      this.bonusLabelEl.textContent = 'SAN FRANCISCO';
     }
   }
 
@@ -317,31 +565,20 @@ export class HUDController {
   }
 
   public toggleMinimapExpanded(): void {
-    this.minimapFrameEl.classList.toggle('expanded');
+    this.minimapExpanded = !this.minimapExpanded;
+    this.onMinimapExpandChange?.(this.minimapExpanded);
   }
 
   public syncCameraSelector(mode: CameraMode): void {
-    this.gfxCameraSel.value = mode;
+    this.cameraMode = mode;
+    this.renderEngineBladeValues();
   }
 
   public syncGraphicsControls(s: GraphicsSettings): void {
-    this.gfxTodSel.value = s.tod;
-    (document.getElementById('gfx-weather') as HTMLSelectElement).value = s.weather;
-    (document.getElementById('gfx-fog') as HTMLInputElement).value = String(s.fogDensity);
-    (document.getElementById('gfx-shadows') as HTMLSelectElement).value = s.shadows;
-    (document.getElementById('gfx-gi') as HTMLInputElement).checked = s.giProbes;
-    (document.getElementById('gfx-practical') as HTMLInputElement).checked = s.practicalLights;
-    (document.getElementById('gfx-flare') as HTMLInputElement).checked = s.lensflare;
-    (document.getElementById('gfx-tonemap') as HTMLSelectElement).value = s.toneMap;
-    (document.getElementById('gfx-lut') as HTMLSelectElement).value = s.colorGrade;
-    (document.getElementById('gfx-exposure') as HTMLInputElement).value = String(Math.round(s.exposure * 100));
-    (document.getElementById('gfx-autoexp') as HTMLInputElement).checked = s.autoExposure;
-    (document.getElementById('gfx-bloom') as HTMLInputElement).checked = s.bloom;
-    (document.getElementById('gfx-gtao') as HTMLInputElement).checked = s.gtao;
-    (document.getElementById('gfx-dof') as HTMLInputElement).checked = s.dof;
-    (document.getElementById('gfx-lens') as HTMLInputElement).checked = s.lensFx;
-    (document.getElementById('gfx-aa') as HTMLSelectElement).value = s.aaMode;
-    (document.getElementById('gfx-scale') as HTMLSelectElement).value = String(s.renderScale);
+    this.gfxState = { ...s };
+    this.config.tod = s.tod;
+    this.renderShowroomDock();
+    this.renderEngineBladeValues();
   }
 
   public setCountdown(text: string | null): void {
@@ -408,20 +645,21 @@ export class HUDController {
     this.targetHpEl.textContent = data.objLeftText ?? `${tHp}%`;
     this.targetDistEl.textContent = `${Math.round(data.targetDistM)}m`;
     this.hitsEl.textContent = data.objRightText ?? `HITS: ${data.hits}`;
+    if (!data.objRightText) {
+      const stage = tHp > 65 ? 'STAGE 1 — PURSUIT' : tHp > 30 ? 'STAGE 2 — DAMAGED' : 'STAGE 3 — CRITICAL';
+      this.targetStageEl.textContent = `TAKEDOWN TARGET: ${stage}`;
+    } else {
+      this.targetStageEl.textContent = data.objRightText;
+    }
 
-    this.speedEl.textContent = String(data.mph);
-    this.gearEl.textContent = data.gear === 0 ? 'R' : String(data.gear);
-    this.rpmBarEl.style.width = `${Math.round(data.rpm * 100)}%`;
-
-    const nPct = Math.round(data.nitroPct);
-    this.boostBarEl.style.width = `${nPct}%`;
-    this.boostPctEl.textContent = `${nPct}%`;
-
-    const pHp = Math.max(0, Math.round(data.playerHpPct));
-    this.playerBarEl.style.width = `${pHp}%`;
-    this.playerHpEl.textContent = `${pHp}%`;
-    this.playerBarEl.classList.toggle('warn', pHp <= 55 && pHp > 25);
-    this.playerBarEl.classList.toggle('danger', pHp <= 25);
+    // Render High-DPI Analog Tachometer + Digital MPH + Cyan Nitro Arc + Car Chassis Schematic!
+    this.tacho.render({
+      mph: data.mph,
+      rpm: data.rpm,
+      gear: data.gear,
+      nitroPct: data.nitroPct,
+      playerHpPct: data.playerHpPct,
+    });
 
     this.districtEl.textContent = data.district;
 
@@ -436,4 +674,3 @@ export class HUDController {
     this.statLuxEl.textContent = `${luxStr} / EV${data.stats.ev100}`;
   }
 }
-
