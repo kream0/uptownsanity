@@ -118,13 +118,13 @@ export class LightingSystem {
     this.hemiLight = new THREE.HemisphereLight(0x7ba8d6, 0x1d2128, 0.44);
     scene.add(this.hemiLight);
 
-    // 3. Analytical Spherical Harmonics LightProbe (instant 0.01ms SH GI — zero GPU readPixels stall!)
+    // 3. Analytical Spherical Harmonics LightProbe (subtle fill paired with real 16-bit HDRI)
     this.shLightProbe = new THREE.LightProbe();
-    this.shLightProbe.intensity = 0.55;
+    this.shLightProbe.intensity = 0.22;
     scene.add(this.shLightProbe);
 
     // 4. Multi-Bounce Ground / Canyon Color Bleeding Fill Light
-    this.bounceFillLight = new THREE.DirectionalLight(0xffb478, 0.55);
+    this.bounceFillLight = new THREE.DirectionalLight(0xffb478, 0.25);
     this.bounceFillLight.position.set(80, 45, 95);
     scene.add(this.bounceFillLight);
 

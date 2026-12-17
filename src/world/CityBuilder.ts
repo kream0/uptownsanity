@@ -16,12 +16,9 @@ import {
 } from './Terrain';
 import {
   createBarkTexture,
-  createBuildingTextureSet,
-  createIntersectionTextureSet,
-  createRoadTextureSet,
-  createSidewalkTextureSet,
   createTreeFoliageTexture,
 } from '../engine/ProceduralTextures';
+import { loadRealPBRSet } from '../engine/RealAssetLoader';
 import {
   batchGroupByMaterial,
   createFullGoldenGateBridge,
@@ -74,67 +71,58 @@ export function buildSanFranciscoCity(): CityBuildResult {
   const foliageUniforms: Array<{ uTime: { value: number } }> = [];
   const rng = seededRng(1968);
 
-  // 1. Base terrain mesh covering city + hills outside perimeter + waterfront dropoff
+  // 1. Base terrain mesh using real photoscanned Poly Haven worn concrete sidewalk PBR maps
   const terrainGeo = new THREE.PlaneGeometry(920, 920, 72, 72);
   terrainGeo.rotateX(-Math.PI / 2);
   conformPlaneToTerrain(terrainGeo, -40, 0, -0.06);
-  const sidewalkTex = createSidewalkTextureSet();
-  sidewalkTex.map.repeat.set(60, 60);
-  sidewalkTex.normalMap.repeat.set(60, 60);
-  sidewalkTex.roughnessMap.repeat.set(60, 60);
+  const sidewalkTex = loadRealPBRSet('sidewalk', { repeatX: 74, repeatY: 74 });
 
   const terrainMat = new THREE.MeshStandardMaterial({
     map: sidewalkTex.map,
     normalMap: sidewalkTex.normalMap,
     roughnessMap: sidewalkTex.roughnessMap,
-    color: 0x9aa2a8,
-    roughness: 0.88,
-    metalness: 0.05,
+    color: 0xc8ccd0,
+    roughness: 0.92,
+    metalness: 0.04,
   });
   const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
   terrainMesh.position.set(-40, 0, 0);
   terrainMesh.receiveShadow = true;
   group.add(terrainMesh);
 
-  // 2. Road Network (batched into 3 merged meshes for low draw-call budget!)
-  const roadTex = createRoadTextureSet();
-  const interTex = createIntersectionTextureSet();
+  // 2. Road Network using real photoscanned ambientCG Road007 & Asphalt033 PBR maps (zero Canvas Sobel stall!)
+  const roadNS = loadRealPBRSet('road');
+  const roadEW = loadRealPBRSet('road', { rotation: Math.PI / 2 });
+  const interTex = loadRealPBRSet('asphalt', { repeatX: 1, repeatY: 1 });
 
   const roadMatNS = new THREE.MeshStandardMaterial({
-    map: roadTex.map,
-    normalMap: roadTex.normalMap,
-    roughnessMap: roadTex.roughnessMap,
-    roughness: 0.82,
-    metalness: 0.08,
+    map: roadNS.map,
+    normalMap: roadNS.normalMap,
+    normalScale: new THREE.Vector2(1.3, 1.3),
+    roughnessMap: roadNS.roughnessMap,
+    roughness: 0.88,
+    metalness: 0.04,
+    envMapIntensity: 0.65,
   });
 
-  const roadMapEW = roadTex.map.clone();
-  roadMapEW.needsUpdate = true;
-  roadMapEW.rotation = Math.PI / 2;
-  roadMapEW.center.set(0.5, 0.5);
-  const roadNormEW = roadTex.normalMap.clone();
-  roadNormEW.needsUpdate = true;
-  roadNormEW.rotation = Math.PI / 2;
-  roadNormEW.center.set(0.5, 0.5);
-  const roadRoughEW = roadTex.roughnessMap.clone();
-  roadRoughEW.needsUpdate = true;
-  roadRoughEW.rotation = Math.PI / 2;
-  roadRoughEW.center.set(0.5, 0.5);
-
   const roadMatEW = new THREE.MeshStandardMaterial({
-    map: roadMapEW,
-    normalMap: roadNormEW,
-    roughnessMap: roadRoughEW,
-    roughness: 0.82,
-    metalness: 0.08,
+    map: roadEW.map,
+    normalMap: roadEW.normalMap,
+    normalScale: new THREE.Vector2(1.3, 1.3),
+    roughnessMap: roadEW.roughnessMap,
+    roughness: 0.88,
+    metalness: 0.04,
+    envMapIntensity: 0.65,
   });
 
   const interMat = new THREE.MeshStandardMaterial({
     map: interTex.map,
     normalMap: interTex.normalMap,
+    normalScale: new THREE.Vector2(1.2, 1.2),
     roughnessMap: interTex.roughnessMap,
-    roughness: 0.82,
-    metalness: 0.08,
+    roughness: 0.88,
+    metalness: 0.04,
+    envMapIntensity: 0.65,
   });
   roadMaterials.push(roadMatNS, roadMatEW, interMat);
 
@@ -177,7 +165,7 @@ export function buildSanFranciscoCity(): CityBuildResult {
     }
   }
 
-  // Intersections with SF crosswalks
+  // Intersections with real dark asphalt
   for (let ix = GRID_MIN; ix <= GRID_MAX; ix++) {
     for (let iz = GRID_MIN; iz <= GRID_MAX; iz++) {
       const cx = ix * BLOCK_STRIDE;
@@ -208,68 +196,131 @@ export function buildSanFranciscoCity(): CityBuildResult {
   ewGeos.forEach((g) => g.dispose());
   interGeos.forEach((g) => g.dispose());
 
-  // 3. Modular San Francisco Architectural Materials
-  const paletteVictorian = ['#d9c7ad', '#c9937e', '#9cb0a4', '#97a7ba', '#d8b989'];
-  const paletteFinancial = ['#8996a3', '#a3a8ad', '#6c7c8c', '#c2b9ac'];
-  const paletteBrick = ['#8f4739', '#783c32', '#9e5c45'];
+  // 3. Real Photoscanned CC0 San Francisco Architectural PBR Materials (ambientCG + Poly Haven!)
+  const fg1 = loadRealPBRSet('facade_glass_1', { hasMetal: true, hasEmissive: true });
+  const fg2 = loadRealPBRSet('facade_glass_2', { hasMetal: true, hasEmissive: true });
+  const fg3 = loadRealPBRSet('facade_glass_3', { hasMetal: true });
+  const ft1 = loadRealPBRSet('facade_tower_1', { hasMetal: true, hasEmissive: true });
+  const ft2 = loadRealPBRSet('facade_tower_2', { hasMetal: true });
+  const brickTex = loadRealPBRSet('brick', { repeatX: 2, repeatY: 2 });
+  const plasterTex = loadRealPBRSet('plaster', { repeatX: 2, repeatY: 2 });
 
-  const victorianMats = paletteVictorian.map((hex, i) => {
-    const t = createBuildingTextureSet('victorian', hex, 100 + i * 17);
-    const mat = new THREE.MeshStandardMaterial({
-      map: t.map,
-      normalMap: t.normalMap,
-      roughnessMap: t.roughnessMap,
-      emissiveMap: t.emissiveMap,
-      emissive: new THREE.Color(0xffdfa8),
+  const financialMats: THREE.MeshStandardMaterial[] = [
+    new THREE.MeshStandardMaterial({
+      map: fg1.map,
+      normalMap: fg1.normalMap,
+      roughnessMap: fg1.roughnessMap,
+      metalnessMap: fg1.metalnessMap,
+      emissiveMap: fg1.emissiveMap,
+      emissive: new THREE.Color(0xffe6b8),
       emissiveIntensity: 0.35,
-      roughness: 0.8,
-      metalness: 0.08,
+      roughness: 0.35,
+      metalness: 0.65,
+      envMapIntensity: 1.9,
+    }),
+    new THREE.MeshStandardMaterial({
+      map: fg3.map,
+      normalMap: fg3.normalMap,
+      roughnessMap: fg3.roughnessMap,
+      metalnessMap: fg3.metalnessMap,
+      roughness: 0.38,
+      metalness: 0.55,
+      envMapIntensity: 1.8,
+    }),
+    new THREE.MeshStandardMaterial({
+      map: fg2.map,
+      normalMap: fg2.normalMap,
+      roughnessMap: fg2.roughnessMap,
+      metalnessMap: fg2.metalnessMap,
+      emissiveMap: fg2.emissiveMap,
+      color: new THREE.Color(0x7d92a8),
+      emissive: new THREE.Color(0xffdfa6),
+      emissiveIntensity: 0.45,
+      roughness: 0.24,
+      metalness: 0.78,
+      envMapIntensity: 2.1,
+    }),
+    new THREE.MeshStandardMaterial({
+      map: ft2.map,
+      normalMap: ft2.normalMap,
+      roughnessMap: ft2.roughnessMap,
+      metalnessMap: ft2.metalnessMap,
+      roughness: 0.62,
+      metalness: 0.28,
+      envMapIntensity: 1.45,
+    }),
+  ];
+  emissiveMaterials.push(financialMats[0], financialMats[2]);
+
+  const victorianTints = [0xffffff, 0xf2e4ce, 0xead6c8, 0xdce6ee];
+  const victorianMats: THREE.MeshStandardMaterial[] = victorianTints.map((tint, i) => {
+    const src = i % 2 === 0 ? ft1 : ft2;
+    const mat = new THREE.MeshStandardMaterial({
+      color: tint,
+      map: src.map,
+      normalMap: src.normalMap,
+      roughnessMap: src.roughnessMap,
+      metalnessMap: src.metalnessMap,
+      emissiveMap: src.emissiveMap,
+      emissive: new THREE.Color(0xffe0a8),
+      emissiveIntensity: src.emissiveMap ? 0.3 : 0.0,
+      roughness: 0.72,
+      metalness: 0.22,
+      envMapIntensity: 1.35,
     });
-    emissiveMaterials.push(mat);
+    if (src.emissiveMap) emissiveMaterials.push(mat);
     return mat;
   });
 
-  const financialMats = paletteFinancial.map((hex, i) => {
-    const t = createBuildingTextureSet('financial', hex, 200 + i * 23);
-    const mat = new THREE.MeshStandardMaterial({
-      map: t.map,
-      normalMap: t.normalMap,
-      roughnessMap: t.roughnessMap,
-      emissiveMap: t.emissiveMap,
-      emissive: new THREE.Color(0xffe9c2),
-      emissiveIntensity: 0.35,
-      roughness: 0.36,
-      metalness: 0.42,
-    });
-    emissiveMaterials.push(mat);
-    return mat;
-  });
-
-  const brickMats = paletteBrick.map((hex, i) => {
-    const t = createBuildingTextureSet('brick', hex, 300 + i * 31);
-    const mat = new THREE.MeshStandardMaterial({
-      map: t.map,
-      normalMap: t.normalMap,
-      roughnessMap: t.roughnessMap,
-      emissiveMap: t.emissiveMap,
+  const brickMats: THREE.MeshStandardMaterial[] = [
+    new THREE.MeshStandardMaterial({
+      map: ft1.map,
+      normalMap: ft1.normalMap,
+      roughnessMap: ft1.roughnessMap,
+      emissiveMap: ft1.emissiveMap,
+      color: 0xe6c8ba,
       emissive: new THREE.Color(0xffd28a),
-      emissiveIntensity: 0.35,
-      roughness: 0.85,
-      metalness: 0.06,
-    });
-    emissiveMaterials.push(mat);
-    return mat;
-  });
+      emissiveIntensity: 0.3,
+      roughness: 0.78,
+      metalness: 0.14,
+      envMapIntensity: 1.25,
+    }),
+    new THREE.MeshStandardMaterial({
+      map: brickTex.map,
+      normalMap: brickTex.normalMap,
+      roughnessMap: brickTex.roughnessMap,
+      roughness: 0.88,
+      metalness: 0.05,
+    }),
+    new THREE.MeshStandardMaterial({
+      map: plasterTex.map,
+      normalMap: plasterTex.normalMap,
+      roughnessMap: plasterTex.roughnessMap,
+      color: 0xd9cbb8,
+      roughness: 0.84,
+      metalness: 0.05,
+    }),
+  ];
+  emissiveMaterials.push(brickMats[0]);
 
+  const roofTex = loadRealPBRSet('roof', { repeatX: 2, repeatY: 2 });
   const roofMat = new THREE.MeshStandardMaterial({
-    color: 0x3b4048,
+    map: roofTex.map,
+    normalMap: roofTex.normalMap,
+    roughnessMap: roofTex.roughnessMap,
+    color: 0x6e737a,
     roughness: 0.9,
     metalness: 0.1,
   });
 
+  const graniteTex = loadRealPBRSet('granite', { repeatX: 2, repeatY: 1 });
   const curbMat = new THREE.MeshStandardMaterial({
-    color: 0xb7bcc2,
-    roughness: 0.85,
+    map: graniteTex.map,
+    normalMap: graniteTex.normalMap,
+    roughnessMap: graniteTex.roughnessMap,
+    color: 0xd0d4d8,
+    roughness: 0.78,
+    metalness: 0.08,
   });
 
   const treePositions: Array<{ x: number; y: number; z: number; scale: number }> = [];
@@ -411,9 +462,27 @@ export function buildSanFranciscoCity(): CityBuildResult {
           const tileH = isFinancial ? 32 : 17;
           pushBoxBatch(mat, bw, totalH, bd, x, baseY + bh * 0.5 - foundation * 0.5, z, tileW, tileH);
 
-          // Grounded dark stone/storefront base plinth so buildings feel anchored to sidewalks!
-          const plinthGeo = new THREE.BoxGeometry(bw + 0.24, 3.6, bd + 0.24);
-          plinthGeo.translate(x, baseY + 1.4, z);
+          // Grounded meter-scaled San Francisco granite architectural base plinth (zero stretched UVs!)
+          const plinthH = 3.4;
+          const plinthGeo = new THREE.BoxGeometry(bw + 0.24, plinthH, bd + 0.24);
+          const pUv = plinthGeo.attributes.uv as THREE.BufferAttribute;
+          const pDims: Array<[number, number]> = [
+            [bd, plinthH],
+            [bd, plinthH],
+            [bw, bd],
+            [bw, bd],
+            [bw, plinthH],
+            [bw, plinthH],
+          ];
+          for (let f = 0; f < 6; f++) {
+            const ru = Math.max(1, Math.round(pDims[f][0] / 3.6));
+            const rv = Math.max(1, Math.round(pDims[f][1] / 3.4));
+            for (let v = 0; v < 4; v++) {
+              const idx = f * 4 + v;
+              pUv.setXY(idx, pUv.getX(idx) * ru, pUv.getY(idx) * rv);
+            }
+          }
+          plinthGeo.translate(x, baseY + 1.3, z);
           plinthGeos.push(plinthGeo);
 
           // Batched roof slab + realistic rooftop mechanical HVAC units & stair bulkheads!
@@ -483,9 +552,13 @@ export function buildSanFranciscoCity(): CityBuildResult {
     const mergedPlinths = mergeGeometries(plinthGeos, false);
     if (mergedPlinths) {
       const plinthMat = new THREE.MeshStandardMaterial({
-        color: 0x262b32,
-        roughness: 0.82,
+        map: graniteTex.map,
+        normalMap: graniteTex.normalMap,
+        roughnessMap: graniteTex.roughnessMap,
+        color: 0x525760,
+        roughness: 0.72,
         metalness: 0.14,
+        envMapIntensity: 0.9,
       });
       const m = new THREE.Mesh(mergedPlinths, plinthMat);
       m.receiveShadow = true;
@@ -552,8 +625,11 @@ function buildParkBlock(
   const geo = new THREE.PlaneGeometry(span + 4, span + 4, 12, 12);
   geo.rotateX(-Math.PI / 2);
   conformPlaneToTerrain(geo, cx, cz, 0.08);
+  const grassTex = loadRealPBRSet('grass', { repeatX: 8, repeatY: 8 });
   const grassMat = new THREE.MeshStandardMaterial({
-    color: 0x3b6e3a,
+    map: grassTex.map,
+    normalMap: grassTex.normalMap,
+    roughnessMap: grassTex.roughnessMap,
     roughness: 0.94,
     metalness: 0.0,
   });
@@ -597,18 +673,16 @@ function buildTransamericaPyramid(
   emissiveMaterials: THREE.MeshStandardMaterial[]
 ): void {
   const baseY = getTerrainHeight(cx, cz);
-  const pyramidTex = createBuildingTextureSet('financial', '#d5d8dc', 777);
-  pyramidTex.map.repeat.set(2, 5);
-  pyramidTex.emissiveMap!.repeat.set(2, 5);
+  const pyramidTex = loadRealPBRSet('facade_glass_3', { hasMetal: true, repeatX: 2, repeatY: 6 });
   const mat = new THREE.MeshStandardMaterial({
     map: pyramidTex.map,
     normalMap: pyramidTex.normalMap,
     roughnessMap: pyramidTex.roughnessMap,
-    emissiveMap: pyramidTex.emissiveMap,
-    emissive: new THREE.Color(0xfff0d4),
-    emissiveIntensity: 0.35,
-    roughness: 0.4,
-    metalness: 0.28,
+    metalnessMap: pyramidTex.metalnessMap,
+    color: 0xe8ecee,
+    roughness: 0.42,
+    metalness: 0.35,
+    envMapIntensity: 1.6,
   });
   emissiveMaterials.push(mat);
 
@@ -662,7 +736,11 @@ function buildCoitTowerBlock(
   rng: () => number
 ): void {
   const baseY = getTerrainHeight(cx, cz);
+  const plasterTex = loadRealPBRSet('plaster', { repeatX: 2, repeatY: 4 });
   const concrete = new THREE.MeshStandardMaterial({
+    map: plasterTex.map,
+    normalMap: plasterTex.normalMap,
+    roughnessMap: plasterTex.roughnessMap,
     color: 0xe6e1d8,
     roughness: 0.78,
     metalness: 0.05,
@@ -716,14 +794,16 @@ function buildEmbarcaderoWaterfront(
     group.add(pier);
   }
 
-  // Ferry Building Clocktower on central pier
-  const ferryTex = createBuildingTextureSet('victorian', '#d8d2c5', 555);
+  // Ferry Building Clocktower on central pier using real photoscanned sandstone facade
+  const ferryTex = loadRealPBRSet('facade_tower_1', { hasEmissive: true, repeatX: 3, repeatY: 2 });
   const ferryMat = new THREE.MeshStandardMaterial({
     map: ferryTex.map,
     normalMap: ferryTex.normalMap,
+    roughnessMap: ferryTex.roughnessMap,
     emissiveMap: ferryTex.emissiveMap,
+    color: 0xe6dfd2,
     emissive: new THREE.Color(0xffe1a6),
-    emissiveIntensity: 0.35,
+    emissiveIntensity: 0.3,
     roughness: 0.72,
   });
   emissiveMaterials.push(ferryMat);

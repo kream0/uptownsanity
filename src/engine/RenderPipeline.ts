@@ -10,6 +10,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { BokehPass } from 'three/examples/jsm/postprocessing/BokehPass.js';
 import { FXAAShader } from 'three/examples/jsm/shaders/FXAAShader.js';
 import { LightingSystem, kelvinToColor } from './LightingSystem';
+import { loadRealHDRITexture } from './RealAssetLoader';
 
 export type TimeOfDay = 'golden' | 'noon' | 'dusk' | 'night';
 export type WeatherMode = 'clear' | 'foggy' | 'rain';
@@ -189,20 +190,20 @@ interface TodConfig {
 
 const TOD_PRESETS: Record<TimeOfDay, TodConfig> = {
   golden: {
-    elevation: 16,
+    elevation: 14,
     azimuth: -132,
     turbidity: 6.2,
     rayleigh: 2.4,
     mieCoefficient: 0.0065,
     mieDirectionalG: 0.86,
-    kelvin: 3700,
+    kelvin: 3600,
     lux: 54000,
-    sunIntensity: 4.3,
+    sunIntensity: 2.85,
     hemiSky: 0x7ba8d6,
-    hemiGround: 0x1d2128,
-    hemiIntensity: 0.44,
-    fogColor: 0xd9b38c,
-    fogBaseDensity: 0.0014,
+    hemiGround: 0x1a1e24,
+    hemiIntensity: 0.22,
+    fogColor: 0xc99c72,
+    fogBaseDensity: 0.0012,
     tint: [1.05, 1.0, 0.93],
     emissiveIntensity: 0.35,
     starsOpacity: 0.0,
@@ -217,12 +218,12 @@ const TOD_PRESETS: Record<TimeOfDay, TodConfig> = {
     mieDirectionalG: 0.78,
     kelvin: 5800,
     lux: 105000,
-    sunIntensity: 4.1,
+    sunIntensity: 2.75,
     hemiSky: 0x9bc8f5,
-    hemiGround: 0x262b33,
-    hemiIntensity: 0.54,
+    hemiGround: 0x20252c,
+    hemiIntensity: 0.28,
     fogColor: 0xb8cfe6,
-    fogBaseDensity: 0.0011,
+    fogBaseDensity: 0.001,
     tint: [1.0, 1.0, 1.01],
     emissiveIntensity: 0.06,
     starsOpacity: 0.0,
@@ -296,14 +297,14 @@ export class RenderPipeline {
   private rainMesh: THREE.LineSegments;
   private rainPositions: Float32Array;
   private rainEnabled = false;
-  private adaptedExposure = 1.08;
+  private adaptedExposure = 0.9;
 
   public settings: GraphicsSettings = {
     tod: 'golden',
     weather: 'clear',
     fogDensity: 28,
     toneMap: 'agx',
-    exposure: 1.08,
+    exposure: 0.9,
     autoExposure: true,
     colorGrade: 'standard',
     bloom: false,
@@ -460,7 +461,7 @@ export class RenderPipeline {
       });
       this.composer!.insertPass(this.bokehPass, 1);
     } else if (kind === 'smaa' && !this.smaaPass) {
-      this.smaaPass = new SMAAPass(width, height);
+      this.smaaPass = new SMAAPass();
       this.composer!.addPass(this.smaaPass);
     }
   }
@@ -651,82 +652,55 @@ export class RenderPipeline {
     }
   }
 
+  private realHdriCache = new Map<TimeOfDay, { envRT: THREE.WebGLRenderTarget; bgTex: THREE.DataTexture }>();
+  private hdriRequestId = 0;
+
   /**
-   * Builds a crisp, high-contrast San Francisco Sky + Urban Skyline + Dark Asphalt + Solar Hotspot
-   * Equirectangular IBL map on a 256x128 canvas in ~2ms (100x faster than pmrem.fromScene(Sky)!).
+   * Builds an instant 2ms fallback IBL on Frame 0, then asynchronously upgrades both
+   * scene.environment AND scene.background to a real 16-bit unclipped CC0 Poly Haven San Francisco HDRI!
    */
   private rebuildEnvironmentIBL(): void {
+    const tod = this.settings.tod;
+    const reqId = ++this.hdriRequestId;
+
+    // 1. Instant cache hit if this real photographic HDRI was already compiled
+    const cached = this.realHdriCache.get(tod);
+    if (cached) {
+      this.applyRealHDRI(tod, cached.envRT, cached.bgTex);
+      return;
+    }
+
+    // 2. Instant 2ms procedural equirectangular IBL for Frame 0 (zero black-screen stall)
     const w = 256;
     const h = 128;
     const canvas = document.createElement('canvas');
     canvas.width = w;
     canvas.height = h;
     const ctx = canvas.getContext('2d')!;
-
-    const tod = this.settings.tod;
-    // Upper hemisphere sky gradient -> warm horizon -> crisp dark asphalt lower hemisphere!
     const skyGrad = ctx.createLinearGradient(0, 0, 0, h);
     if (tod === 'night') {
       skyGrad.addColorStop(0.0, '#070e1c');
-      skyGrad.addColorStop(0.45, '#13223b');
       skyGrad.addColorStop(0.5, '#1b2b44');
-      skyGrad.addColorStop(0.54, '#0c0f14');
       skyGrad.addColorStop(1.0, '#07090d');
     } else if (tod === 'dusk') {
       skyGrad.addColorStop(0.0, '#1e2c54');
-      skyGrad.addColorStop(0.38, '#7c5368');
       skyGrad.addColorStop(0.49, '#f29f6d');
-      skyGrad.addColorStop(0.53, '#171a20');
       skyGrad.addColorStop(1.0, '#0a0c10');
     } else if (tod === 'noon') {
       skyGrad.addColorStop(0.0, '#2e74c4');
-      skyGrad.addColorStop(0.42, '#9ec9f2');
       skyGrad.addColorStop(0.49, '#e8f1fa');
-      skyGrad.addColorStop(0.53, '#22262e');
       skyGrad.addColorStop(1.0, '#12151a');
     } else {
-      // Golden Hour San Francisco
       skyGrad.addColorStop(0.0, '#2c5a99');
-      skyGrad.addColorStop(0.32, '#86add4');
       skyGrad.addColorStop(0.47, '#f7c588');
-      skyGrad.addColorStop(0.51, '#ffd9a3');
-      skyGrad.addColorStop(0.54, '#1b1f26');
       skyGrad.addColorStop(1.0, '#0e1116');
     }
     ctx.fillStyle = skyGrad;
     ctx.fillRect(0, 0, w, h);
 
-    // Silhouetted San Francisco Skyline band right along the horizon (creates realistic car-door reflections!)
-    ctx.fillStyle = tod === 'night' ? '#090d14' : '#1b212a';
-    for (let i = 0; i < 32; i++) {
-      const bx = (i / 32) * w;
-      const bw = 6 + ((i * 7) % 7);
-      const bh = 6 + ((i * 13) % 16);
-      ctx.fillRect(bx, h * 0.51 - bh, bw, bh + 4);
-      if (i % 3 === 0) {
-        ctx.fillStyle = tod === 'night' ? '#ffcf7a' : '#ffe3b3';
-        ctx.fillRect(bx + 2, h * 0.51 - bh * 0.7, 2, bh * 0.4);
-        ctx.fillStyle = tod === 'night' ? '#090d14' : '#1b212a';
-      }
-    }
-
-    // Bright solar specular hotspot aligned with sunDirection
-    if (tod !== 'night') {
-      const sunAz = Math.atan2(this.sunDirection.z, this.sunDirection.x);
-      const sx = ((sunAz / (Math.PI * 2)) + 1.25) % 1 * w;
-      const sy = (0.5 - Math.asin(THREE.MathUtils.clamp(this.sunDirection.y, -1, 1)) / Math.PI) * h;
-      const sunG = ctx.createRadialGradient(sx, sy, 1, sx, sy, 22);
-      sunG.addColorStop(0, 'rgba(255, 252, 235, 1.0)');
-      sunG.addColorStop(0.3, 'rgba(255, 224, 168, 0.85)');
-      sunG.addColorStop(1, 'rgba(255, 190, 120, 0)');
-      ctx.fillStyle = sunG;
-      ctx.fillRect(sx - 24, sy - 24, 48, 48);
-    }
-
     const eqTex = new THREE.CanvasTexture(canvas);
     eqTex.mapping = THREE.EquirectangularReflectionMapping;
     eqTex.colorSpace = THREE.SRGBColorSpace;
-
     if (this.envRT) {
       this.envRT.dispose();
     }
@@ -734,6 +708,36 @@ export class RenderPipeline {
     this.scene.environment = this.envRT.texture;
     this.scene.environmentIntensity = tod === 'night' ? 0.65 : 1.15;
     eqTex.dispose();
+
+    // 3. Stream real 16-bit unclipped Poly Haven San Francisco HDRI asynchronously
+    loadRealHDRITexture(tod)
+      .then((hdrTex) => {
+        const compiledRT = this.pmrem.fromEquirectangular(hdrTex);
+        this.realHdriCache.set(tod, { envRT: compiledRT, bgTex: hdrTex });
+        if (this.hdriRequestId === reqId && this.settings.tod === tod) {
+          this.applyRealHDRI(tod, compiledRT, hdrTex);
+        }
+      })
+      .catch(() => {
+        // Keep procedural fallback if offline
+      });
+  }
+
+  private applyRealHDRI(
+    tod: TimeOfDay,
+    envRT: THREE.WebGLRenderTarget,
+    bgTex: THREE.DataTexture
+  ): void {
+    this.scene.environment = envRT.texture;
+    this.scene.environmentIntensity = tod === 'night' ? 0.35 : tod === 'dusk' ? 0.55 : 0.68;
+    this.scene.background = bgTex;
+    this.scene.backgroundBlurriness = 0.015;
+    this.scene.backgroundIntensity = tod === 'night' ? 0.45 : tod === 'dusk' ? 0.72 : 0.88;
+    // Align dramatic sunset clouds & warm glow directly behind the Golden Gate Bridge horizon
+    const rotY = tod === 'golden' ? 1.55 : 0.6;
+    this.scene.backgroundRotation.set(0, rotY, 0);
+    this.scene.environmentRotation.set(0, rotY, 0);
+    this.sky.visible = false;
   }
 
   public updateFocusTarget(

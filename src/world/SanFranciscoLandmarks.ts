@@ -178,6 +178,41 @@ export class SanFranciscoLandmarks {
       fronds.setMatrixAt(i, dummy.matrix);
     });
     this.group.add(trunks, fronds);
+
+    // Upgrade Embarcadero waterfront palms to real sculpted 3D Royal Palm GLB (1 GPU InstancedMesh!)
+    import('../engine/RealAssetLoader')
+      .then(({ loadSculptedGLB }) => loadSculptedGLB('palm_royal.glb'))
+      .then((gltf) => {
+        let palmMesh: THREE.Mesh | null = null;
+        gltf.scene.updateMatrixWorld(true);
+        gltf.scene.traverse((obj) => {
+          if (!palmMesh && obj instanceof THREE.Mesh) palmMesh = obj;
+        });
+        if (!palmMesh) return;
+        const m = palmMesh as THREE.Mesh;
+        const geo = m.geometry.clone();
+        geo.applyMatrix4(m.matrixWorld);
+        const box = new THREE.Box3().setFromBufferAttribute(geo.attributes.position as THREE.BufferAttribute);
+        const h = Math.max(0.1, box.max.y - box.min.y);
+        const targetH = 11.5;
+        const s = targetH / h;
+        geo.translate(-(box.min.x + box.max.x) * 0.5, -box.min.y, -(box.min.z + box.max.z) * 0.5);
+        geo.scale(s, s, s);
+
+        const mat = Array.isArray(m.material) ? m.material[0] : m.material;
+        const inst = new THREE.InstancedMesh(geo, mat, coords.length);
+        inst.castShadow = true;
+        coords.forEach((p, i) => {
+          dummy.position.set(p.x, p.y - 0.1, p.z);
+          dummy.rotation.set(0, i * 1.15, (i % 2 === 0 ? 1 : -1) * 0.04);
+          dummy.scale.setScalar(0.9 + (i % 3) * 0.12);
+          dummy.updateMatrix();
+          inst.setMatrixAt(i, dummy.matrix);
+        });
+        this.group.remove(trunks, fronds);
+        this.group.add(inst);
+      })
+      .catch(() => {});
   }
 
   /**

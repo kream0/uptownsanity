@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { loadSculptedGLB } from '../engine/RealAssetLoader';
 
 export type VehiclePresetId =
   | 'mustang'
@@ -942,12 +943,12 @@ export function buildVehicleMesh(
   shadowPlane.position.y = 0.03;
   root.add(shadowPlane);
 
-  let primaryColor = 0x0b2619; // Rich deep 1968 Bullitt Dark Highland Green metallic
+  let primaryColor = 0x0b3a22; // Rich unmistakable 1968 Bullitt Dark Highland Green lacquer
   if (preset === 'interceptor') primaryColor = 0x0e1218;
   if (preset === 'bus') primaryColor = 0xa81919;
-  if (preset === 'panoz') primaryColor = 0x162f78;
+  if (preset === 'panoz') primaryColor = 0x10286b;
   if (preset === 'cab') primaryColor = 0xd9a106;
-  if (preset === 'target') primaryColor = 0x7f1116; // Deep gloss crimson Charger R/T
+  if (preset === 'target') primaryColor = 0x820c10; // Deep gloss crimson Charger R/T
   if (preset === 'traffic') primaryColor = colorOverride ?? 0xd9a106;
   if (colorOverride !== undefined && preset !== 'traffic') primaryColor = colorOverride;
 
@@ -955,65 +956,65 @@ export function buildVehicleMesh(
   const paintMaterial: THREE.MeshStandardMaterial = isHero
     ? new THREE.MeshPhysicalMaterial({
         color: primaryColor,
-        metalness: preset === 'bus' ? 0.24 : preset === 'panoz' ? 0.84 : 0.72,
-        roughness: preset === 'bus' ? 0.28 : preset === 'panoz' ? 0.1 : 0.13,
+        metalness: preset === 'bus' ? 0.24 : preset === 'panoz' ? 0.78 : 0.54,
+        roughness: preset === 'bus' ? 0.28 : preset === 'panoz' ? 0.12 : 0.16,
         clearcoat: 1.0,
-        clearcoatRoughness: 0.03,
+        clearcoatRoughness: 0.04,
         iridescence: preset === 'panoz' ? 0.55 : 0,
         iridescenceIOR: 1.35,
-        envMapIntensity: 1.9,
+        envMapIntensity: 1.25,
       })
     : new THREE.MeshStandardMaterial({
         color: primaryColor,
-        metalness: 0.58,
-        roughness: 0.22,
-        envMapIntensity: 1.5,
+        metalness: 0.48,
+        roughness: 0.24,
+        envMapIntensity: 1.15,
       });
 
   const chromeMat = new THREE.MeshStandardMaterial({
-    color: 0xf4f7fa,
-    metalness: 0.98,
-    roughness: 0.05,
-    envMapIntensity: 2.2,
+    color: 0xd8dfe6,
+    metalness: 0.96,
+    roughness: 0.08,
+    envMapIntensity: 1.6,
   });
 
   const darkTrimMat = new THREE.MeshStandardMaterial({
-    color: 0x0e1014,
+    color: 0x0c0e12,
     roughness: 0.55,
     metalness: 0.3,
   });
 
   const glassMat = isHero
     ? new THREE.MeshPhysicalMaterial({
-        color: 0x04080e,
-        metalness: 0.32,
-        roughness: 0.02,
+        color: 0x050910,
+        metalness: 0.25,
+        roughness: 0.03,
         clearcoat: 1.0,
         clearcoatRoughness: 0.02,
-        envMapIntensity: 2.2,
+        envMapIntensity: 1.6,
         transparent: true,
-        opacity: 0.92,
+        opacity: 0.88,
         side: THREE.DoubleSide,
       })
     : new THREE.MeshStandardMaterial({
         color: 0x0a121c,
-        metalness: 0.4,
+        metalness: 0.35,
         roughness: 0.08,
-        envMapIntensity: 1.8,
+        envMapIntensity: 1.3,
       });
 
   const headlightMat = new THREE.MeshStandardMaterial({
-    color: 0xfff8e7,
-    emissive: new THREE.Color(0xffe9b5),
-    emissiveIntensity: 2.0,
-    roughness: 0.08,
+    color: 0xfff4d6,
+    emissive: new THREE.Color(0xffe1a0),
+    emissiveIntensity: 1.4,
+    roughness: 0.1,
   });
 
   const brakeLightMat = new THREE.MeshStandardMaterial({
-    color: 0x8f0d0d,
-    emissive: new THREE.Color(0xc80f0f),
-    emissiveIntensity: 0.7,
-    roughness: 0.14,
+    color: 0x9e0404,
+    emissive: new THREE.Color(0xd90404),
+    emissiveIntensity: 0.38,
+    roughness: 0.16,
   });
 
   let hoodMesh: THREE.Mesh | undefined;
@@ -1321,7 +1322,7 @@ export function buildVehicleMesh(
   }
   batchStaticChildren(bodyGroup, keepSeparate);
 
-  return {
+  const built: BuiltVehicleMesh = {
     root,
     bodyGroup,
     frontWheels,
@@ -1335,4 +1336,189 @@ export function buildVehicleMesh(
     paintMaterial,
     hoodMesh,
   };
+
+  // Stream artist-sculpted Meshopt GLB vehicle asynchronously and swap out procedural fallback cleanly!
+  upgradeVehicleWithSculptedGLB(
+    built,
+    preset,
+    spec,
+    paintMaterial,
+    chromeMat,
+    glassMat,
+    headlightMat,
+    brakeLightMat,
+    colorOverride
+  );
+
+  return built;
 }
+
+let _trafficModelCounter = 0;
+
+function pickGlbForPreset(preset: VehiclePresetId): string {
+  switch (preset) {
+    case 'mustang':
+      return 'classic_muscle.glb';
+    case 'target':
+      return 'retro_coupe.glb';
+    case 'panoz':
+      return 'grand_tourer.glb';
+    case 'interceptor':
+      return 'police_sedan.glb';
+    case 'cab':
+      return 'taxi_sedan.glb';
+    case 'bus':
+      return 'city_bus.glb';
+    case 'traffic': {
+      const pool = ['fancy_sedan.glb', 'wedge_coupe.glb', 'muscle_coupe.glb', 'delivery_van.glb', 'taxi_sedan.glb'];
+      return pool[_trafficModelCounter++ % pool.length];
+    }
+  }
+}
+
+function upgradeVehicleWithSculptedGLB(
+  built: BuiltVehicleMesh,
+  preset: VehiclePresetId,
+  spec: VehicleSpec,
+  paintMat: THREE.MeshStandardMaterial,
+  chromeMat: THREE.MeshStandardMaterial,
+  glassMat: THREE.MeshStandardMaterial,
+  headlightMat: THREE.MeshStandardMaterial,
+  brakeLightMat: THREE.MeshStandardMaterial,
+  colorOverride?: number
+): void {
+  const filename = pickGlbForPreset(preset);
+  const preserveLivery =
+    filename === 'police_sedan.glb' ||
+    filename === 'taxi_sedan.glb' ||
+    filename === 'city_bus.glb' ||
+    filename === 'delivery_van.glb';
+
+  loadSculptedGLB(filename)
+    .then((gltf) => {
+      const model = gltf.scene.clone(true);
+      model.updateMatrixWorld(true);
+
+      // Measure raw bounding box and scale uniformly to match real-world VehicleSpec length, sitting flush on y=0
+      const box = new THREE.Box3().setFromObject(model);
+      const size = new THREE.Vector3();
+      const center = new THREE.Vector3();
+      box.getSize(size);
+      box.getCenter(center);
+
+      // If model was authored lengthwise along X instead of Z, rotate 90 deg so front faces +Z
+      if (size.x > size.z * 1.15) {
+        model.rotation.y = Math.PI * 0.5;
+        model.updateMatrixWorld(true);
+        box.setFromObject(model);
+        box.getSize(size);
+        box.getCenter(center);
+      }
+
+      const scale = spec.length / Math.max(size.z, 0.1);
+      const wrapper = new THREE.Group();
+      model.scale.setScalar(scale);
+      model.position.set(-center.x * scale, -box.min.y * scale, -center.z * scale);
+      wrapper.add(model);
+
+      // Enhance materials for photorealistic clearcoat HDRI reflections & working brake/headlights
+      model.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh)) return;
+        obj.castShadow = true;
+        obj.receiveShadow = true;
+
+        const origMats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        const nextMats = origMats.map((rawMat) => {
+          const m = rawMat as THREE.MeshStandardMaterial;
+          const mName = (m.name || '').toLowerCase();
+
+          // Textured vehicles (SFPD, Taxi, Muni Bus, Fancy Sedan, Muscle Coupe): preserve baked livery + boost clearcoat sheen
+          if (m.map) {
+            const cloned = m.clone();
+            cloned.envMapIntensity = 1.65;
+            if (preserveLivery) {
+              cloned.roughness = Math.min(cloned.roughness ?? 0.5, 0.34);
+              cloned.metalness = Math.max(cloned.metalness ?? 0.1, 0.22);
+            } else {
+              cloned.roughness = 0.24;
+              cloned.metalness = 0.38;
+              if (preset === 'traffic' && colorOverride !== undefined) {
+                cloned.color.setHex(colorOverride).lerp(new THREE.Color(0xffffff), 0.35);
+              }
+            }
+            return cloned;
+          }
+
+          // Multi-material untextured sculpted cars (classic_muscle, retro_coupe, grand_tourer, wedge_coupe)
+          if (mName.includes('glass') || mName.includes('window') || mName === 'material.003') {
+            return glassMat;
+          }
+          if (
+            mName.includes('brake') ||
+            mName.includes('redlight') ||
+            mName.includes('red_light') ||
+            mName.includes('tailight') ||
+            mName === 'material.008' ||
+            (filename === 'classic_muscle.glb' && mName === 'material.004')
+          ) {
+            return brakeLightMat;
+          }
+          if (mName.includes('headlight') || mName === 'light' || mName.includes('yellow_light')) {
+            return headlightMat;
+          }
+          if (
+            mName.includes('chrome') ||
+            mName.includes('rim') ||
+            mName.startsWith('trim') ||
+            mName === 'material.001'
+          ) {
+            return chromeMat;
+          }
+          if (
+            mName === 'chasis' ||
+            mName === 'chasis_none' ||
+            mName === 'body' ||
+            mName === 'body.001' ||
+            (filename === 'classic_muscle.glb' && mName === 'material')
+          ) {
+            return paintMat;
+          }
+          if (mName.includes('tire') || mName.includes('tyre')) {
+            const tireM = m.clone();
+            tireM.color.setHex(0x16181d);
+            tireM.roughness = 0.85;
+            tireM.metalness = 0.05;
+            return tireM;
+          }
+
+          const cloned = m.clone();
+          cloned.envMapIntensity = 1.35;
+          return cloned;
+        });
+
+        obj.material = Array.isArray(obj.material) ? nextMats : nextMats[0];
+      });
+
+      // Hide procedural fallback body meshes & procedural wheels (preserving beacons, lights & contact shadow!)
+      const keepVisible = new Set<THREE.Object3D>();
+      if (built.targetBeacon) keepVisible.add(built.targetBeacon);
+      if (built.headlightSpot) {
+        keepVisible.add(built.headlightSpot);
+        keepVisible.add(built.headlightSpot.target);
+      }
+      for (const child of built.bodyGroup.children) {
+        if (!keepVisible.has(child)) {
+          child.visible = false;
+        }
+      }
+      for (const fw of built.frontWheels) fw.visible = false;
+      for (const rw of built.rearWheels) rw.visible = false;
+
+      // Mount the sculpted GLB inside bodyGroup so pitch/roll suspension physics animate it naturally!
+      built.bodyGroup.add(wrapper);
+    })
+    .catch(() => {
+      // Retain procedural fallback silently if model fails to fetch
+    });
+}
+
