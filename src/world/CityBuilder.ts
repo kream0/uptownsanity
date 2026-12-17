@@ -20,6 +20,10 @@ import {
   createRoadTextureSet,
   createSidewalkTextureSet,
 } from '../engine/ProceduralTextures';
+import {
+  createFullGoldenGateBridge,
+  createPaintedLadyVictorian,
+} from './PhotoLandmarks';
 
 export interface CityBuildResult {
   group: THREE.Group;
@@ -293,6 +297,8 @@ export function buildSanFranciscoCity(): CityBuildResult {
 
       // Keep (bx=-1, bz=1) & (bx=1, bz=-2) as open San Francisco Parks (Union Sq / Yerba Buena)
       const isPark = (bx === -1 && bz === 1) || (bx === 1 && bz === -2);
+      // Iconic Painted Ladies Victorian Row directly facing Union Square Park!
+      const isPaintedLadiesBlock = bx === -1 && bz === 0;
       // Iconic Transamerica Pyramid block in Financial District
       const isPyramidBlock = bx === 1 && bz === -1;
       // Telegraph Hill Coit Tower block
@@ -300,6 +306,11 @@ export function buildSanFranciscoCity(): CityBuildResult {
 
       if (isPark) {
         buildParkBlock(group, centerX, centerZ, blockSpan, treePositions, rng);
+        continue;
+      }
+
+      if (isPaintedLadiesBlock) {
+        buildPaintedLadiesBlock(group, centerX, centerZ, blockSpan, colliders, emissiveMaterials);
         continue;
       }
 
@@ -669,71 +680,56 @@ function buildEmbarcaderoWaterfront(
   });
 }
 
+function buildPaintedLadiesBlock(
+  group: THREE.Group,
+  cx: number,
+  cz: number,
+  span: number,
+  colliders: BuildingCollider[],
+  emissiveMaterials: THREE.MeshStandardMaterial[]
+): void {
+  // Authentic Alamo Square "Postcard Row" pastel palette (Sage, Dusty Rose, Butterscotch, Powder Blue, Warm Apricot, Soft Lavender)
+  const palette: Array<[number, number, number]> = [
+    [0x93a886, 0xf6f2e9, 0x4b5c42],
+    [0xc79990, 0xf6f2e9, 0x74453f],
+    [0xc8a36c, 0xf6f2e9, 0x6b4e2b],
+    [0x8baac0, 0xf6f2e9, 0x3a5469],
+    [0xc9a984, 0xf7f3eb, 0x634733],
+    [0xa89db8, 0xf6f2e9, 0x504463],
+  ];
+
+  const count = 6;
+  const houseW = 7.6;
+  const startX = cx - ((count - 1) * houseW) * 0.5;
+
+  // Front row facing South (+Z) onto Union Square Park + Rear row facing North (-Z) onto the avenue
+  for (const rowSign of [1, -1]) {
+    const rz = cz + rowSign * (span * 0.5 - 8.8);
+    for (let i = 0; i < count; i++) {
+      const [wall, trim, accent] = palette[(i + (rowSign < 0 ? 3 : 0)) % palette.length];
+      const hx = startX + i * houseW;
+      const hy = getTerrainHeight(hx, rz);
+      const house = createPaintedLadyVictorian(wall, trim, accent, emissiveMaterials, 7.0);
+      house.position.set(hx, hy, rz);
+      house.rotation.y = rowSign > 0 ? 0 : Math.PI;
+      group.add(house);
+    }
+
+    colliders.push({
+      minX: startX - 4.2,
+      maxX: startX + (count - 1) * houseW + 4.2,
+      minZ: rz - 7.5,
+      maxZ: rz + 7.5,
+      maxY: getTerrainHeight(cx, rz) + 16,
+    });
+  }
+}
+
 function buildGoldenGateLandmark(
   group: THREE.Group,
   lampMaterials: THREE.MeshStandardMaterial[]
 ): void {
-  const bridgeGroup = new THREE.Group();
-  const intlOrange = new THREE.MeshStandardMaterial({
-    color: 0xc0392b,
-    roughness: 0.55,
-    metalness: 0.35,
-  });
-  const roadDeckMat = new THREE.MeshStandardMaterial({
-    color: 0x3b4046,
-    roughness: 0.85,
-  });
-
-  const deckY = 38;
-  const spanLen = 640;
-  const deck = new THREE.Mesh(new THREE.BoxGeometry(spanLen, 3.2, 18), roadDeckMat);
-  deck.position.set(0, deckY, 0);
-  bridgeGroup.add(deck);
-
-  // Two Art Deco Towers
-  for (const tx of [-135, 135]) {
-    for (const tz of [-9, 9]) {
-      const leg = new THREE.Mesh(new THREE.BoxGeometry(8, 145, 7), intlOrange);
-      leg.position.set(tx, 66, tz);
-      bridgeGroup.add(leg);
-    }
-    for (const cy of [62, 92, 122, 136]) {
-      const strut = new THREE.Mesh(new THREE.BoxGeometry(7, 5, 22), intlOrange);
-      strut.position.set(tx, cy, 0);
-      bridgeGroup.add(strut);
-    }
-    // Aviation warning beacon
-    const beaconMat = new THREE.MeshStandardMaterial({
-      color: 0xff3b30,
-      emissive: new THREE.Color(0xff2a1f),
-      emissiveIntensity: 2.6,
-    });
-    lampMaterials.push(beaconMat);
-    const beacon = new THREE.Mesh(new THREE.SphereGeometry(2.1, 8, 8), beaconMat);
-    beacon.position.set(tx, 141, 0);
-    bridgeGroup.add(beacon);
-  }
-
-  // Main suspension catenary cables
-  for (const cz of [-9, 9]) {
-    const pts: THREE.Vector3[] = [];
-    for (let i = 0; i <= 32; i++) {
-      const x = -spanLen * 0.5 + (i / 32) * spanLen;
-      let y: number;
-      if (Math.abs(x) <= 135) {
-        const u = x / 135;
-        y = deckY + 8 + u * u * 92;
-      } else {
-        const u = (Math.abs(x) - 135) / (spanLen * 0.5 - 135);
-        y = THREE.MathUtils.lerp(138, deckY + 4, u * u * 0.6 + u * 0.4);
-      }
-      pts.push(new THREE.Vector3(x, y, cz));
-    }
-    const curve = new THREE.CatmullRomCurve3(pts);
-    const cableGeo = new THREE.TubeGeometry(curve, 48, 1.35, 6, false);
-    bridgeGroup.add(new THREE.Mesh(cableGeo, intlOrange));
-  }
-
+  const bridgeGroup = createFullGoldenGateBridge(lampMaterials);
   bridgeGroup.position.set(240, 0, -560);
   bridgeGroup.rotation.y = -0.24;
   group.add(bridgeGroup);

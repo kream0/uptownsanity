@@ -9,6 +9,7 @@ import {
   SIDEWALK_WIDTH,
   getTerrainHeight,
 } from './Terrain';
+import { createPowellCableCar } from './PhotoLandmarks';
 
 export interface CableCar {
   group: THREE.Group;
@@ -108,40 +109,13 @@ export class SanFranciscoLandmarks {
   }
 
   private buildCableCars(): void {
-    const burgundy = new THREE.MeshPhysicalMaterial({
-      color: 0x7f1d1d,
-      roughness: 0.3,
-      metalness: 0.25,
-      clearcoat: 0.8,
-    });
-    const cream = new THREE.MeshStandardMaterial({ color: 0xf4ecd8, roughness: 0.55 });
-    const brass = new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.25, metalness: 0.85 });
-    const warmWindow = new THREE.MeshStandardMaterial({
-      color: 0xfff3c4,
-      emissive: new THREE.Color(0xffcf70),
-      emissiveIntensity: 1.2,
-      roughness: 0.2,
-    });
-    this.emissiveMaterials.push(warmWindow);
-
     const routes: Array<[number, number, number]> = [
       [0, -140, 1],
       [BLOCK_STRIDE, 120, -1],
     ];
 
     for (const [rx, rz, dir] of routes) {
-      const g = new THREE.Group();
-      const base = new THREE.Mesh(new THREE.BoxGeometry(2.35, 1.1, 8.4), burgundy);
-      base.position.y = 0.85;
-      base.castShadow = true;
-      const cabin = new THREE.Mesh(new THREE.BoxGeometry(2.25, 1.45, 6.2), warmWindow);
-      cabin.position.y = 2.05;
-      const roof = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.34, 8.6), cream);
-      roof.position.y = 2.92;
-      const bell = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.28, 0.26, 8), brass);
-      bell.position.set(0, 3.22, 3.4);
-
-      g.add(base, cabin, roof, bell);
+      const g = createPowellCableCar(this.emissiveMaterials);
       g.position.set(rx, getTerrainHeight(rx, rz), rz);
       this.group.add(g);
       this.cableCars.push({ group: g, x: rx, z: rz, dir, speed: 7.4 });
