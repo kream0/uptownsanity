@@ -1,9 +1,11 @@
+/// <reference types="vite/client" />
 import * as THREE from 'three';
 
 /**
- * AAA Procedural Spatial Web Audio Engine:
+ * AAA Procedural + Recorded Sample Spatial Web Audio Engine:
  * - Layered V8 / Bus Diesel / Supercar V10 engine synth
- * - Bandpass tire screech scaled by drift slip
+ * - Real CC0 recorded handbrake tire-skid loop + bandpass screech scaled by drift slip
+ * - Real CC0 recorded metal car-crash & short-impact samples layered over sub-bass punch
  * - 3D HRTF Spatial Panner + Doppler Shift for Target & Police Siren pass-bys
  * - Procedural Urban Canyon Convolution Reverb (echoes in Financial District, dry on Embarcadero!)
  * - Adaptive 1970s Bullitt-style Funk/Chase Music groove reacting dynamically to chase proximity!
@@ -22,6 +24,9 @@ export class AudioEngine {
 
   private screechGain: GainNode | null = null;
   private screechFilter: BiquadFilterNode | null = null;
+  private realSkidGain: GainNode | null = null;
+  private realCrashBuf: AudioBuffer | null = null;
+  private realCrashShortBuf: AudioBuffer | null = null;
 
   // Spatial HRTF Siren / Rival Audio
   private sirenOsc: OscillatorNode | null = null;
@@ -171,6 +176,46 @@ export class AudioEngine {
     this.sirenOsc = sirenOsc;
     this.sirenGain = sirenGain;
     this.sirenPanner = panner;
+
+    void this.loadRealSamples(ctx, master, revSend);
+  }
+
+  private async loadRealSamples(
+    ctx: AudioContext,
+    master: GainNode,
+    revSend: GainNode
+  ): Promise<void> {
+    const base = `${import.meta.env.BASE_URL || '/'}assets/audio/`;
+    const loadBuf = async (file: string): Promise<AudioBuffer | null> => {
+      try {
+        const res = await fetch(`${base}${file}`);
+        if (!res.ok) return null;
+        return await ctx.decodeAudioData(await res.arrayBuffer());
+      } catch {
+        return null;
+      }
+    };
+
+    const [crashBuf, shortBuf, skidBuf] = await Promise.all([
+      loadBuf('car-crash.mp3'),
+      loadBuf('crash-short.mp3'),
+      loadBuf('handbrake-skid.mp3'),
+    ]);
+    this.realCrashBuf = crashBuf;
+    this.realCrashShortBuf = shortBuf;
+
+    if (skidBuf) {
+      const skidSrc = ctx.createBufferSource();
+      skidSrc.buffer = skidBuf;
+      skidSrc.loop = true;
+      const skidGain = ctx.createGain();
+      skidGain.gain.value = 0;
+      skidSrc.connect(skidGain);
+      skidGain.connect(master);
+      skidGain.connect(revSend);
+      skidSrc.start();
+      this.realSkidGain = skidGain;
+    }
   }
 
   public setVehicleProfile(profile: 'muscle' | 'bus' | 'supercar'): void {
@@ -330,9 +375,13 @@ export class AudioEngine {
     this.engineGain.gain.setTargetAtTime(0.14 + Math.abs(throttle) * 0.1 + rpm * 0.08, now, 0.05);
 
     if (this.screechGain && this.screechFilter) {
-      const sVol = slip > 0.28 ? Math.min(0.22, (slip - 0.25) * 0.3) : 0;
+      const sVol = slip > 0.28 ? Math.min(0.16, (slip - 0.25) * 0.22) : 0;
       this.screechGain.gain.setTargetAtTime(sVol, now, 0.05);
       this.screechFilter.frequency.setTargetAtTime(1250 + slip * 480, now, 0.05);
+    }
+    if (this.realSkidGain) {
+      const realVol = slip > 0.3 ? Math.min(0.45, (slip - 0.28) * 0.55) : 0;
+      this.realSkidGain.gain.setTargetAtTime(realVol, now, 0.06);
     }
   }
 
@@ -343,6 +392,20 @@ export class AudioEngine {
     if (!this.ctx || !this.masterGain || this.muted) return;
     const now = this.ctx.currentTime;
     const mag = Math.min(1, Math.max(0.15, intensity));
+
+    // Layer real recorded CC0 sheet-metal collision crunch when loaded!
+    const sampleBuf = isTargetHit && mag > 0.45 ? this.realCrashBuf : this.realCrashShortBuf || this.realCrashBuf;
+    if (sampleBuf) {
+      const s = this.ctx.createBufferSource();
+      s.buffer = sampleBuf;
+      s.playbackRate.value = 0.92 + Math.random() * 0.18;
+      const sg = this.ctx.createGain();
+      sg.gain.setValueAtTime(0.68 * mag, now);
+      s.connect(sg);
+      sg.connect(this.masterGain);
+      if (this.reverbSend) sg.connect(this.reverbSend);
+      s.start(now);
+    }
 
     const thump = this.ctx.createOscillator();
     const thumpGain = this.ctx.createGain();

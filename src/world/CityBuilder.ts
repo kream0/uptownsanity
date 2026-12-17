@@ -18,7 +18,8 @@ import {
   createBarkTexture,
   createTreeFoliageTexture,
 } from '../engine/ProceduralTextures';
-import { loadRealPBRSet } from '../engine/RealAssetLoader';
+import { loadRealPBRSet, loadSculptedGLB } from '../engine/RealAssetLoader';
+import { enhanceBuildingWithParallaxInteriorAndAO } from '../engine/WeatherMaterials';
 import {
   batchGroupByMaterial,
   createFullGoldenGateBridge,
@@ -302,6 +303,16 @@ export function buildSanFranciscoCity(): CityBuildResult {
     }),
   ];
   emissiveMaterials.push(brickMats[0]);
+
+  for (const m of financialMats) {
+    enhanceBuildingWithParallaxInteriorAndAO(m, 0.85);
+  }
+  for (const m of victorianMats) {
+    enhanceBuildingWithParallaxInteriorAndAO(m, 0.45);
+  }
+  for (const m of brickMats) {
+    enhanceBuildingWithParallaxInteriorAndAO(m, 0.15);
+  }
 
   const roofTex = loadRealPBRSet('roof', { repeatX: 2, repeatY: 2 });
   const roofMat = new THREE.MeshStandardMaterial({
@@ -1221,17 +1232,22 @@ function buildStreetLamps(
 }
 
 function buildPerimeterWalls(group: THREE.Group, colliders: BuildingCollider[]): void {
+  const barrierTex = loadRealPBRSet('granite', { repeatX: 40, repeatY: 1 });
   const wallMat = new THREE.MeshStandardMaterial({
-    color: 0x626973,
-    roughness: 0.85,
+    map: barrierTex.map,
+    normalMap: barrierTex.normalMap,
+    roughnessMap: barrierTex.roughnessMap,
+    color: 0x9ca3af,
+    roughness: 0.86,
   });
   const span = CITY_MAX - CITY_MIN + 24;
-  const wallH = 3.2;
+  // Realistic 1.15m San Francisco concrete highway Jersey barriers (keeps the sunset HDRI horizon wide open!)
+  const barrierH = 1.15;
 
   // West boundary
   const westX = CITY_MIN - 12;
-  const wMesh = new THREE.Mesh(new THREE.BoxGeometry(2.5, wallH + 25, span), wallMat);
-  wMesh.position.set(westX, 10, 0);
+  const wMesh = new THREE.Mesh(new THREE.BoxGeometry(1.1, barrierH, span), wallMat);
+  wMesh.position.set(westX, getTerrainHeight(westX, 0) + barrierH * 0.5, 0);
   group.add(wMesh);
   colliders.push({
     minX: westX - 4,
@@ -1243,8 +1259,8 @@ function buildPerimeterWalls(group: THREE.Group, colliders: BuildingCollider[]):
 
   // North boundary
   const northZ = CITY_MIN - 12;
-  const nMesh = new THREE.Mesh(new THREE.BoxGeometry(span, wallH + 25, 2.5), wallMat);
-  nMesh.position.set(0, 10, northZ);
+  const nMesh = new THREE.Mesh(new THREE.BoxGeometry(span, barrierH, 1.1), wallMat);
+  nMesh.position.set(0, getTerrainHeight(0, northZ) + barrierH * 0.5, northZ);
   group.add(nMesh);
   colliders.push({
     minX: CITY_MIN - 20,
@@ -1256,8 +1272,8 @@ function buildPerimeterWalls(group: THREE.Group, colliders: BuildingCollider[]):
 
   // South boundary
   const southZ = CITY_MAX + 12;
-  const sMesh = new THREE.Mesh(new THREE.BoxGeometry(span, wallH + 25, 2.5), wallMat);
-  sMesh.position.set(0, 10, southZ);
+  const sMesh = new THREE.Mesh(new THREE.BoxGeometry(span, barrierH, 1.1), wallMat);
+  sMesh.position.set(0, getTerrainHeight(0, southZ) + barrierH * 0.5, southZ);
   group.add(sMesh);
   colliders.push({
     minX: CITY_MIN - 20,
@@ -1266,4 +1282,148 @@ function buildPerimeterWalls(group: THREE.Group, colliders: BuildingCollider[]):
     maxZ: southZ + 4,
     maxY: 60,
   });
+
+  // Lived-in San Francisco street dressing: Muni Glass Transit Shelters + GPU-instanced curbside parked sculpted cars!
+  buildMuniSheltersAndParkedCars(group);
+}
+
+function buildMuniSheltersAndParkedCars(group: THREE.Group): void {
+  // 1. Muni Glass Bus Stop Shelters with illuminated ad kiosks (3 InstancedMesh draw calls total!)
+  const shelterSpots: Array<{ x: number; y: number; z: number; yaw: number }> = [];
+  for (let ix = GRID_MIN + 1; ix <= GRID_MAX - 1; ix++) {
+    for (let iz = GRID_MIN + 1; iz < GRID_MAX - 1; iz++) {
+      if ((ix + iz) % 2 !== 0) continue;
+      const sx = ix * BLOCK_STRIDE + HALF_ROAD + 2.15;
+      const sz = (iz + 0.5) * BLOCK_STRIDE + 8;
+      if (sx > BAY_SHORELINE_X - 4) continue;
+      shelterSpots.push({ x: sx, y: getTerrainHeight(sx, sz), z: sz, yaw: -Math.PI / 2 });
+    }
+  }
+
+  if (shelterSpots.length > 0) {
+    const frameParts: THREE.BufferGeometry[] = [];
+    const roof = new THREE.BoxGeometry(4.2, 0.14, 1.75);
+    roof.translate(0, 2.55, 0);
+    frameParts.push(roof);
+    for (const px of [-1.95, 1.95]) {
+      for (const pz of [-0.72, 0.72]) {
+        const post = new THREE.CylinderGeometry(0.055, 0.055, 2.55, 6);
+        post.translate(px, 1.275, pz);
+        frameParts.push(post);
+      }
+    }
+    const bench = new THREE.BoxGeometry(2.4, 0.12, 0.45);
+    bench.translate(-0.4, 0.52, -0.38);
+    frameParts.push(bench);
+    const frameGeo = mergeGeometries(frameParts, false)!;
+    frameParts.forEach((g) => g.dispose());
+
+    const frameMat = new THREE.MeshStandardMaterial({
+      color: 0x1e242c,
+      roughness: 0.42,
+      metalness: 0.75,
+    });
+    const glassGeo = new THREE.BoxGeometry(3.8, 2.0, 0.06);
+    glassGeo.translate(0, 1.45, -0.72);
+    const glassMat = new THREE.MeshPhysicalMaterial({
+      color: 0x9ec5dc,
+      roughness: 0.08,
+      metalness: 0.15,
+      transparent: true,
+      opacity: 0.42,
+      envMapIntensity: 1.6,
+    });
+    const kioskGeo = new THREE.BoxGeometry(0.18, 1.85, 1.25);
+    kioskGeo.translate(1.85, 1.38, 0);
+    const kioskMat = new THREE.MeshStandardMaterial({
+      color: 0xfef3c7,
+      emissive: new THREE.Color(0xfbbf24),
+      emissiveIntensity: 0.85,
+      roughness: 0.25,
+    });
+
+    const fInst = new THREE.InstancedMesh(frameGeo, frameMat, shelterSpots.length);
+    const gInst = new THREE.InstancedMesh(glassGeo, glassMat, shelterSpots.length);
+    const kInst = new THREE.InstancedMesh(kioskGeo, kioskMat, shelterSpots.length);
+    const dummy = new THREE.Object3D();
+    shelterSpots.forEach((s, i) => {
+      dummy.position.set(s.x, s.y, s.z);
+      dummy.rotation.set(0, s.yaw, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      fInst.setMatrixAt(i, dummy.matrix);
+      gInst.setMatrixAt(i, dummy.matrix);
+      kInst.setMatrixAt(i, dummy.matrix);
+    });
+    group.add(fInst, gInst, kInst);
+  }
+
+  // 2. GPU-Instanced Curbside Parked Sculpted Cars (1 draw call total — lived-in SF avenues!)
+  const parkedSpots: Array<{ x: number; y: number; z: number; yaw: number; color: number }> = [];
+  const carPalette = [0xcbd5e1, 0x334155, 0x991b1b, 0x1e3a8a, 0xd97706, 0x475569, 0xe2e8f0, 0x065f46];
+  let idx = 0;
+  for (let ix = GRID_MIN + 1; ix <= GRID_MAX - 1; ix++) {
+    for (let iz = GRID_MIN + 1; iz < GRID_MAX - 1; iz++) {
+      // Keep Market Street launch block (ix === 2 && iz === 1) wide open for dramatic hero chase!
+      if (ix === 2 && (iz === 0 || iz === 1)) continue;
+      const side = idx % 2 === 0 ? 1 : -1;
+      const px = ix * BLOCK_STRIDE + side * (HALF_ROAD - 1.35);
+      const pz = (iz + 0.5) * BLOCK_STRIDE - 10 + (idx % 3) * 9;
+      if (px > BAY_SHORELINE_X - 4) continue;
+      parkedSpots.push({
+        x: px,
+        y: getTerrainHeight(px, pz),
+        z: pz,
+        yaw: side > 0 ? 0 : Math.PI,
+        color: carPalette[idx % carPalette.length],
+      });
+      idx++;
+    }
+  }
+
+  if (parkedSpots.length > 0) {
+    loadSculptedGLB('fancy_sedan.glb')
+      .then((gltf) => {
+        let carMesh: THREE.Mesh | null = null;
+        gltf.scene.updateMatrixWorld(true);
+        gltf.scene.traverse((obj) => {
+          if (!carMesh && obj instanceof THREE.Mesh) carMesh = obj;
+        });
+        if (!carMesh) return;
+        const m = carMesh as THREE.Mesh;
+        const geo = m.geometry.clone();
+        geo.applyMatrix4(m.matrixWorld);
+        const box = new THREE.Box3().setFromBufferAttribute(geo.attributes.position as THREE.BufferAttribute);
+        const size = new THREE.Vector3();
+        const center = new THREE.Vector3();
+        box.getSize(size);
+        box.getCenter(center);
+        const s = 4.45 / Math.max(size.z, 0.1);
+        geo.translate(-center.x, -box.min.y, -center.z);
+        geo.scale(s, s, s);
+
+        const rawMat = Array.isArray(m.material) ? m.material[0] : m.material;
+        const mat = (rawMat as THREE.MeshStandardMaterial).clone();
+        mat.roughness = 0.28;
+        mat.metalness = 0.35;
+        mat.envMapIntensity = 1.4;
+
+        const inst = new THREE.InstancedMesh(geo, mat, parkedSpots.length);
+        inst.castShadow = true;
+        inst.receiveShadow = true;
+        const dummy = new THREE.Object3D();
+        const col = new THREE.Color();
+        parkedSpots.forEach((p, i) => {
+          dummy.position.set(p.x, p.y, p.z);
+          dummy.rotation.set(0, p.yaw, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          inst.setMatrixAt(i, dummy.matrix);
+          col.setHex(p.color).lerp(new THREE.Color(0xffffff), 0.35);
+          inst.setColorAt(i, col);
+        });
+        group.add(inst);
+      })
+      .catch(() => {});
+  }
 }
