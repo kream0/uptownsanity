@@ -673,16 +673,35 @@ class UptownSanityGame {
       activeRamCars.map((c) => ({ pos: c.pos, vel: c.vel }))
     );
 
-    // VFX: Tire Drift Smoke, Skid Marks, Nitro Exhaust, Oil Slicks & Engine Damage Smoke
+    // Drift Exit Boost Callout!
+    if (this.player.lastCompletedDriftScore >= 120) {
+      this.hud.showCallout(`DRIFT BOOST +${this.player.lastCompletedDriftScore}`);
+      this.gameFeel.triggerImpact(0.16, false);
+    }
+
+    // VFX: Dual-Tire Drift Smoke, Velocity-Aligned Skid Marks, Nitro Exhaust, Oil Slicks & Engine Smoke
     this.smokeAccum += dt;
     this.skidAccum += dt;
-    if (this.smokeAccum > 0.045) {
+    const smokeInterval = this.player.isDrifting ? 0.028 : 0.045;
+    if (this.smokeAccum > smokeInterval) {
       this.smokeAccum = 0;
-      if (this.player.grounded && this.player.slipAmount > 0.35 && this.player.speedMps > 6) {
-        const rear = this.player.pos
-          .clone()
-          .add(new THREE.Vector3(-Math.sin(this.player.yaw) * 1.6, 0.25, -Math.cos(this.player.yaw) * 1.6));
-        this.particles.emitTireSmoke(rear, this.player.vel);
+      if (this.player.grounded && (this.player.slipAmount > 0.28 || this.player.isDrifting) && this.player.speedMps > 5.5) {
+        const sx = Math.sin(this.player.yaw);
+        const cz = Math.cos(this.player.yaw);
+        const halfTrack = this.player.spec.width * 0.42;
+        const back = this.player.spec.length * 0.32;
+        const rearL = new THREE.Vector3(
+          this.player.pos.x - sx * back + cz * halfTrack,
+          this.player.pos.y + 0.22,
+          this.player.pos.z - cz * back - sx * halfTrack
+        );
+        const rearR = new THREE.Vector3(
+          this.player.pos.x - sx * back - cz * halfTrack,
+          this.player.pos.y + 0.22,
+          this.player.pos.z - cz * back + sx * halfTrack
+        );
+        this.particles.emitTireSmoke(rearL, this.player.vel);
+        this.particles.emitTireSmoke(rearR, this.player.vel);
       }
       if (playerInput.nitro && this.player.nitro > 2 && playerInput.throttle > 0.1) {
         const backDir = new THREE.Vector3(-Math.sin(this.player.yaw), 0, -Math.cos(this.player.yaw));
@@ -704,21 +723,22 @@ class UptownSanityGame {
       }
     }
 
-    if (this.skidAccum > 0.055 && this.player.grounded && this.player.slipAmount > 0.42 && this.player.speedMps > 7) {
+    if (this.skidAccum > 0.036 && this.player.grounded && (this.player.slipAmount > 0.3 || this.player.isDrifting) && this.player.speedMps > 5.5) {
       this.skidAccum = 0;
       const sx = Math.sin(this.player.yaw);
       const cz = Math.cos(this.player.yaw);
       const halfTrack = this.player.spec.width * 0.42;
       const back = this.player.spec.length * 0.31;
+      const travelYaw = Math.atan2(this.player.vel.x, this.player.vel.z);
       this.particles.stampSkidMark(
         this.player.pos.x - sx * back + cz * halfTrack,
         this.player.pos.z - cz * back - sx * halfTrack,
-        this.player.yaw
+        travelYaw
       );
       this.particles.stampSkidMark(
         this.player.pos.x - sx * back - cz * halfTrack,
         this.player.pos.z - cz * back + sx * halfTrack,
-        this.player.yaw
+        travelYaw
       );
     }
 
@@ -976,6 +996,8 @@ class UptownSanityGame {
         rpm: this.player.rpm,
         nitroPct: this.player.nitro,
         playerHpPct: (this.player.hp / this.player.spec.maxHp) * 100,
+        driftScore: this.player.isDrifting ? this.player.driftScore : 0,
+        driftAngleDeg: this.player.driftAngleDeg,
         district: getDistrictName(this.player.pos.x, this.player.pos.z),
         stats,
       });

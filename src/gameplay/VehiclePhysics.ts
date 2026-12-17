@@ -47,9 +47,19 @@ export class Vehicle {
   public grounded = true;
   public steerAngle = 0;
   public wheelSpin = 0;
+  public rearWheelSpin = 0;
   public slipAmount = 0; // 0..1 lateral drift slip for tire screech & smoke
   public speedMps = 0;
   public forwardSpeed = 0;
+
+  // Authentic Drift / Handbrake state
+  public handbrakeActive = false;
+  public isDrifting = false;
+  public driftAngleDeg = 0; // signed slip angle between nose and world travel velocity
+  public driftScore = 0;
+  public lastCompletedDriftScore = 0;
+  private driftBlend = 0; // 0 = full grip, 1 = full powerslide
+  private driftExitTimer = 0;
 
   public hp: number;
   public nitro = 100; // 0..100
@@ -87,10 +97,19 @@ export class Vehicle {
     this.yawVel = 0;
     this.grounded = true;
     this.steerAngle = 0;
+    this.wheelSpin = 0;
+    this.rearWheelSpin = 0;
     this.slipAmount = 0;
     this.speedMps = 0;
     this.forwardSpeed = 0;
     this.prevForwardSpeed = 0;
+    this.handbrakeActive = false;
+    this.isDrifting = false;
+    this.driftAngleDeg = 0;
+    this.driftScore = 0;
+    this.lastCompletedDriftScore = 0;
+    this.driftBlend = 0;
+    this.driftExitTimer = 0;
     this.hp = this.spec.maxHp;
     this.nitro = 100;
     this.inWater = false;
@@ -109,45 +128,97 @@ export class Vehicle {
     onWallScrape?: (pos: THREE.Vector3, speed: number) => void
   ): void {
     if (this.hitCooldown > 0) this.hitCooldown -= dt;
-
-    // Basis vectors from current yaw
-    const sinY = Math.sin(this.yaw);
-    const cosY = Math.cos(this.yaw);
-    _forward.set(sinY, 0, cosY);
-    _right.set(cosY, 0, -sinY);
-
-    // Local horizontal velocity decomposition
-    let vFwd = this.vel.x * _forward.x + this.vel.z * _forward.z;
-    let vLat = this.vel.x * _right.x + this.vel.z * _right.z;
+    this.lastCompletedDriftScore = 0;
+    if (this.driftExitTimer > 0) this.driftExitTimer = Math.max(0, this.driftExitTimer - dt);
 
     // Damage slows severely wrecked vehicles slightly (adds drama!)
     const hpRatio = Math.max(0, this.hp / this.spec.maxHp);
     const dmgSpeedMult = hpRatio < 0.25 ? 0.72 + hpRatio : 1.0;
 
-    // Nitro boost
+    // Nitro boost (plus brief drift-exit traction surge!)
     let nitroActive = false;
     if (input.nitro && this.nitro > 2 && input.throttle > 0.1 && this.grounded) {
       nitroActive = true;
       this.nitro = Math.max(0, this.nitro - 28 * dt);
     } else {
-      this.nitro = Math.min(100, this.nitro + 9 * dt);
+      this.nitro = Math.min(100, this.nitro + 8 * dt);
     }
 
+    const exitBoostMult = this.driftExitTimer > 0 ? 1.22 : 1.0;
     const maxSpd = this.spec.maxSpeed * dmgSpeedMult * (nitroActive ? 1.24 : 1.0);
-    const accelForce = this.spec.accel * (nitroActive ? 1.55 : 1.0);
+    const accelForce = this.spec.accel * (nitroActive ? 1.55 : 1.0) * exitBoostMult;
 
-    // Smooth steering angle
-    const targetSteer = input.steer * 0.56;
-    this.steerAngle = THREE.MathUtils.lerp(this.steerAngle, targetSteer, Math.min(1, dt * 11));
+    // Smooth visual front-wheel steering angle (plus subtle auto counter-steer look during deep drifts)
+    const targetSteer = input.steer * 0.58;
+    this.steerAngle = THREE.MathUtils.lerp(this.steerAngle, targetSteer, Math.min(1, dt * 12));
+
+    const prevSpeedHoriz = Math.hypot(this.vel.x, this.vel.z);
+    let vFwd = 0;
+    let vLat = 0;
 
     if (this.grounded) {
-      // Longitudinal acceleration / braking / reverse
+      // Measure current slip before stepping yaw
+      const oldSin = Math.sin(this.yaw);
+      const oldCos = Math.cos(this.yaw);
+      const oldFwd = this.vel.x * oldSin + this.vel.z * oldCos;
+      const oldLat = this.vel.x * oldCos - this.vel.z * oldSin;
+      const curSlipRad = prevSpeedHoriz > 3.5 ? Math.atan2(oldLat, Math.max(2.0, Math.abs(oldFwd))) : 0;
+
+      // Smoothly ramp drift blend UP on Spacebar handbrake and decay gracefully on release
+      this.handbrakeActive = input.handbrake;
+      const wantDrift = input.handbrake && prevSpeedHoriz > 5.0;
+      if (wantDrift) {
+        this.driftBlend = Math.min(1, this.driftBlend + dt * 9.5);
+      } else {
+        // Keep sliding smoothly while significant lateral angle exists so release hooks up naturally
+        const decayRate = Math.abs(curSlipRad) > 0.28 ? 2.1 : 3.8;
+        this.driftBlend = Math.max(0, this.driftBlend - dt * decayRate);
+      }
+
+      // 1. STEP YAW FIRST so world momentum naturally produces real sideways slip!
+      const steerSpeedScale = Math.min(1, prevSpeedHoriz / 4.8);
+      const highSpeedDamp = 1 / (1 + prevSpeedHoriz * (wantDrift ? 0.008 : 0.014));
+      const dirSign = oldFwd >= -0.4 ? 1 : -1;
+      const hbYawBoost = 1.0 + this.driftBlend * 0.92;
+      let targetYawVel =
+        input.steer * this.spec.turnRate * steerSpeedScale * highSpeedDamp * hbYawBoost * dirSign;
+
+      // Handbrake tail-whip kick & arcade-sim oversteer stabilization (holds juicy 25-48 deg slides!)
+      if (this.driftBlend > 0.15 && prevSpeedHoriz > 6.5) {
+        // Gentle self-stabilizing counter-torque above 44 deg so car drifts smoothly instead of uncontrollable spinouts
+        const maxHoldRad = 0.78; // ~45 deg sweet spot (still allows 180 J-turns when throttle=0!)
+        if (Math.abs(curSlipRad) > maxHoldRad && input.throttle > 0.1) {
+          const excess = Math.abs(curSlipRad) - maxHoldRad;
+          targetYawVel -= Math.sign(curSlipRad) * excess * 2.6;
+        }
+        // Subtle nose-pull into active drift if holding Space + throttle without full countersteer
+        if (Math.abs(input.steer) < 0.08 && Math.abs(curSlipRad) > 0.12) {
+          targetYawVel -= curSlipRad * 1.35;
+        }
+      }
+
+      const yawResp = wantDrift ? 12.5 : 9.5;
+      this.yawVel = THREE.MathUtils.lerp(this.yawVel, targetYawVel, Math.min(1, dt * yawResp));
+      this.yaw += this.yawVel * dt;
+
+      // 2. DECOMPOSE EXISTING WORLD VELOCITY INTO NEW YAW FRAME (True Momentum Conservation!)
+      const sinY = Math.sin(this.yaw);
+      const cosY = Math.cos(this.yaw);
+      _forward.set(sinY, 0, cosY);
+      _right.set(cosY, 0, -sinY);
+
+      vFwd = this.vel.x * _forward.x + this.vel.z * _forward.z;
+      vLat = this.vel.x * _right.x + this.vel.z * _right.z;
+
+      // 3. Longitudinal acceleration / braking / powerslide throttle
       if (input.throttle > 0) {
         if (vFwd < -1.0) {
           vFwd += this.spec.brakeForce * dt;
         } else {
-          const speedFactor = Math.max(0.18, 1 - Math.abs(vFwd) / (maxSpd * 1.15));
-          vFwd += input.throttle * accelForce * speedFactor * dt;
+          const speedFactor = Math.max(0.22, 1 - Math.abs(vFwd) / (maxSpd * 1.15));
+          // Maintain strong drive through a powerslide when holding W + Space!
+          const slideDriveMult = input.handbrake ? 0.88 : 1.0;
+          vFwd += input.throttle * accelForce * speedFactor * slideDriveMult * dt;
         }
       } else if (input.throttle < 0) {
         if (vFwd > 1.2) {
@@ -164,51 +235,78 @@ export class Vehicle {
       }
 
       if (input.handbrake) {
+        // Strong parking brake when coasting/J-turning; light scrubbing drag when powersliding on throttle!
+        const hbDecel = input.throttle > 0.15 && Math.abs(input.steer) > 0.1 ? 4.2 : 19.5;
         const sign = Math.sign(vFwd);
-        vFwd -= sign * Math.min(Math.abs(vFwd), 16 * dt);
+        vFwd -= sign * Math.min(Math.abs(vFwd), hbDecel * dt);
       }
 
       // Rolling resistance + aerodynamic drag
-      const drag = 0.35 + Math.abs(vFwd) * 0.008;
+      const drag = 0.34 + Math.abs(vFwd) * 0.0075;
       vFwd *= Math.max(0, 1 - drag * dt);
       vFwd = THREE.MathUtils.clamp(vFwd, -18, maxSpd);
 
-      // Steering yaw rate (scales cleanly with speed; handbrake enables sharp 180 J-turns!)
-      const steerSpeedScale = Math.min(1, Math.abs(vFwd) / 5.5);
-      const highSpeedDamp = 1 / (1 + Math.abs(vFwd) * 0.015);
-      const dirSign = vFwd >= -0.2 ? 1 : -1;
-      const hbYawBoost = input.handbrake ? 1.48 : 1.0;
-      const targetYawVel =
-        input.steer * this.spec.turnRate * steerSpeedScale * highSpeedDamp * hbYawBoost * dirSign;
-
-      this.yawVel = THREE.MathUtils.lerp(this.yawVel, targetYawVel, Math.min(1, dt * 10));
-      this.yaw += this.yawVel * dt;
-
-      // Wet roads & handbrake reduce lateral tire grip for controllable SF power slides
-      const wetGripMult = 1 - wetness * 0.28;
-      const lateralGrip = (input.handbrake ? this.spec.driftGrip : this.spec.grip) * wetGripMult;
+      // 4. Lateral Tire Grip (low during handbrake drift so the rear genuinely slides sideways!)
+      const wetGripMult = 1 - wetness * 0.32;
+      const baseGrip = THREE.MathUtils.lerp(
+        this.spec.grip,
+        Math.max(0.95, this.spec.driftGrip * 0.52),
+        this.driftBlend
+      );
+      const lateralGrip = baseGrip * wetGripMult;
       const prevLat = vLat;
       vLat *= Math.exp(-lateralGrip * dt);
 
-      // Measure tire slip for screech audio, tire smoke, and skid marks
-      const latSlip = Math.min(1, Math.abs(prevLat) / 9.5);
-      this.slipAmount = input.handbrake && Math.abs(vFwd) > 7 ? Math.max(0.75, latSlip) : latSlip;
-
-      // Reconstruct horizontal world velocity
-      const ns = Math.sin(this.yaw);
-      const nc = Math.cos(this.yaw);
-      this.vel.x = ns * vFwd + nc * vLat;
-      this.vel.z = nc * vFwd - ns * vLat;
+      // Reconstruct horizontal world velocity in the new yaw frame
+      this.vel.x = sinY * vFwd + cosY * vLat;
+      this.vel.z = cosY * vFwd - sinY * vLat;
 
       // Hill gravity slope pull (speeds you up downhill, challenges uphill!)
       getSurfaceNormal(this.pos.x, this.pos.z, _normal);
       this.vel.x += _normal.x * 16.5 * dt;
       this.vel.z += _normal.z * 16.5 * dt;
+
+      // 5. Drift Telemetry, Slip Angle, Nitro Refill & Drift-Exit Boost
+      const curSpeed = Math.hypot(this.vel.x, this.vel.z);
+      const slipRad = curSpeed > 4.0 ? Math.atan2(vLat, Math.max(2.0, Math.abs(vFwd))) : 0;
+      this.driftAngleDeg = THREE.MathUtils.radToDeg(slipRad);
+
+      const latSlip = Math.min(1, Math.abs(prevLat) / 7.2);
+      const angleSlip = Math.min(1, Math.abs(this.driftAngleDeg) / 30);
+      this.slipAmount =
+        input.handbrake && curSpeed > 5.5
+          ? Math.max(0.72, latSlip, angleSlip)
+          : Math.max(latSlip, angleSlip * 0.9);
+
+      const nowDrifting = curSpeed > 8.5 && (Math.abs(this.driftAngleDeg) > 12.5 || (input.handbrake && Math.abs(prevLat) > 2.2));
+      if (nowDrifting) {
+        this.isDrifting = true;
+        this.driftScore += curSpeed * Math.max(0.5, Math.abs(this.driftAngleDeg) / 24) * 9.5 * dt;
+        // Reward stylish drifting with Nitro recharge!
+        this.nitro = Math.min(100, this.nitro + 16 * dt);
+      } else {
+        if (this.isDrifting && this.driftScore >= 120) {
+          this.lastCompletedDriftScore = Math.round(this.driftScore);
+          // Clean drift exit traction surge!
+          this.driftExitTimer = 0.55;
+          this.vel.x += sinY * 4.5;
+          this.vel.z += cosY * 4.5;
+        }
+        this.isDrifting = false;
+        this.driftScore = 0;
+      }
     } else {
       // Airborne over San Francisco hill crests & stunt ramps!
       this.yaw += this.yawVel * 0.45 * dt;
       this.yawVel *= Math.exp(-1.5 * dt);
       this.slipAmount = 0;
+      this.handbrakeActive = false;
+      this.isDrifting = false;
+      this.driftAngleDeg = 0;
+      this.driftScore = 0;
+      const sinY = Math.sin(this.yaw);
+      const cosY = Math.cos(this.yaw);
+      vFwd = this.vel.x * sinY + this.vel.z * cosY;
     }
 
     // Vertical gravity & San Francisco terrain / ramp contact
@@ -247,19 +345,20 @@ export class Vehicle {
     // Bay water plunge check ("Sleep with the fishes!")
     this.inWater = this.pos.y < WATER_LEVEL + 0.35;
 
-    // Telemetry: speed, gears, RPM
+    // Telemetry: speed, gears, RPM (rev up slightly during powerslide wheelspin!)
     this.forwardSpeed = vFwd;
     this.speedMps = Math.hypot(this.vel.x, this.vel.z);
-    this.updateTransmission(dt, input.throttle);
+    this.updateTransmission(dt, this.isDrifting && input.throttle > 0.1 ? 1.0 : input.throttle);
 
-    // Suspension squat/dive & body roll
+    // Suspension squat/dive & dramatic lateral body roll leaning into drifts!
     const longAccel = (vFwd - this.prevForwardSpeed) / Math.max(0.008, dt);
     this.prevForwardSpeed = vFwd;
     const targetPitch = THREE.MathUtils.clamp(-longAccel * 0.0034, -0.09, 0.09);
+    const driftRoll = THREE.MathUtils.clamp((vLat / 14) * 0.095, -0.14, 0.14);
     const targetRoll = THREE.MathUtils.clamp(
-      -this.yawVel * Math.min(1, this.speedMps / 18) * 0.045,
-      -0.11,
-      0.11
+      -this.yawVel * Math.min(1, this.speedMps / 18) * 0.048 + driftRoll,
+      -0.16,
+      0.16
     );
     this.pitchSpring = THREE.MathUtils.lerp(this.pitchSpring, targetPitch, Math.min(1, dt * 10));
     this.rollSpring = THREE.MathUtils.lerp(this.rollSpring, targetRoll, Math.min(1, dt * 10));
@@ -388,14 +487,22 @@ export class Vehicle {
     this.visual.bodyGroup.rotation.x = this.pitchSpring + (this.grounded ? 0 : -this.vel.y * 0.014);
     this.visual.bodyGroup.rotation.z = this.rollSpring;
 
-    // Spin & steer wheels
+    // Spin & steer wheels (rear wheels visibly lock up during Spacebar handbrake!)
     this.wheelSpin += (this.forwardSpeed / 0.38) * dt;
+    if (!this.handbrakeActive) {
+      this.rearWheelSpin += (this.forwardSpeed / 0.38) * dt;
+    }
+    // Subtle visual counter-steer into active slide so front wheels look authentically pitched into the drift!
+    const counterVisual = this.isDrifting
+      ? THREE.MathUtils.clamp(-THREE.MathUtils.degToRad(this.driftAngleDeg) * 0.45, -0.32, 0.32)
+      : 0;
+    const visualSteer = THREE.MathUtils.clamp(this.steerAngle + counterVisual, -0.62, 0.62);
     for (const fw of this.visual.frontWheels) {
-      fw.rotation.y = this.steerAngle;
+      fw.rotation.y = visualSteer;
       fw.children[0].rotation.x = this.wheelSpin;
     }
     for (const rw of this.visual.rearWheels) {
-      rw.rotation.x = this.wheelSpin;
+      rw.rotation.x = this.rearWheelSpin;
     }
 
     // Brake light glow

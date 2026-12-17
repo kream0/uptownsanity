@@ -634,6 +634,8 @@ export class HUDController {
     rpm: number;
     nitroPct: number;
     playerHpPct: number;
+    driftScore?: number;
+    driftAngleDeg?: number;
     district: string;
     stats: FrameStats;
   }): void {
@@ -650,6 +652,15 @@ export class HUDController {
       this.targetStageEl.textContent = `TAKEDOWN TARGET: ${stage}`;
     } else {
       this.targetStageEl.textContent = data.objRightText;
+    }
+
+    // Live Drift Score & Slip Angle in amber kinetic ribbon!
+    if ((data.driftScore ?? 0) >= 20) {
+      this.bonusNumEl.textContent = `+${Math.round(data.driftScore!)}`;
+      this.bonusLabelEl.textContent = `DRIFT · ${Math.round(Math.abs(data.driftAngleDeg ?? 0))}°`;
+    } else {
+      this.bonusNumEl.textContent = 'SF STUNT';
+      this.bonusLabelEl.textContent = 'SPACE TO DRIFT';
     }
 
     // Render High-DPI Analog Tachometer + Digital MPH + Cyan Nitro Arc + Car Chassis Schematic!

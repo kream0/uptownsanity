@@ -101,11 +101,23 @@ export class GameFeelRig {
       this.snapToVehicle(player, camera);
     }
 
+    // During a Spacebar drift, blend camera target yaw toward actual travel velocity so you see the car sliding sideways!
+    let targetCamYaw = player.yaw;
+    if (this.mode !== 'hood' && player.speedMps > 6.5 && (player.isDrifting || Math.abs(player.driftAngleDeg) > 10)) {
+      const velYaw = Math.atan2(player.vel.x, player.vel.z);
+      let dVel = velYaw - player.yaw;
+      while (dVel > Math.PI) dVel -= Math.PI * 2;
+      while (dVel < -Math.PI) dVel += Math.PI * 2;
+      if (Math.abs(dVel) < Math.PI * 0.65) {
+        targetCamYaw = player.yaw + dVel * 0.48;
+      }
+    }
+
     // Shortest angle interpolation for smooth camera lag behind drifts
-    let dyaw = player.yaw - this.smoothYaw;
+    let dyaw = targetCamYaw - this.smoothYaw;
     while (dyaw > Math.PI) dyaw -= Math.PI * 2;
     while (dyaw < -Math.PI) dyaw += Math.PI * 2;
-    const lagSpeed = this.mode === 'hood' ? 18 : 6.2;
+    const lagSpeed = this.mode === 'hood' ? 18 : player.isDrifting ? 4.4 : 6.2;
     this.smoothYaw += dyaw * Math.min(1, dt * lagSpeed);
 
     const sinY = Math.sin(this.smoothYaw);
