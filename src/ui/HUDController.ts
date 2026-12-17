@@ -98,6 +98,7 @@ export class HUDController {
     onGraphicsChange: (partial: Partial<GraphicsSettings>) => void;
     onCameraChange: (mode: CameraMode) => void;
     onToggleAudio: () => boolean;
+    onOpenPhotoMode: () => void;
   }) {
     document.querySelectorAll('#vehicle-picker .vehicle-card').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -153,6 +154,9 @@ export class HUDController {
     document.getElementById('btn-close-gfx')!.addEventListener('click', () => {
       this.gfxDrawerEl.classList.add('hidden');
     });
+    document.getElementById('btn-open-photo')!.addEventListener('click', () => {
+      callbacks.onOpenPhotoMode();
+    });
     this.btnAudio.addEventListener('click', () => {
       const muted = callbacks.onToggleAudio();
       this.btnAudio.textContent = muted ? 'SOUND OFF' : 'SOUND ON';
@@ -201,6 +205,9 @@ export class HUDController {
     });
     (document.getElementById('gfx-gtao') as HTMLInputElement).addEventListener('change', (e) => {
       callbacks.onGraphicsChange({ gtao: (e.target as HTMLInputElement).checked });
+    });
+    (document.getElementById('gfx-dof') as HTMLInputElement).addEventListener('change', (e) => {
+      callbacks.onGraphicsChange({ dof: (e.target as HTMLInputElement).checked });
     });
     (document.getElementById('gfx-lens') as HTMLInputElement).addEventListener('change', (e) => {
       callbacks.onGraphicsChange({ lensFx: (e.target as HTMLInputElement).checked });
@@ -275,6 +282,7 @@ export class HUDController {
     (document.getElementById('gfx-autoexp') as HTMLInputElement).checked = s.autoExposure;
     (document.getElementById('gfx-bloom') as HTMLInputElement).checked = s.bloom;
     (document.getElementById('gfx-gtao') as HTMLInputElement).checked = s.gtao;
+    (document.getElementById('gfx-dof') as HTMLInputElement).checked = s.dof;
     (document.getElementById('gfx-lens') as HTMLInputElement).checked = s.lensFx;
     (document.getElementById('gfx-aa') as HTMLSelectElement).value = s.aaMode;
     (document.getElementById('gfx-scale') as HTMLSelectElement).value = String(s.renderScale);

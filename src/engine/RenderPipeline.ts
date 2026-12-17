@@ -7,6 +7,7 @@ import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
 import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { BokehPass } from 'three/examples/jsm/postprocessing/BokehPass.js';
 import { FXAAShader } from 'three/examples/jsm/shaders/FXAAShader.js';
 import { LightingSystem, kelvinToColor } from './LightingSystem';
 
@@ -27,6 +28,8 @@ export interface GraphicsSettings {
   colorGrade: ColorGradePreset;
   bloom: boolean;
   gtao: boolean;
+  dof: boolean;
+  focalLengthMm: number; // 24..85mm physical lens
   lensFx: boolean;
   aaMode: AAMode;
   shadows: ShadowQuality;
@@ -280,6 +283,7 @@ export class RenderPipeline {
   private composer: EffectComposer;
   private renderPass: RenderPass;
   private gtaoPass: GTAOPass;
+  private bokehPass: BokehPass;
   private bloomPass: UnrealBloomPass;
   private lensPass: ShaderPass;
   private outputPass: OutputPass;
@@ -304,6 +308,8 @@ export class RenderPipeline {
     colorGrade: 'standard',
     bloom: true,
     gtao: false,
+    dof: false,
+    focalLengthMm: 28,
     lensFx: true,
     aaMode: 'smaa',
     shadows: 'high',
@@ -322,6 +328,7 @@ export class RenderPipeline {
       antialias: true,
       powerPreference: 'high-performance',
       stencil: false,
+      preserveDrawingBuffer: true, // Enables Photo Mode PNG snapshot export!
     });
     this.renderer.info.autoReset = false;
 
@@ -398,6 +405,14 @@ export class RenderPipeline {
     this.gtaoPass.updateGtaoMaterial({ radius: 0.45, distanceExponent: 1.5, thickness: 1.2, samples: 12 });
     this.gtaoPass.enabled = this.settings.gtao;
     this.composer.addPass(this.gtaoPass);
+
+    this.bokehPass = new BokehPass(this.scene, this.camera, {
+      focus: 10.5,
+      aperture: 0.00018,
+      maxblur: 0.007,
+    });
+    this.bokehPass.enabled = this.settings.dof;
+    this.composer.addPass(this.bokehPass);
 
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(width, height),
@@ -509,6 +524,7 @@ export class RenderPipeline {
     // Post-Processing Passes
     this.bloomPass.enabled = this.settings.bloom;
     this.gtaoPass.enabled = this.settings.gtao;
+    this.bokehPass.enabled = this.settings.dof;
     this.lensPass.enabled = this.settings.lensFx || this.settings.colorGrade !== 'standard';
     this.smaaPass.enabled = this.settings.aaMode === 'smaa';
     this.fxaaPass.enabled = this.settings.aaMode === 'fxaa';
@@ -622,7 +638,8 @@ export class RenderPipeline {
     dt: number,
     speedNorm: number,
     impactAmount: number,
-    heroCarRoot?: THREE.Object3D
+    heroCarRoot?: THREE.Object3D,
+    bvhInShadow = false
   ): void {
     // Update CSM, Pooled Streetlamps, Lensflare, and periodic live Reflection/GI Probe
     this.lighting.update(
@@ -634,18 +651,22 @@ export class RenderPipeline {
       !this.isSoftwareGPU
     );
 
-    // Subtle Auto-Exposure / Eye Adaptation (EV100): opens aperture in skyscraper canyons, stops down on sunlit bayfront!
+    // Physical Auto-Exposure / Eye Adaptation (EV100) driven by live BVH Sun-Ray Occlusion Query!
     if (this.settings.autoExposure) {
-      const inFinancialCanyon =
-        targetPos.x > 40 && targetPos.x < 195 && Math.abs(targetPos.z) < 110;
-      const canyonBoost = inFinancialCanyon ? 1.12 : 0.98;
-      const targetExp = this.settings.exposure * canyonBoost;
+      const targetExp = this.settings.exposure * (bvhInShadow ? 1.15 : 0.98);
       this.adaptedExposure = THREE.MathUtils.lerp(
         this.adaptedExposure,
         targetExp,
-        Math.min(1, dt * 1.4)
+        Math.min(1, dt * 1.6)
       );
       this.renderer.toneMappingExposure = this.adaptedExposure;
+    }
+
+    // Update Bokeh Depth-of-Field physical focus distance to hero vehicle
+    if (this.settings.dof) {
+      const dist = this.camera.position.distanceTo(targetPos);
+      const uniforms = this.bokehPass.uniforms as Record<string, { value: number }>;
+      uniforms['focus'].value = THREE.MathUtils.clamp(dist, 3, 60);
     }
 
     // Update lens shader uniforms
@@ -688,6 +709,7 @@ export class RenderPipeline {
     const usePost =
       this.settings.bloom ||
       this.settings.gtao ||
+      this.settings.dof ||
       this.settings.lensFx ||
       this.settings.colorGrade !== 'standard' ||
       this.settings.aaMode !== 'off';

@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { RenderPipeline } from './engine/RenderPipeline';
 import { AudioEngine } from './engine/AudioEngine';
 import { WeatherShaderUniforms, enhanceRoadMaterialWithWeather } from './engine/WeatherMaterials';
+import { BVHPathTracer } from './engine/BVHPathTracer';
 import { buildSanFranciscoCity } from './world/CityBuilder';
 import { BayWater } from './world/Water';
 import { VolumetricAtmosphere } from './world/VolumetricAtmosphere';
@@ -34,6 +35,12 @@ class UptownSanityGame {
   private hud: HUDController;
 
   private city = buildSanFranciscoCity();
+  private bvh = new BVHPathTracer(this.city.colliders);
+  private photoOverlayEl = document.getElementById('photo-overlay')!;
+  private rtCanvasEl = document.getElementById('rt-preview-canvas') as HTMLCanvasElement;
+  private photoBvhInfoEl = document.getElementById('photo-bvh-info')!;
+  private prePhotoState: GameState = 'playing';
+
   private wetness = 0;
   private weatherUniforms: WeatherShaderUniforms = {
     uTime: { value: 0 },
@@ -141,7 +148,10 @@ class UptownSanityGame {
         this.audio.setMuted(!this.audio.muted);
         return this.audio.muted;
       },
+      onOpenPhotoMode: () => this.togglePhotoMode(),
     });
+
+    this.bindPhotoModeUI();
 
     this.hud.syncGraphicsControls(this.pipeline.settings);
     this.bindKeyboard();
@@ -274,6 +284,8 @@ class UptownSanityGame {
 
       if (code === 'KeyG' && this.state !== 'menu') {
         this.hud.toggleGraphicsDrawer();
+      } else if (code === 'KeyF' && this.state !== 'menu') {
+        this.togglePhotoMode();
       } else if (code === 'KeyM' && this.state !== 'menu') {
         this.hud.toggleMinimapExpanded();
       } else if (code === 'KeyC' && this.state !== 'menu') {
@@ -665,12 +677,16 @@ class UptownSanityGame {
     );
 
     const speedNorm = THREE.MathUtils.clamp((this.player.speedMps - 14) / 42, 0, 1.1);
+    const sunQueryOrigin = this.player.pos.clone().add(new THREE.Vector3(0, 1.6, 0));
+    const bvhInShadow = this.bvh.isOccluded(sunQueryOrigin, this.pipeline.sunDirection, 320);
+
     this.pipeline.updateFocusTarget(
       this.player.pos,
       dt,
       this.state === 'menu' ? 0 : speedNorm,
       this.gameFeel.impactPulse,
-      this.player.visual.root
+      this.player.visual.root,
+      bvhInShadow
     );
 
     const stats = this.pipeline.render(rawDtMs);
@@ -699,6 +715,73 @@ class UptownSanityGame {
       });
     }
   };
+
+  private bindPhotoModeUI(): void {
+    document.getElementById('btn-close-photo')!.addEventListener('click', () => {
+      this.togglePhotoMode();
+    });
+    document.getElementById('btn-run-pathtrace')!.addEventListener('click', () => {
+      this.runBVHPathTrace();
+    });
+    document.getElementById('btn-save-png')!.addEventListener('click', () => {
+      const url = this.pipeline.renderer.domElement.toDataURL('image/png');
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `uptownsanity-sf-${Date.now()}.png`;
+      a.click();
+    });
+  }
+
+  private togglePhotoMode(): void {
+    const isOpen = !this.photoOverlayEl.classList.contains('hidden');
+    if (isOpen) {
+      this.photoOverlayEl.classList.add('hidden');
+      this.state = this.prePhotoState;
+    } else {
+      if (this.state === 'playing' || this.state === 'cruise') {
+        this.prePhotoState = this.state;
+        this.state = 'paused';
+        this.audio.updateEngine(0, 0, 0, false);
+        this.photoOverlayEl.classList.remove('hidden');
+        this.runBVHPathTrace();
+      }
+    }
+  }
+
+  private runBVHPathTrace(): void {
+    // Sync dynamic TLAS boxes for player, target, and traffic
+    const dynCars = [this.player, ...(this.target.visual.root.visible ? [this.target] : [])];
+    this.bvh.setDynamicBoxes(
+      dynCars.map((v) => {
+        const col = v.visual.paintMaterial.color;
+        const hw = v.spec.width * 0.55;
+        const hl = v.spec.length * 0.52;
+        return {
+          minX: v.pos.x - hw,
+          minY: v.pos.y,
+          minZ: v.pos.z - hl,
+          maxX: v.pos.x + hw,
+          maxY: v.pos.y + v.spec.height,
+          maxZ: v.pos.z + hl,
+          color: [col.r, col.g, col.b],
+          roughness: 0.12,
+          metallic: 0.65,
+        };
+      })
+    );
+
+    const t0 = performance.now();
+    this.bvh.renderPathTracedPreview(
+      this.rtCanvasEl,
+      this.pipeline.camera,
+      this.pipeline.sunDirection,
+      this.pipeline.sunColor,
+      this.pipeline.hemiLight.color,
+      4
+    );
+    const ms = Math.round(performance.now() - t0);
+    this.photoBvhInfoEl.textContent = `2-Bounce BVH Path Trace (${this.bvh.nodeCount} BLAS nodes + ${dynCars.length} TLAS vehicles, 4 SPP R2 Blue-Noise, RTGI + RT Shadows + Fresnel Reflections) rendered in ${ms} ms.`;
+  }
 }
 
 new UptownSanityGame();
