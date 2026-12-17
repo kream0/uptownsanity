@@ -238,7 +238,9 @@ function extrudeShapeSide(
   shape: THREE.Shape,
   width: number,
   bevelSize = 0.045,
-  bevelThickness = 0.065
+  bevelThickness = 0.065,
+  tumblehomeTopScale = 1.0,
+  lowerTuck = 0.0
 ): THREE.BufferGeometry {
   const innerW = Math.max(0.08, width - bevelThickness * 2);
   const geo = new THREE.ExtrudeGeometry(shape, {
@@ -252,6 +254,25 @@ function extrudeShapeSide(
   });
   geo.translate(0, 0, -innerW * 0.5);
   geo.rotateY(-Math.PI / 2);
+
+  // Sculpt realistic curved automotive tumblehome (inward roof taper) & lower rocker tuck!
+  if (tumblehomeTopScale !== 1.0 || lowerTuck !== 0.0) {
+    geo.computeBoundingBox();
+    const bb = geo.boundingBox!;
+    const minY = bb.min.y;
+    const spanY = Math.max(0.01, bb.max.y - minY);
+    const pos = geo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const y = pos.getY(i);
+      const t = THREE.MathUtils.clamp((y - minY) / spanY, 0, 1);
+      // Smooth curved automotive cross-section (tucked bottom rocker -> full hip beltline -> tapered greenhouse crown)
+      const topScale = THREE.MathUtils.lerp(1.0, tumblehomeTopScale, t * t);
+      const botScale = 1.0 - lowerTuck * (1.0 - Math.min(1, t * 2.8)) * (1.0 - Math.min(1, t * 2.8));
+      pos.setX(i, x * topScale * botScale);
+    }
+  }
+
   geo.computeVertexNormals();
   return geo;
 }
@@ -501,12 +522,15 @@ function buildMustang68Fastback(
   bodyShape.lineTo(-1.82, 0.32);
   bodyShape.closePath();
 
-  const mainBody = new THREE.Mesh(extrudeShapeSide(bodyShape, spec.width, bevel, 0.07), paintMat);
+  const mainBody = new THREE.Mesh(
+    extrudeShapeSide(bodyShape, spec.width, bevel, 0.07, 0.96, 0.08),
+    paintMat
+  );
   mainBody.castShadow = true;
   mainBody.receiveShadow = true;
   bodyGroup.add(mainBody);
 
-  // 2. Smooth Continuous Sweeping Fastback Greenhouse (Bezier roof arch!)
+  // 2. Smooth Continuous Sweeping Fastback Greenhouse with real inward tumblehome taper!
   const roofShape = new THREE.Shape();
   roofShape.moveTo(-2.06, 0.88);
   roofShape.quadraticCurveTo(-1.18, 1.19, -0.45, 1.31); // Iconic smooth fastback sweep!
@@ -515,7 +539,7 @@ function buildMustang68Fastback(
   roofShape.closePath();
 
   const cabinRoof = new THREE.Mesh(
-    extrudeShapeSide(roofShape, spec.width * 0.76, 0.035, 0.06),
+    extrudeShapeSide(roofShape, spec.width * 0.82, 0.035, 0.06, 0.78, 0.0),
     paintMat
   );
   cabinRoof.castShadow = true;
@@ -999,24 +1023,22 @@ export function buildVehicleMesh(
     const arrowMat = new THREE.MeshStandardMaterial({
       color: 0xff2a2a,
       emissive: new THREE.Color(0xff2020),
-      emissiveIntensity: 3.0,
+      emissiveIntensity: 2.6,
       roughness: 0.2,
+      transparent: true,
+      opacity: 0.82,
     });
-    const cone = new THREE.Mesh(new THREE.ConeGeometry(0.55, 1.15, 4), arrowMat);
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.58, 4), arrowMat);
     cone.rotation.x = Math.PI;
-    cone.position.y = 3.6;
+    cone.position.y = 2.55;
     targetBeacon.add(cone);
 
     const ring = new THREE.Mesh(
-      new THREE.TorusGeometry(0.7, 0.075, 8, 20),
-      new THREE.MeshStandardMaterial({
-        color: 0xfbbf24,
-        emissive: new THREE.Color(0xf59e0b),
-        emissiveIntensity: 2.4,
-      })
+      new THREE.TorusGeometry(0.36, 0.035, 8, 20),
+      arrowMat
     );
     ring.rotation.x = Math.PI / 2;
-    ring.position.y = 4.3;
+    ring.position.y = 2.95;
     targetBeacon.add(ring);
     root.add(targetBeacon);
   } else if (preset === 'bus') {

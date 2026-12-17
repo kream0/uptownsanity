@@ -270,6 +270,7 @@ export function buildSanFranciscoCity(): CityBuildResult {
   const buildingBatches = new Map<THREE.MeshStandardMaterial, THREE.BufferGeometry[]>();
   const roofGeos: THREE.BufferGeometry[] = [];
   const capGeos: THREE.BufferGeometry[] = [];
+  const plinthGeos: THREE.BufferGeometry[] = [];
 
   const pushBoxBatch = (
     mat: THREE.MeshStandardMaterial,
@@ -278,9 +279,29 @@ export function buildSanFranciscoCity(): CityBuildResult {
     d: number,
     px: number,
     py: number,
-    pz: number
+    pz: number,
+    tileW = 14,
+    tileH = 18
   ) => {
     const g = new THREE.BoxGeometry(w, h, d);
+    // Scale UVs per face to real-world meters so every skyscraper floor is an authentic ~3.2m human story!
+    const uv = g.attributes.uv as THREE.BufferAttribute;
+    const faceDims: Array<[number, number]> = [
+      [d, h], // +X
+      [d, h], // -X
+      [w, d], // +Y
+      [w, d], // -Y
+      [w, h], // +Z
+      [w, h], // -Z
+    ];
+    for (let f = 0; f < 6; f++) {
+      const repU = Math.max(1, Math.round(faceDims[f][0] / tileW));
+      const repV = Math.max(1, Math.round(faceDims[f][1] / tileH));
+      for (let v = 0; v < 4; v++) {
+        const idx = f * 4 + v;
+        uv.setXY(idx, uv.getX(idx) * repU, uv.getY(idx) * repV);
+      }
+    }
     g.translate(px, py, pz);
     let arr = buildingBatches.get(mat);
     if (!arr) {
@@ -296,6 +317,21 @@ export function buildSanFranciscoCity(): CityBuildResult {
       const centerX = (bx + 0.5) * BLOCK_STRIDE;
       const centerZ = (bz + 0.5) * BLOCK_STRIDE;
       const blockSpan = BLOCK_STRIDE - ROAD_WIDTH - SIDEWALK_WIDTH * 2;
+
+      // Raised San Francisco granite sidewalk curb perimeter around every city block!
+      const curbSpan = BLOCK_STRIDE - ROAD_WIDTH - 0.3;
+      const curbY = getTerrainHeight(centerX, centerZ) + 0.14;
+      const curbThick = 0.55;
+      const curbH = 0.34;
+      const cN = new THREE.BoxGeometry(curbSpan, curbH, curbThick);
+      cN.translate(centerX, curbY, centerZ - curbSpan * 0.5);
+      const cS = new THREE.BoxGeometry(curbSpan, curbH, curbThick);
+      cS.translate(centerX, curbY, centerZ + curbSpan * 0.5);
+      const cW = new THREE.BoxGeometry(curbThick, curbH, curbSpan);
+      cW.translate(centerX - curbSpan * 0.5, curbY, centerZ);
+      const cE = new THREE.BoxGeometry(curbThick, curbH, curbSpan);
+      cE.translate(centerX + curbSpan * 0.5, curbY, centerZ);
+      capGeos.push(cN, cS, cW, cE);
 
       // Keep (bx=-1, bz=1) & (bx=1, bz=-2) as open San Francisco Parks (Union Sq / Yerba Buena)
       const isPark = (bx === -1 && bz === 1) || (bx === 1 && bz === -2);
@@ -349,7 +385,7 @@ export function buildSanFranciscoCity(): CityBuildResult {
           let mat: THREE.MeshStandardMaterial;
 
           if (isFinancial) {
-            bh = 34 + rng() * 58;
+            bh = 36 + rng() * 60;
             mat = financialMats[Math.floor(rng() * financialMats.length)];
           } else if (isWaterfront) {
             bh = 12 + rng() * 18;
@@ -365,7 +401,14 @@ export function buildSanFranciscoCity(): CityBuildResult {
           // Extend foundation 9m below baseY so hillsides never expose gaps under buildings!
           const foundation = 9.0;
           const totalH = bh + foundation;
-          pushBoxBatch(mat, bw, totalH, bd, x, baseY + bh * 0.5 - foundation * 0.5, z);
+          const tileW = isFinancial ? 18 : 13;
+          const tileH = isFinancial ? 32 : 17;
+          pushBoxBatch(mat, bw, totalH, bd, x, baseY + bh * 0.5 - foundation * 0.5, z, tileW, tileH);
+
+          // Grounded dark stone/storefront base plinth so buildings feel anchored to sidewalks!
+          const plinthGeo = new THREE.BoxGeometry(bw + 0.24, 3.6, bd + 0.24);
+          plinthGeo.translate(x, baseY + 1.4, z);
+          plinthGeos.push(plinthGeo);
 
           // Batched roof slab + realistic rooftop mechanical HVAC units & stair bulkheads!
           const rGeo = new THREE.BoxGeometry(bw - 0.2, 0.4, bd - 0.2);
@@ -389,7 +432,7 @@ export function buildSanFranciscoCity(): CityBuildResult {
             const topW = bw * 0.62;
             const topD = bd * 0.62;
             const topH = 8 + rng() * 14;
-            pushBoxBatch(mat, topW, topH, topD, x, baseY + bh + topH * 0.5, z);
+            pushBoxBatch(mat, topW, topH, topD, x, baseY + bh + topH * 0.5, z, tileW, tileH);
           } else if (!isFinancial && rng() > 0.45) {
             const capGeo = new THREE.BoxGeometry(bw + 0.6, 1.1, bd + 0.6);
             capGeo.translate(x, baseY + bh + 0.55, z);
@@ -429,6 +472,20 @@ export function buildSanFranciscoCity(): CityBuildResult {
       group.add(m);
     }
     geos.forEach((g) => g.dispose());
+  }
+  if (plinthGeos.length > 0) {
+    const mergedPlinths = mergeGeometries(plinthGeos, false);
+    if (mergedPlinths) {
+      const plinthMat = new THREE.MeshStandardMaterial({
+        color: 0x262b32,
+        roughness: 0.82,
+        metalness: 0.14,
+      });
+      const m = new THREE.Mesh(mergedPlinths, plinthMat);
+      m.receiveShadow = true;
+      group.add(m);
+    }
+    plinthGeos.forEach((g) => g.dispose());
   }
   if (roofGeos.length > 0) {
     const mergedRoofs = mergeGeometries(roofGeos, false);

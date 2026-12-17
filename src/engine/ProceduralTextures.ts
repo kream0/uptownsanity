@@ -557,13 +557,12 @@ export function createBuildingTextureSet(
     }
   }
 
-  // Deep grounded street-level Ambient Occlusion & urban grime gradient at bottom of building!
-  const baseAO = ctx.createLinearGradient(0, h * 0.72, 0, h);
-  baseAO.addColorStop(0, 'rgba(12, 14, 18, 0)');
-  baseAO.addColorStop(0.75, 'rgba(10, 12, 16, 0.35)');
-  baseAO.addColorStop(1, 'rgba(8, 10, 14, 0.62)');
-  ctx.fillStyle = baseAO;
-  ctx.fillRect(0, h * 0.72, w, h * 0.28);
+  // Subtle uniform architectural facade variation so vertical multi-story tiling stays seamless
+  const subtleTone = ctx.createLinearGradient(0, 0, w, h);
+  subtleTone.addColorStop(0, 'rgba(255, 252, 245, 0.04)');
+  subtleTone.addColorStop(1, 'rgba(10, 14, 20, 0.08)');
+  ctx.fillStyle = subtleTone;
+  ctx.fillRect(0, 0, w, h);
 
   return {
     map: finalizeTexture(albedo, true),

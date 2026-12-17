@@ -121,16 +121,30 @@ export class DestructiblePropsManager {
           geyserTimer: 0,
         });
 
-        // Add row of 3 stunt cones near Embarcadero & central intersections
+        // Add row of 3 realistic safety cones with dark rubber base & white reflective collar
         if ((ix === 2 || ix === 0) && Math.abs(iz) <= 1) {
+          const coneBaseMat = new THREE.MeshStandardMaterial({ color: 0x181b20, roughness: 0.9 });
+          const coneStripeMat = new THREE.MeshStandardMaterial({
+            color: 0xf8fafc,
+            emissive: new THREE.Color(0xffffff),
+            emissiveIntensity: 0.2,
+            roughness: 0.25,
+          });
+          const coneBaseGeo = new THREE.BoxGeometry(0.46, 0.06, 0.46);
+          const coneBodyGeo = new THREE.CylinderGeometry(0.055, 0.21, 0.72, 10);
+          const coneStripeGeo = new THREE.CylinderGeometry(0.11, 0.155, 0.14, 10);
           for (let c = 0; c < 3; c++) {
             const kx = cx - HALF_ROAD + 1.5;
             const kz = cz + 14 + c * 4.5;
             const ky = getTerrainHeight(kx, kz);
-            const cone = new THREE.Mesh(coneGeo, coneOrange);
-            cone.position.y = 0.42;
             const g = new THREE.Group();
-            g.add(cone);
+            const base = new THREE.Mesh(coneBaseGeo, coneBaseMat);
+            base.position.y = 0.03;
+            const cone = new THREE.Mesh(coneBodyGeo, coneOrange);
+            cone.position.y = 0.39;
+            const stripe = new THREE.Mesh(coneStripeGeo, coneStripeMat);
+            stripe.position.y = 0.5;
+            g.add(base, cone, stripe);
             g.position.set(kx, ky, kz);
             this.group.add(g);
             this.props.push({

@@ -34,17 +34,20 @@ export class GameFeelRig {
     const mat = new THREE.MeshStandardMaterial({
       color: 0xf59e0b,
       emissive: new THREE.Color(0xf59e0b),
-      emissiveIntensity: 1.5,
-      roughness: 0.25,
-      metalness: 0.4,
+      emissiveIntensity: 1.6,
+      roughness: 0.2,
+      metalness: 0.5,
+      transparent: true,
+      opacity: 0.68,
     });
-    // Arrow head pointing along +Z
-    const head = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.82, 4), mat);
-    head.rotation.x = Math.PI / 2;
-    head.position.z = 0.42;
-    const shaft = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.12, 0.56), mat);
-    shaft.position.z = -0.18;
-    g.add(head, shaft);
+    const wingGeo = new THREE.BoxGeometry(0.065, 0.045, 0.42);
+    const leftWing = new THREE.Mesh(wingGeo, mat);
+    leftWing.position.set(-0.11, 0, 0.08);
+    leftWing.rotation.y = 0.54;
+    const rightWing = new THREE.Mesh(wingGeo, mat);
+    rightWing.position.set(0.11, 0, 0.08);
+    rightWing.rotation.y = -0.54;
+    g.add(leftWing, rightWing);
     return g;
   }
 
