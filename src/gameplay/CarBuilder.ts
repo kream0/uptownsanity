@@ -1454,6 +1454,10 @@ function upgradeVehicleWithSculptedGLB(
       // Enhance materials for photorealistic clearcoat HDRI reflections & working brake/headlights
       model.traverse((obj) => {
         if (!(obj instanceof THREE.Mesh)) return;
+        // Critical for hardware GPU MeshPhysicalMaterial / GTAO / CSM shadowNormalBias: guarantee valid smooth normals!
+        if (!obj.geometry.attributes.normal) {
+          obj.geometry.computeVertexNormals();
+        }
         obj.castShadow = true;
         obj.receiveShadow = true;
 
@@ -1464,15 +1468,19 @@ function upgradeVehicleWithSculptedGLB(
 
           // Photo-to-3D TRELLIS multi-view Bullitt Mustang: wrap 1024px photo texture in glossy automotive clearcoat!
           if (filename === 'mustang_trellis.glb' && m.map) {
-            m.map.anisotropy = 8;
+            m.map.colorSpace = THREE.SRGBColorSpace;
+            m.map.needsUpdate = true;
             return new THREE.MeshPhysicalMaterial({
               map: m.map,
+              emissiveMap: m.map,
+              emissive: new THREE.Color(0xffffff),
+              emissiveIntensity: 0.1,
               color: 0xffffff,
-              roughness: 0.22,
-              metalness: 0.24,
-              clearcoat: 1.0,
-              clearcoatRoughness: 0.055,
-              envMapIntensity: 1.55,
+              roughness: 0.28,
+              metalness: 0.14,
+              clearcoat: 0.9,
+              clearcoatRoughness: 0.07,
+              envMapIntensity: 1.65,
             });
           }
 

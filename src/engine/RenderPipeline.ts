@@ -360,9 +360,9 @@ export class RenderPipeline {
       this.settings.lensFx = false;
       this.settings.gtao = false;
     } else {
-      // Real hardware GPU: full AAA lighting stack — 2048px CSM shadows, GTAO contact AO, HDR bloom, 4x MSAA, lens FX!
+      // Real hardware GPU: 2048px High CSM shadows, HDR bloom, 4x WebGL2 MSAA, and cinematic lens FX (GTAO opt-in in [G] ENGINE)
       this.settings.shadows = 'high';
-      this.settings.gtao = true;
+      this.settings.gtao = false;
       this.settings.bloom = true;
       this.settings.lensFx = true;
     }
@@ -460,7 +460,8 @@ export class RenderPipeline {
     if (kind === 'gtao' && !this.gtaoPass) {
       this.gtaoPass = new GTAOPass(this.scene, this.camera, width, height);
       this.gtaoPass.output = GTAOPass.OUTPUT.Default;
-      this.gtaoPass.updateGtaoMaterial({ radius: 0.45, distanceExponent: 1.5, thickness: 1.2, samples: 12 });
+      this.gtaoPass.blendIntensity = 0.62;
+      this.gtaoPass.updateGtaoMaterial({ radius: 0.42, distanceExponent: 1.5, thickness: 1.1, samples: 12 });
       this.composer!.insertPass(this.gtaoPass, 1);
     } else if (kind === 'dof' && !this.bokehPass) {
       this.bokehPass = new BokehPass(this.scene, this.camera, {
@@ -738,8 +739,8 @@ export class RenderPipeline {
     bgTex: THREE.DataTexture
   ): void {
     this.scene.environment = envRT.texture;
-    // Calibrated IBL fill: strong enough for crisp clearcoat reflections without washing out shadowed canyons!
-    this.scene.environmentIntensity = tod === 'night' ? 0.32 : tod === 'dusk' ? 0.44 : 0.48;
+    // Calibrated IBL fill: strong enough for vivid car clearcoat reflections and readable shadow detail!
+    this.scene.environmentIntensity = tod === 'night' ? 0.35 : tod === 'dusk' ? 0.52 : 0.62;
     this.scene.background = bgTex;
     this.scene.backgroundBlurriness = 0.012;
     this.scene.backgroundIntensity = tod === 'night' ? 0.45 : tod === 'dusk' ? 0.72 : 0.88;
