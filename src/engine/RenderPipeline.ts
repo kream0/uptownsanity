@@ -190,22 +190,22 @@ interface TodConfig {
 
 const TOD_PRESETS: Record<TimeOfDay, TodConfig> = {
   golden: {
-    elevation: 14,
+    elevation: 15,
     azimuth: -132,
     turbidity: 6.2,
     rayleigh: 2.4,
     mieCoefficient: 0.0065,
     mieDirectionalG: 0.86,
-    kelvin: 3600,
-    lux: 54000,
-    sunIntensity: 2.85,
-    hemiSky: 0x7ba8d6,
-    hemiGround: 0x1a1e24,
-    hemiIntensity: 0.22,
+    kelvin: 3650,
+    lux: 58000,
+    sunIntensity: 4.15,
+    hemiSky: 0x5e90c9,
+    hemiGround: 0x10141a,
+    hemiIntensity: 0.14,
     fogColor: 0xc99c72,
-    fogBaseDensity: 0.0012,
+    fogBaseDensity: 0.00085,
     tint: [1.05, 1.0, 0.93],
-    emissiveIntensity: 0.35,
+    emissiveIntensity: 0.38,
     starsOpacity: 0.0,
     sunVisible: true,
   },
@@ -358,8 +358,11 @@ export class RenderPipeline {
       this.settings.renderScale = 0.55;
       this.settings.bloom = false;
       this.settings.lensFx = false;
+      this.settings.gtao = false;
     } else {
-      // Real hardware GPU: enable crisp HDR bloom & subtle cinematic lens FX out-of-the-box!
+      // Real hardware GPU: full AAA lighting stack — 2048px CSM shadows, GTAO contact AO, HDR bloom, 4x MSAA, lens FX!
+      this.settings.shadows = 'high';
+      this.settings.gtao = true;
       this.settings.bloom = true;
       this.settings.lensFx = true;
     }
@@ -735,9 +738,10 @@ export class RenderPipeline {
     bgTex: THREE.DataTexture
   ): void {
     this.scene.environment = envRT.texture;
-    this.scene.environmentIntensity = tod === 'night' ? 0.35 : tod === 'dusk' ? 0.55 : 0.68;
+    // Calibrated IBL fill: strong enough for crisp clearcoat reflections without washing out shadowed canyons!
+    this.scene.environmentIntensity = tod === 'night' ? 0.32 : tod === 'dusk' ? 0.44 : 0.48;
     this.scene.background = bgTex;
-    this.scene.backgroundBlurriness = 0.015;
+    this.scene.backgroundBlurriness = 0.012;
     this.scene.backgroundIntensity = tod === 'night' ? 0.45 : tod === 'dusk' ? 0.72 : 0.88;
     // Align dramatic sunset clouds & warm glow directly behind the Golden Gate Bridge horizon
     const rotY = tod === 'golden' ? 1.55 : 0.6;

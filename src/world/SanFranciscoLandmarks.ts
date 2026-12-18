@@ -122,6 +122,38 @@ export class SanFranciscoLandmarks {
       this.group.add(g);
       this.cableCars.push({ group: g, x: rx, z: rz, dir, speed: 7.4 });
     }
+
+    // Upgrade both moving SF Cable Cars to the real 5,510-tri CC0 Powell Street Cable Car GLB!
+    loadSculptedGLB('sf-cable-car.glb')
+      .then((gltf) => {
+        for (const cc of this.cableCars) {
+          const model = gltf.scene.clone(true);
+          model.updateMatrixWorld(true);
+          const box = new THREE.Box3().setFromObject(model);
+          const size = new THREE.Vector3();
+          const center = new THREE.Vector3();
+          box.getSize(size);
+          if (size.x > size.z * 1.15) {
+            model.rotation.y = Math.PI * 0.5;
+            model.updateMatrixWorld(true);
+            box.setFromObject(model);
+            box.getSize(size);
+          }
+          box.getCenter(center);
+          const s = 8.4 / Math.max(size.z, 0.1);
+          model.scale.setScalar(s);
+          model.position.set(-center.x * s, -box.min.y * s, -center.z * s);
+          model.traverse((obj) => {
+            if (obj instanceof THREE.Mesh) {
+              obj.castShadow = true;
+              obj.receiveShadow = true;
+            }
+          });
+          cc.group.clear();
+          cc.group.add(model);
+        }
+      })
+      .catch(() => {});
   }
 
   private buildEmbarcaderoPalms(): void {

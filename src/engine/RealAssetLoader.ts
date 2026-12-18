@@ -24,6 +24,20 @@ const texCache = new Map<string, THREE.Texture>();
 const glbCache = new Map<string, Promise<GLTF>>();
 const hdriRawCache = new Map<string, Promise<THREE.DataTexture>>();
 
+const IS_SW_GPU = (() => {
+  try {
+    const c = document.createElement('canvas');
+    const gl = c.getContext('webgl2') || c.getContext('webgl');
+    if (!gl) return false;
+    const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+    const r = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : String(gl.getParameter(gl.RENDERER));
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /swiftshader|llvmpipe|software|mesa offscreen|basic render/i.test(r);
+  } catch {
+    return false;
+  }
+})();
+
 function loadCachedTexture(
   relPath: string,
   isColor: boolean,
@@ -44,7 +58,7 @@ function loadCachedTexture(
     tex.center.set(0.5, 0.5);
     tex.rotation = rotation;
   }
-  tex.anisotropy = 8;
+  tex.anisotropy = IS_SW_GPU ? 1 : 8;
   tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
   texCache.set(key, tex);
   return tex;

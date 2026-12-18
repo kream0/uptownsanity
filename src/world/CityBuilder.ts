@@ -515,15 +515,43 @@ export function buildSanFranciscoCity(): CityBuildResult {
             roofGeos.push(hGeo);
           }
 
-          // Architectural silhouette detail: penthouse setback or cornice parapet
+          // Architectural 3D facade relief: projecting ground-floor lobby cornice + mid-rise spandrel ledges + 4 corner pilasters (0 extra draw calls!)
+          const lobbyCornice = new THREE.BoxGeometry(bw + 0.65, 0.55, bd + 0.65);
+          lobbyCornice.translate(x, baseY + 4.5, z);
+          capGeos.push(lobbyCornice);
+
+          if (bh > 18) {
+            for (const ledgeY of [14.5, 28.5]) {
+              if (ledgeY < bh - 3) {
+                const band = new THREE.BoxGeometry(bw + 0.48, 0.48, bd + 0.48);
+                band.translate(x, baseY + ledgeY, z);
+                capGeos.push(band);
+              }
+            }
+          }
+
+          // Projecting vertical granite/steel architectural corner pilasters breaking flat box silhouettes!
+          const pilW = isFinancial ? 1.15 : 0.72;
+          for (const pxS of [-1, 1]) {
+            for (const pzS of [-1, 1]) {
+              const pil = new THREE.BoxGeometry(pilW, bh + 0.6, pilW);
+              pil.translate(x + pxS * (bw * 0.5 - pilW * 0.25), baseY + bh * 0.5, z + pzS * (bd * 0.5 - pilW * 0.25));
+              capGeos.push(pil);
+            }
+          }
+
+          // Architectural silhouette detail: penthouse setback + crown cornice parapet
           if (isFinancial && bh > 44) {
             const topW = bw * 0.62;
             const topD = bd * 0.62;
             const topH = 8 + rng() * 14;
             pushBoxBatch(mat, topW, topH, topD, x, baseY + bh + topH * 0.5, z, tileW, tileH);
-          } else if (!isFinancial && rng() > 0.45) {
-            const capGeo = new THREE.BoxGeometry(bw + 0.6, 1.1, bd + 0.6);
-            capGeo.translate(x, baseY + bh + 0.55, z);
+            const crownCap = new THREE.BoxGeometry(bw + 0.8, 0.9, bd + 0.8);
+            crownCap.translate(x, baseY + bh + 0.45, z);
+            capGeos.push(crownCap);
+          } else {
+            const capGeo = new THREE.BoxGeometry(bw + 0.75, 1.05, bd + 0.75);
+            capGeo.translate(x, baseY + bh + 0.52, z);
             capGeos.push(capGeo);
           }
 
