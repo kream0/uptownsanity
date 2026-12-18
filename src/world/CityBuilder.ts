@@ -1160,49 +1160,95 @@ function buildSFStreetInfrastructure(
 
   if (signalCoords.length === 0) return;
 
-  // Cantilevered Steel Traffic Signal Mast + Arm + Housing (merged into 1 instanced draw call!)
+  // Cantilevered Steel Traffic Signal Mast + Arm + Backplate + Hooded Visor Signal Housing (1 draw call!)
   const mastParts: THREE.BufferGeometry[] = [];
-  const pole = new THREE.CylinderGeometry(0.14, 0.19, 6.6, 6);
-  pole.translate(0, 3.3, 0);
+  const flange = new THREE.CylinderGeometry(0.28, 0.34, 0.38, 8);
+  flange.translate(0, 0.19, 0);
+  mastParts.push(flange);
+
+  const pole = new THREE.CylinderGeometry(0.14, 0.2, 6.7, 8);
+  pole.translate(0, 3.35, 0);
   mastParts.push(pole);
 
-  const arm = new THREE.CylinderGeometry(0.08, 0.12, 6.2, 6);
+  const arm = new THREE.CylinderGeometry(0.08, 0.13, 6.4, 8);
   arm.rotateZ(Math.PI / 2);
-  arm.translate(3.1, 6.3, 0);
+  arm.translate(3.2, 6.32, 0);
   mastParts.push(arm);
 
-  const housing = new THREE.BoxGeometry(0.46, 1.18, 0.44);
+  // Sculpted signal head with dark glare backplate & 3 overhanging lens visors
+  const backplate = new THREE.BoxGeometry(0.68, 1.38, 0.08);
+  backplate.translate(5.2, 5.75, -0.18);
+  mastParts.push(backplate);
+
+  const housing = new THREE.BoxGeometry(0.46, 1.18, 0.38);
   housing.translate(5.2, 5.75, 0);
   mastParts.push(housing);
+
+  for (const vy of [5.53, 5.86, 6.19]) {
+    const visor = new THREE.CylinderGeometry(0.16, 0.16, 0.28, 8, 1, true, -Math.PI * 0.5, Math.PI);
+    visor.rotateX(Math.PI / 2);
+    visor.translate(5.2, vy, 0.28);
+    mastParts.push(visor);
+  }
 
   const mastGeo = mergeGeometries(mastParts, false)!;
   mastParts.forEach((g) => g.dispose());
 
   const mastMat = new THREE.MeshStandardMaterial({
-    color: 0x262d35,
-    roughness: 0.55,
-    metalness: 0.68,
+    color: 0x222931,
+    roughness: 0.48,
+    metalness: 0.72,
+    envMapIntensity: 1.15,
+  });
+
+  // Authentic San Francisco Overhead Green Reflective Street Name Blade ("MARKET ST")
+  const bladeCanvas = document.createElement('canvas');
+  bladeCanvas.width = 512;
+  bladeCanvas.height = 128;
+  const bctx = bladeCanvas.getContext('2d')!;
+  bctx.fillStyle = '#0b5d3b';
+  bctx.fillRect(0, 0, 512, 128);
+  bctx.strokeStyle = '#f8fafc';
+  bctx.lineWidth = 8;
+  bctx.strokeRect(10, 10, 492, 108);
+  bctx.fillStyle = '#ffffff';
+  bctx.font = 'bold 62px system-ui, sans-serif';
+  bctx.textAlign = 'center';
+  bctx.textBaseline = 'middle';
+  bctx.fillText('MARKET ST', 256, 66);
+  const bladeTex = new THREE.CanvasTexture(bladeCanvas);
+  bladeTex.colorSpace = THREE.SRGBColorSpace;
+  bladeTex.anisotropy = 4;
+
+  const bladeGeo = new THREE.BoxGeometry(2.35, 0.54, 0.08);
+  bladeGeo.translate(2.55, 6.34, 0.12);
+  const bladeMat = new THREE.MeshStandardMaterial({
+    map: bladeTex,
+    roughness: 0.34,
+    metalness: 0.18,
+    envMapIntensity: 0.9,
   });
 
   // Glowing Emerald Green & Red signal lenses (2 tiny instanced meshes!)
-  const greenLensGeo = new THREE.CircleGeometry(0.14, 8);
-  greenLensGeo.translate(5.2, 5.42, 0.24);
-  const redLensGeo = new THREE.CircleGeometry(0.14, 8);
-  redLensGeo.translate(5.2, 6.08, 0.24);
+  const greenLensGeo = new THREE.CircleGeometry(0.135, 10);
+  greenLensGeo.translate(5.2, 5.42, 0.21);
+  const redLensGeo = new THREE.CircleGeometry(0.135, 10);
+  redLensGeo.translate(5.2, 6.08, 0.21);
 
   const greenMat = new THREE.MeshStandardMaterial({
     color: 0x22c55e,
     emissive: new THREE.Color(0x16a34a),
-    emissiveIntensity: 2.2,
+    emissiveIntensity: 2.4,
   });
   const redMat = new THREE.MeshStandardMaterial({
     color: 0xef4444,
     emissive: new THREE.Color(0xdc2626),
-    emissiveIntensity: 2.0,
+    emissiveIntensity: 2.2,
   });
   lampMaterials.push(greenMat, redMat);
 
   const mastInst = new THREE.InstancedMesh(mastGeo, mastMat, signalCoords.length);
+  const bladeInst = new THREE.InstancedMesh(bladeGeo, bladeMat, signalCoords.length);
   const greenInst = new THREE.InstancedMesh(greenLensGeo, greenMat, Math.ceil(signalCoords.length / 2));
   const redInst = new THREE.InstancedMesh(redLensGeo, redMat, Math.floor(signalCoords.length / 2));
 
@@ -1212,8 +1258,10 @@ function buildSFStreetInfrastructure(
   signalCoords.forEach((s, i) => {
     dummy.position.set(s.x, s.y, s.z);
     dummy.rotation.set(0, s.yaw, 0);
+    dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();
     mastInst.setMatrixAt(i, dummy.matrix);
+    bladeInst.setMatrixAt(i, dummy.matrix);
     if (i % 2 === 0 && gi < greenInst.count) {
       greenInst.setMatrixAt(gi++, dummy.matrix);
     } else if (ri < redInst.count) {
@@ -1221,7 +1269,33 @@ function buildSFStreetInfrastructure(
     }
   });
 
-  group.add(mastInst, greenInst, redInst);
+  group.add(mastInst, bladeInst, greenInst, redInst);
+
+  // Sculpted NVIDIA USDCraft-10K Corner Secondary Traffic Signals & Street Sign Posts along downtown intersections!
+  const centralSignals = signalCoords.filter((s) => s.x >= -20 && s.x <= 210 && Math.abs(s.z) <= 170);
+  if (centralSignals.length > 0) {
+    loadSculptedGLB('street-sign-post.glb')
+      .then((gltf) => {
+        const geo = extractMergedPropGeometry(gltf.scene, 3.2);
+        if (!geo) return;
+        const mat = new THREE.MeshStandardMaterial({
+          vertexColors: true,
+          roughness: 0.44,
+          metalness: 0.55,
+          envMapIntensity: 1.1,
+        });
+        const postInst = new THREE.InstancedMesh(geo, mat, centralSignals.length);
+        centralSignals.forEach((s, i) => {
+          dummy.position.set(s.x + (s.yaw === 0 ? -1.1 : 1.1), s.y, s.z + (s.yaw === 0 ? 1.4 : -1.4));
+          dummy.rotation.set(0, s.yaw, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          postInst.setMatrixAt(i, dummy.matrix);
+        });
+        group.add(postInst);
+      })
+      .catch(() => {});
+  }
 }
 
 function buildStreetLamps(
