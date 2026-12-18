@@ -1188,23 +1188,65 @@ function buildInstancedTrees(
   crownInst.castShadow = true;
   crownInst.receiveShadow = true;
 
+  // Authentic San Francisco recessed dark cast-iron square sidewalk tree grates grounding every tree trunk!
+  const treeGrateGeo = new THREE.BoxGeometry(1.75, 0.05, 1.75);
+  const treeGrateMat = new THREE.MeshStandardMaterial({
+    color: 0x20242a,
+    roughness: 0.58,
+    metalness: 0.62,
+  });
+  const treeGrateInst = new THREE.InstancedMesh(treeGrateGeo, treeGrateMat, trees.length);
+  treeGrateInst.receiveShadow = true;
+
+  // Iconic San Francisco street-corner newspaper honor boxes (SF Chronicle blue, red & amber racks!)
+  const boxGeo = new THREE.BoxGeometry(0.48, 1.12, 0.42);
+  boxGeo.translate(0, 0.56, 0);
+  const boxMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.36,
+    metalness: 0.32,
+  });
+  const boxInst = new THREE.InstancedMesh(boxGeo, boxMat, Math.max(1, Math.floor(trees.length * 0.5)));
+  boxInst.castShadow = true;
+  boxInst.receiveShadow = true;
+  const rackPalette = [0x1d4ed8, 0xb91c1c, 0xd97706, 0x0f766e];
+
   const dummy = new THREE.Object3D();
   const color = new THREE.Color();
+  let boxIdx = 0;
   trees.forEach((t, i) => {
     dummy.position.set(t.x, t.y - 0.15, t.z);
-    dummy.rotation.y = (i * 2.39996) % (Math.PI * 2);
+    dummy.rotation.set(0, (i * 2.39996) % (Math.PI * 2), 0);
     const s = t.scale * (0.86 + (i % 4) * 0.075);
     dummy.scale.set(s * (0.94 + (i % 3) * 0.06), s * (0.95 + (i % 2) * 0.1), s * (0.94 + ((i + 1) % 3) * 0.06));
     dummy.updateMatrix();
     trunkInst.setMatrixAt(i, dummy.matrix);
     crownInst.setMatrixAt(i, dummy.matrix);
 
+    // Flush cast-iron tree grate around trunk base
+    dummy.position.set(t.x, t.y + 0.04, t.z);
+    dummy.rotation.set(0, 0, 0);
+    dummy.scale.set(1, 1, 1);
+    dummy.updateMatrix();
+    treeGrateInst.setMatrixAt(i, dummy.matrix);
+
+    if (i % 2 === 0 && boxIdx < boxInst.count) {
+      dummy.position.set(t.x + 1.15, t.y + 0.02, t.z + 0.65);
+      dummy.rotation.set(0, ((i % 4) * Math.PI) / 2, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      boxInst.setMatrixAt(boxIdx, dummy.matrix);
+      color.setHex(rackPalette[boxIdx % rackPalette.length]);
+      boxInst.setColorAt(boxIdx, color);
+      boxIdx++;
+    }
+
     // Rich organic SF olive-oak / cypress foliage tonal variation per tree
     color.setHSL(0.26 + ((i * 29) % 8) * 0.008, 0.34, 0.48 + ((i * 13) % 6) * 0.03);
     crownInst.setColorAt(i, color);
   });
 
-  group.add(trunkInst, crownInst);
+  group.add(trunkInst, crownInst, treeGrateInst, boxInst);
 }
 
 /**

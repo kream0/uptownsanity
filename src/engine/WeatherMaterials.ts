@@ -96,13 +96,22 @@ export function enhanceRoadMaterialWithWeather(
            float tarDark = 1.0 - smoothstep(0.026, 0.005, abs(crackN2 - 0.5)) * 0.42;
            float curbEdge = smoothstep(0.41, 0.50, abs(fract(vRoadUv.x) - 0.5));
            float curbAO = mix(1.0, 0.62, curbEdge);
-           float cShadow = wNoise(vWeatherWorldPos.xz * 0.0085 + vec2(uWeatherTime * 0.035, -uWeatherTime * 0.018));
-           float cloudDim = 1.0 - smoothstep(0.45, 0.78, cShadow) * uCloudShadowStrength;
-           diffuseColor.rgb *= wearTint * tarDark * curbAO * mix(1.0, 0.62, uWetness * 0.75) * cloudDim;`
-        );
-  };
-  mat.needsUpdate = true;
-}
+            float cShadow = wNoise(vWeatherWorldPos.xz * 0.0085 + vec2(uWeatherTime * 0.035, -uWeatherTime * 0.018));
+            float cloudDim = 1.0 - smoothstep(0.45, 0.78, cShadow) * uCloudShadowStrength;
+            diffuseColor.rgb *= wearTint * tarDark * curbAO * mix(1.0, 0.62, uWetness * 0.75) * cloudDim;
+            // Subtle grazing golden-hour specular road sheen + shimmering wet-puddle urban reflection streaks in Rain!
+            vec3 viewRoad = normalize(cameraPosition - vWeatherWorldPos);
+            float roadGrazing = pow(1.0 - clamp(viewRoad.y, 0.0, 1.0), 3.4);
+            float wetN = wNoise(vWeatherWorldPos.xz * 0.065) * 0.65 + wNoise(vWeatherWorldPos.xz * 0.19) * 0.35;
+            float wetMask = smoothstep(0.56 - uWetness * 0.22, 0.72 - uWetness * 0.16, wetN) * uWetness;
+            float streak = wNoise(vec2(vWeatherWorldPos.x * 0.38, vWeatherWorldPos.z * 0.07 + uWeatherTime * 0.12));
+            vec3 puddleBounce = mix(vec3(0.48, 0.62, 0.84), vec3(1.15, 0.80, 0.42), smoothstep(0.42, 0.76, streak));
+            diffuseColor.rgb += puddleBounce * wetMask * roadGrazing * 0.55;
+            diffuseColor.rgb += vec3(0.28, 0.22, 0.15) * roadGrazing * (1.0 - curbEdge) * 0.16;`
+         );
+   };
+   mat.needsUpdate = true;
+ }
 
 /**
  * Enhances San Francisco skyscraper & mid-rise PBR materials via onBeforeCompile with:

@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { createSoftParticleTexture } from '../engine/ProceduralTextures';
 import { getSurfaceHeight } from '../world/Terrain';
 
 interface Particle {
@@ -31,6 +30,7 @@ export class ParticleSystem {
   private colors: Float32Array;
   private sizes: Float32Array;
   private alphas: Float32Array;
+  private rotations: Float32Array;
   private geometry: THREE.BufferGeometry;
 
   // Skid mark decal ring buffer
@@ -44,11 +44,42 @@ export class ParticleSystem {
   private oilMesh: THREE.InstancedMesh;
   private oilCursor = 0;
 
+  private static createVolumetricSmokeTexture(): THREE.CanvasTexture {
+    const c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 128;
+    const ctx = c.getContext('2d')!;
+    ctx.clearRect(0, 0, 128, 128);
+    // Multi-lobe turbulent smoke cloud with subtle golden-hour top-lighting & cool shadowed belly
+    const puffs: Array<[number, number, number, string, string]> = [
+      [64, 68, 44, 'rgba(195,202,212,0.45)', 'rgba(170,180,192,0)'],
+      [48, 56, 36, 'rgba(248,242,232,0.52)', 'rgba(220,214,206,0)'],
+      [80, 58, 34, 'rgba(255,248,236,0.50)', 'rgba(225,218,210,0)'],
+      [62, 46, 32, 'rgba(255,250,242,0.58)', 'rgba(235,228,220,0)'],
+      [52, 76, 30, 'rgba(175,182,194,0.42)', 'rgba(160,168,180,0)'],
+      [76, 74, 28, 'rgba(185,190,200,0.40)', 'rgba(160,168,180,0)'],
+    ];
+    for (const [x, y, r, inner, outer] of puffs) {
+      const g = ctx.createRadialGradient(x, y, r * 0.1, x, y, r);
+      g.addColorStop(0, inner);
+      g.addColorStop(0.55, inner.replace(/0\.\d+\)/, '0.22)'));
+      g.addColorStop(1, outer);
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+
   constructor() {
     this.positions = new Float32Array(this.maxParticles * 3);
     this.colors = new Float32Array(this.maxParticles * 3);
     this.sizes = new Float32Array(this.maxParticles);
     this.alphas = new Float32Array(this.maxParticles);
+    this.rotations = new Float32Array(this.maxParticles);
 
     for (let i = 0; i < this.maxParticles; i++) {
       this.particles.push({
@@ -65,6 +96,7 @@ export class ParticleSystem {
         color: new THREE.Color(1, 1, 1),
       });
       this.positions[i * 3 + 1] = -9999;
+      this.rotations[i] = Math.random() * Math.PI * 2;
     }
 
     this.geometry = new THREE.BufferGeometry();
@@ -72,8 +104,9 @@ export class ParticleSystem {
     this.geometry.setAttribute('aColor', new THREE.BufferAttribute(this.colors, 3));
     this.geometry.setAttribute('aSize', new THREE.BufferAttribute(this.sizes, 1));
     this.geometry.setAttribute('aAlpha', new THREE.BufferAttribute(this.alphas, 1));
+    this.geometry.setAttribute('aRot', new THREE.BufferAttribute(this.rotations, 1));
 
-    const spriteTex = createSoftParticleTexture(false);
+    const spriteTex = ParticleSystem.createVolumetricSmokeTexture();
     const mat = new THREE.ShaderMaterial({
       uniforms: {
         uMap: { value: spriteTex },
@@ -82,13 +115,16 @@ export class ParticleSystem {
         attribute vec3 aColor;
         attribute float aSize;
         attribute float aAlpha;
+        attribute float aRot;
         varying vec3 vColor;
         varying float vAlpha;
+        varying float vRot;
         void main() {
           vColor = aColor;
           vAlpha = aAlpha;
+          vRot = aRot;
           vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-          gl_PointSize = clamp(aSize * (340.0 / max(1.0, -mvPos.z)), 1.0, 128.0);
+          gl_PointSize = clamp(aSize * (360.0 / max(1.0, -mvPos.z)), 1.0, 148.0);
           gl_Position = projectionMatrix * mvPos;
         }
       `,
@@ -96,8 +132,13 @@ export class ParticleSystem {
         uniform sampler2D uMap;
         varying vec3 vColor;
         varying float vAlpha;
+        varying float vRot;
         void main() {
-          vec4 tex = texture2D(uMap, gl_PointCoord);
+          vec2 uv = gl_PointCoord - 0.5;
+          float c = cos(vRot);
+          float s = sin(vRot);
+          vec2 rUv = vec2(uv.x * c - uv.y * s, uv.x * s + uv.y * c) + 0.5;
+          vec4 tex = texture2D(uMap, rUv);
           float a = tex.a * vAlpha;
           if (a < 0.01) discard;
           gl_FragColor = vec4(vColor * tex.rgb, a);
@@ -193,13 +234,13 @@ export class ParticleSystem {
   }
 
   public emitTireSmoke(origin: THREE.Vector3, carVel: THREE.Vector3): void {
-    const c = new THREE.Color(0.82, 0.84, 0.86);
+    const c = new THREE.Color(0.95, 0.91, 0.86);
     const v = new THREE.Vector3(
-      carVel.x * 0.12 + (Math.random() - 0.5) * 1.8,
-      0.8 + Math.random() * 1.2,
-      carVel.z * 0.12 + (Math.random() - 0.5) * 1.8
+      carVel.x * 0.14 + (Math.random() - 0.5) * 2.2,
+      1.05 + Math.random() * 1.45,
+      carVel.z * 0.14 + (Math.random() - 0.5) * 2.2
     );
-    this.spawn(origin, v, 0.55 + Math.random() * 0.35, 0.65, 2.5, c, -0.5, 2.2, false);
+    this.spawn(origin, v, 0.68 + Math.random() * 0.42, 0.72, 3.25, c, -0.65, 2.0, false);
   }
 
   public emitDamagePlume(origin: THREE.Vector3, hpRatio: number): void {

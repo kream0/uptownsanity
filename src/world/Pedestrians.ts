@@ -65,15 +65,16 @@ export class PedestrianManager {
   }
 
   private spawnPedestrians(): void {
-    const jacketColors = [0xd97706, 0x2563eb, 0x059669, 0xb91c1c, 0x475569, 0x0f766e, 0xbe123c];
+    const jacketColors = [0x1e293b, 0x334155, 0x7c2d12, 0x1e3a5f, 0x3f4f3c, 0x4b3832, 0x8a3b2c];
 
     const spawns: Array<{ x: number; z: number; color: number; count: number }> = [];
     let count = 0;
     for (let ix = GRID_MIN; ix <= GRID_MAX; ix++) {
       for (let iz = GRID_MIN; iz < GRID_MAX; iz++) {
-        if ((ix + iz) % 2 !== 0) continue;
+        // Include Market Street (ix === 2) plus alternating downtown blocks for authentic SF foot traffic!
+        if (ix !== 2 && (ix + iz) % 2 !== 0) continue;
         const side = count % 2 === 0 ? 1 : -1;
-        const x = ix * BLOCK_STRIDE + side * (HALF_ROAD + 1.85);
+        const x = ix * BLOCK_STRIDE + side * (HALF_ROAD + 2.05);
         const z = (iz + 0.5) * BLOCK_STRIDE + ((count % 3) - 1) * 14;
         if (x > BAY_SHORELINE_X - 3) continue;
         spawns.push({ x, z, color: jacketColors[count % jacketColors.length], count });
@@ -82,19 +83,20 @@ export class PedestrianManager {
     }
 
     const n = spawns.length;
-    const jacketMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.75 });
-    const skinMat = new THREE.MeshStandardMaterial({ color: 0xe6bc9a, roughness: 0.72 });
-    const hairMat = new THREE.MeshStandardMaterial({ color: 0x261d17, roughness: 0.85 });
-    const pantsMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.85 });
+    const jacketMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.82 });
+    const skinMat = new THREE.MeshStandardMaterial({ color: 0xdfb18c, roughness: 0.74 });
+    const hairMat = new THREE.MeshStandardMaterial({ color: 0x261d17, roughness: 0.88 });
+    const pantsMat = new THREE.MeshStandardMaterial({ color: 0x1a202c, roughness: 0.88 });
 
-    const headGeo = new THREE.SphereGeometry(0.17, 7, 6);
-    const hairGeo = new THREE.SphereGeometry(0.178, 7, 5, 0, Math.PI * 2, 0, Math.PI * 0.55);
-    const torsoGeo = new THREE.BoxGeometry(0.38, 0.56, 0.22);
-    torsoGeo.translate(0, 0.28, 0);
-    const armGeo = new THREE.BoxGeometry(0.11, 0.54, 0.11);
+    const headGeo = new THREE.SphereGeometry(0.145, 10, 8);
+    const hairGeo = new THREE.SphereGeometry(0.153, 10, 6, 0, Math.PI * 2, 0, Math.PI * 0.56);
+    const torsoGeo = new THREE.CapsuleGeometry(0.165, 0.32, 4, 8);
+    torsoGeo.scale(1.18, 1.0, 0.72);
+    torsoGeo.translate(0, 0.29, 0);
+    const armGeo = new THREE.CapsuleGeometry(0.052, 0.42, 4, 6);
     armGeo.translate(0, -0.24, 0);
-    const legGeo = new THREE.BoxGeometry(0.14, 0.74, 0.16);
-    legGeo.translate(0, -0.37, 0);
+    const legGeo = new THREE.CapsuleGeometry(0.068, 0.58, 4, 6);
+    legGeo.translate(0, -0.36, 0);
 
     this.torsoInst = new THREE.InstancedMesh(torsoGeo, jacketMat, n);
     this.headInst = new THREE.InstancedMesh(headGeo, skinMat, n);
@@ -103,6 +105,8 @@ export class PedestrianManager {
     this.legInst = new THREE.InstancedMesh(legGeo, pantsMat, n * 2);
 
     this.torsoInst.castShadow = true;
+    this.torsoInst.receiveShadow = true;
+    this.legInst.castShadow = true;
     this.torsoInst.frustumCulled = false;
     this.headInst.frustumCulled = false;
     this.hairInst.frustumCulled = false;
