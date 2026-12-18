@@ -109,3 +109,55 @@ export function loadSculptedGLB(filename: string): Promise<GLTF> {
   glbCache.set(filename, promise);
   return promise;
 }
+
+/**
+ * Safely de-quantizes Meshopt / KHR_mesh_quantization (normalized Int16/Uint16) GLB geometry into
+ * unquantized Float32Array attributes and bakes mesh.matrixWorld so translate()/scale() never clamp to [-1, 1].
+ */
+export function extractBakedFloat32Geometry(mesh: THREE.Mesh): THREE.BufferGeometry {
+  const src = mesh.geometry;
+  const geo = new THREE.BufferGeometry();
+  const posAttr = src.attributes.position as THREE.BufferAttribute;
+  const count = posAttr.count;
+
+  const posOut = new Float32Array(count * 3);
+  const v = new THREE.Vector3();
+  for (let i = 0; i < count; i++) {
+    v.fromBufferAttribute(posAttr, i).applyMatrix4(mesh.matrixWorld);
+    posOut[i * 3] = v.x;
+    posOut[i * 3 + 1] = v.y;
+    posOut[i * 3 + 2] = v.z;
+  }
+  geo.setAttribute('position', new THREE.BufferAttribute(posOut, 3));
+
+  const normAttr = src.attributes.normal as THREE.BufferAttribute | undefined;
+  if (normAttr) {
+    const normOut = new Float32Array(count * 3);
+    const nMat = new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld);
+    for (let i = 0; i < count; i++) {
+      v.fromBufferAttribute(normAttr, i).applyMatrix3(nMat).normalize();
+      normOut[i * 3] = v.x;
+      normOut[i * 3 + 1] = v.y;
+      normOut[i * 3 + 2] = v.z;
+    }
+    geo.setAttribute('normal', new THREE.BufferAttribute(normOut, 3));
+  }
+
+  const uvAttr = src.attributes.uv as THREE.BufferAttribute | undefined;
+  if (uvAttr) {
+    const uvOut = new Float32Array(count * 2);
+    for (let i = 0; i < count; i++) {
+      uvOut[i * 2] = uvAttr.getX(i);
+      uvOut[i * 2 + 1] = uvAttr.getY(i);
+    }
+    geo.setAttribute('uv', new THREE.BufferAttribute(uvOut, 2));
+  }
+
+  if (src.index) {
+    geo.setIndex(src.index.clone());
+  }
+  if (!normAttr) {
+    geo.computeVertexNormals();
+  }
+  return geo;
+}

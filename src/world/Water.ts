@@ -175,13 +175,25 @@ export class BayWater {
   }
 
   private buildAlcatrazAndHeadlands(): THREE.Mesh {
-    const rockMat = new THREE.MeshStandardMaterial({ color: 0x5c6361, roughness: 0.92 });
+    const rockMat = new THREE.MeshStandardMaterial({ color: 0x5c625e, roughness: 0.94, flatShading: false });
     const wallMat = new THREE.MeshStandardMaterial({ color: 0xc9c3b6, roughness: 0.84 });
 
-    // Alcatraz rock island
-    const island = new THREE.Mesh(new THREE.CylinderGeometry(42, 62, 22, 12), rockMat);
-    island.scale.set(1.4, 1, 0.85);
-    island.position.set(BAY_SHORELINE_X + 340, 6, -240);
+    // Organic sculpted Alcatraz rock island (displaced cliff silhouette, not a bare cylinder!)
+    const islandGeo = new THREE.CylinderGeometry(42, 66, 22, 24, 4);
+    const iPos = islandGeo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < iPos.count; i++) {
+      const vx = iPos.getX(i);
+      const vy = iPos.getY(i);
+      const vz = iPos.getZ(i);
+      const ang = Math.atan2(vz, vx);
+      const ridge = Math.sin(ang * 3.0) * 6.5 + Math.cos(ang * 5.0 + 1.2) * 3.8 + Math.sin(ang * 9.0) * 1.8;
+      const rScale = 1 + (ridge / 58) * (vy < 9 ? 1.0 : 0.45);
+      iPos.setXYZ(i, vx * rScale, vy + (vy > 8 ? Math.sin(vx * 0.08 + vz * 0.07) * 1.6 : 0), vz * rScale);
+    }
+    islandGeo.computeVertexNormals();
+    const island = new THREE.Mesh(islandGeo, rockMat);
+    island.scale.set(1.42, 1, 0.86);
+    island.position.set(BAY_SHORELINE_X + 340, 5.5, -240);
     this.mesh.add(island);
 
     // Cellhouse silhouette & Lighthouse tower
@@ -208,19 +220,59 @@ export class BayWater {
     beam.position.set(BAY_SHORELINE_X + 362, 39, -232);
     this.mesh.add(beam);
 
-    // Marin Headlands coastal ridges across the Golden Gate
-    const headlandMat = new THREE.MeshStandardMaterial({ color: 0x4b5c4d, roughness: 0.95 });
-    const ridges: Array<[number, number, number, number, number]> = [
-      [-120, 48, -740, 240, 120],
-      [180, 62, -790, 280, 150],
-      [480, 42, -720, 220, 110],
-    ];
-    for (const [rx, ry, rz, rad, h] of ridges) {
-      const hill = new THREE.Mesh(new THREE.ConeGeometry(rad, h, 8), headlandMat);
-      hill.scale.set(1.3, 1, 0.7);
-      hill.position.set(rx, ry - h * 0.25, rz);
-      this.mesh.add(hill);
+    // Sculpted continuous Marin Headlands coastal mountain range across the Golden Gate (1 draw call!)
+    const ridgeW = 1520;
+    const ridgeD = 380;
+    const ridgeGeo = new THREE.PlaneGeometry(ridgeW, ridgeD, 84, 24);
+    ridgeGeo.rotateX(-Math.PI / 2);
+    const rPos = ridgeGeo.attributes.position as THREE.BufferAttribute;
+    const rColors = new Float32Array(rPos.count * 3);
+    const colLow = new THREE.Color(0x475244);   // Coastal bluff & dark cypress ravines
+    const colMid = new THREE.Color(0x6e6c4e);   // Golden California coastal chaparral grass
+    const colPeak = new THREE.Color(0x887d66);  // Sun-bleached Marin ridge crests
+    const tmpCol = new THREE.Color();
+
+    for (let i = 0; i < rPos.count; i++) {
+      const lx = rPos.getX(i); // -760..760
+      const lz = rPos.getZ(i); // -190..190
+      const nx = lx / (ridgeW * 0.5);
+      const nz = lz / (ridgeD * 0.5);
+      // Smooth coastal bluff falloff to water on front (+Z), back (-Z), and far ends
+      const envX = Math.max(0, 1 - nx * nx * 0.88);
+      const envZ = Math.max(0, Math.cos(nz * Math.PI * 0.5));
+      const envelope = Math.pow(envX, 0.75) * Math.pow(envZ, 1.15);
+
+      // Multi-octave organic coastal mountain peaks (Hawk Hill + Slacker Hill + Wolf Ridge)
+      const h1 = 0.55 + 0.45 * Math.sin(lx * 0.0052 + 0.9);
+      const h2 = 0.5 + 0.5 * Math.cos(lx * 0.0115 - lz * 0.009 + 0.4);
+      const h3 = 0.5 + 0.5 * Math.sin(lx * 0.024 + lz * 0.021);
+      const ravine = 1.0 - Math.abs(Math.sin(lx * 0.018 - lz * 0.014)) * 0.28;
+      const height = Math.max(-4, envelope * (62 + 78 * h1 * h2 + 22 * h3) * ravine - 3.5);
+      rPos.setY(i, height);
+
+      // Vertex-colored elevation & ravine shading
+      const elev = THREE.MathUtils.clamp(height / 115, 0, 1);
+      if (elev < 0.5) {
+        tmpCol.copy(colLow).lerp(colMid, elev * 2);
+      } else {
+        tmpCol.copy(colMid).lerp(colPeak, (elev - 0.5) * 2);
+      }
+      tmpCol.multiplyScalar(0.84 + 0.26 * ravine);
+      rColors[i * 3] = tmpCol.r;
+      rColors[i * 3 + 1] = tmpCol.g;
+      rColors[i * 3 + 2] = tmpCol.b;
     }
+    ridgeGeo.setAttribute('color', new THREE.BufferAttribute(rColors, 3));
+    ridgeGeo.computeVertexNormals();
+
+    const headlandMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.96,
+      metalness: 0.0,
+    });
+    const headlands = new THREE.Mesh(ridgeGeo, headlandMat);
+    headlands.position.set(160, WATER_LEVEL, -840);
+    this.mesh.add(headlands);
 
     return beam;
   }

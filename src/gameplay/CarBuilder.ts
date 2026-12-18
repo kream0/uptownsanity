@@ -147,7 +147,7 @@ export interface BuiltVehicleMesh {
   root: THREE.Group;
   bodyGroup: THREE.Group;
   frontWheels: THREE.Group[];
-  rearWheels: THREE.Mesh[];
+  rearWheels: THREE.Object3D[];
   brakeLightMat: THREE.MeshStandardMaterial;
   headlightMat: THREE.MeshStandardMaterial;
   headlightSpot?: THREE.SpotLight;
@@ -159,19 +159,48 @@ export interface BuiltVehicleMesh {
 }
 
 let _contactShadowTex: THREE.CanvasTexture | null = null;
-function getContactShadowTexture(): THREE.CanvasTexture {
+export function getContactShadowTexture(): THREE.CanvasTexture {
   if (_contactShadowTex) return _contactShadowTex;
   const c = document.createElement('canvas');
-  c.width = 128;
-  c.height = 128;
+  c.width = 256;
+  c.height = 256;
   const ctx = c.getContext('2d')!;
-  const g = ctx.createRadialGradient(64, 64, 18, 64, 64, 62);
-  g.addColorStop(0, 'rgba(0, 0, 0, 0.92)');
-  g.addColorStop(0.55, 'rgba(0, 0, 0, 0.68)');
-  g.addColorStop(0.82, 'rgba(0, 0, 0, 0.24)');
-  g.addColorStop(1, 'rgba(0, 0, 0, 0)');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, 128, 128);
+  ctx.clearRect(0, 0, 256, 256);
+
+  // Soft outer ambient penumbra
+  const outer = ctx.createRadialGradient(128, 128, 30, 128, 128, 122);
+  outer.addColorStop(0, 'rgba(0, 0, 0, 0.88)');
+  outer.addColorStop(0.58, 'rgba(0, 0, 0, 0.56)');
+  outer.addColorStop(0.84, 'rgba(0, 0, 0, 0.16)');
+  outer.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = outer;
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Tighter dark chassis underbody core (for realistic grounded silhouette!)
+  ctx.save();
+  ctx.filter = 'blur(12px)';
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.72)';
+  ctx.beginPath();
+  ctx.roundRect(54, 34, 148, 188, 34);
+  ctx.fill();
+  ctx.restore();
+
+  // Four deep tire contact-patch AO pockets
+  const wheelPts: Array<[number, number]> = [
+    [60, 68],
+    [196, 68],
+    [60, 188],
+    [196, 188],
+  ];
+  for (const [wx, wy] of wheelPts) {
+    const wg = ctx.createRadialGradient(wx, wy, 4, wx, wy, 26);
+    wg.addColorStop(0, 'rgba(0, 0, 0, 0.92)');
+    wg.addColorStop(0.55, 'rgba(0, 0, 0, 0.42)');
+    wg.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = wg;
+    ctx.fillRect(wx - 28, wy - 28, 56, 56);
+  }
+
   _contactShadowTex = new THREE.CanvasTexture(c);
   return _contactShadowTex;
 }
@@ -1516,9 +1545,104 @@ function upgradeVehicleWithSculptedGLB(
 
       // Mount the sculpted GLB inside bodyGroup so pitch/roll suspension physics animate it naturally!
       built.bodyGroup.add(wrapper);
+
+      // Hook real sculpted GLB wheel nodes into VehiclePhysics spin/steer/handbrake-lockup!
+      bindSculptedGLBWheels(built, wrapper, model, filename);
     })
     .catch(() => {
       // Retain procedural fallback silently if model fails to fetch
     });
+}
+
+function bindSculptedGLBWheels(
+  built: BuiltVehicleMesh,
+  wrapper: THREE.Group,
+  model: THREE.Object3D,
+  filename: string
+): void {
+  const wheelSet = new Set<THREE.Object3D>();
+  model.traverse((obj) => {
+    const n = obj.name || '';
+    const nl = n.toLowerCase();
+    if (filename === 'classic_muscle.glb') {
+      if (n === 'Cube.001_3' || n === 'Cube.002_4' || n === 'Cube.004_5' || n === 'Cube.005_6') {
+        wheelSet.add(obj);
+      }
+    } else if (filename === 'retro_coupe.glb') {
+      if (nl.startsWith('wheel_') && nl.endsWith('_tyre') && obj.parent) {
+        wheelSet.add(obj.parent);
+      }
+    } else if (filename === 'grand_tourer.glb') {
+      if ((nl === 'wheel_fl' || nl === 'wheel_fr' || nl === 'wheel_rl' || nl === 'wheel_rr') && obj.parent) {
+        wheelSet.add(obj.parent);
+      }
+    } else if (filename === 'wedge_coupe.glb') {
+      if (n.startsWith('Wheel_')) {
+        wheelSet.add(obj);
+      }
+    } else if (filename === 'muscle_coupe.glb') {
+      if (
+        n === 'LowPolyMuscle.001' ||
+        n === 'LowPolyMuscle.002' ||
+        n === 'LowPolyMuscle.003' ||
+        n === 'LowPolyMuscle.004'
+      ) {
+        wheelSet.add(obj);
+      }
+    } else if (filename === 'delivery_van.glb') {
+      if (n === 'wheel_01' || n === 'wheel_02' || n === 'wheel_003' || n === 'wheel_004') {
+        wheelSet.add(obj);
+      }
+    }
+  });
+
+  if (wheelSet.size < 4) return;
+
+  built.root.updateMatrixWorld(true);
+  const invWrapper = new THREE.Matrix4().copy(wrapper.matrixWorld).invert();
+  const newFront: THREE.Group[] = [];
+  const newRear: THREE.Object3D[] = [];
+  const localBox = new THREE.Box3();
+  const tmpV = new THREE.Vector3();
+
+  for (const wNode of wheelSet) {
+    // Compute exact wheel bounding box in wrapper-local car coordinates (+Z forward, +Y up)
+    localBox.makeEmpty();
+    wNode.traverse((child) => {
+      if (!(child instanceof THREE.Mesh)) return;
+      const posAttr = child.geometry.attributes.position as THREE.BufferAttribute | undefined;
+      if (!posAttr) return;
+      const relMat = new THREE.Matrix4().multiplyMatrices(invWrapper, child.matrixWorld);
+      for (let i = 0; i < posAttr.count; i++) {
+        tmpV.fromBufferAttribute(posAttr, i).applyMatrix4(relMat);
+        localBox.expandByPoint(tmpV);
+      }
+    });
+    if (localBox.isEmpty()) continue;
+
+    const center = localBox.getCenter(new THREE.Vector3());
+    const steerPivot = new THREE.Group();
+    steerPivot.position.copy(center);
+    const spinGroup = new THREE.Group();
+    steerPivot.add(spinGroup);
+    wrapper.add(steerPivot);
+    wrapper.updateMatrixWorld(true);
+
+    // Reparent sculpted wheel cleanly around its exact geometric axle center (zero offset wobble!)
+    spinGroup.attach(wNode);
+
+    if (center.z > 0) {
+      newFront.push(steerPivot);
+    } else {
+      newRear.push(spinGroup);
+    }
+  }
+
+  if (newFront.length > 0 && newRear.length > 0) {
+    built.frontWheels.length = 0;
+    built.frontWheels.push(...newFront);
+    built.rearWheels.length = 0;
+    built.rearWheels.push(...newRear);
+  }
 }
 

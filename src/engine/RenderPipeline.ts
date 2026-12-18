@@ -356,6 +356,12 @@ export class RenderPipeline {
     if (this.isSoftwareGPU) {
       this.settings.shadows = 'off';
       this.settings.renderScale = 0.55;
+      this.settings.bloom = false;
+      this.settings.lensFx = false;
+    } else {
+      // Real hardware GPU: enable crisp HDR bloom & subtle cinematic lens FX out-of-the-box!
+      this.settings.bloom = true;
+      this.settings.lensFx = true;
     }
 
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5) * this.settings.renderScale);
@@ -413,7 +419,7 @@ export class RenderPipeline {
     const height = window.innerHeight;
     const hdrTarget = new THREE.WebGLRenderTarget(width, height, {
       type: THREE.HalfFloatType,
-      samples: 0,
+      samples: this.isSoftwareGPU ? 0 : 4,
     });
     this.composer = new EffectComposer(this.renderer, hdrTarget);
 
@@ -422,9 +428,9 @@ export class RenderPipeline {
 
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(Math.max(1, Math.floor(width / 2)), Math.max(1, Math.floor(height / 2))),
-      0.32,
-      0.55,
-      1.05
+      0.24,
+      0.48,
+      1.12
     );
     this.bloomPass.enabled = this.settings.bloom;
     this.composer.addPass(this.bloomPass);

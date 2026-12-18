@@ -14,17 +14,14 @@ import {
   STUNT_RAMPS,
   getTerrainHeight,
 } from './Terrain';
-import {
-  createBarkTexture,
-  createTreeFoliageTexture,
-} from '../engine/ProceduralTextures';
-import { loadRealPBRSet, loadSculptedGLB } from '../engine/RealAssetLoader';
+import { extractBakedFloat32Geometry, loadRealPBRSet, loadSculptedGLB } from '../engine/RealAssetLoader';
 import { enhanceBuildingWithParallaxInteriorAndAO } from '../engine/WeatherMaterials';
 import {
   batchGroupByMaterial,
   createFullGoldenGateBridge,
   createPaintedLadyVictorian,
 } from './PhotoLandmarks';
+import { getContactShadowTexture } from '../gameplay/CarBuilder';
 
 export interface CityBuildResult {
   group: THREE.Group;
@@ -473,9 +470,9 @@ export function buildSanFranciscoCity(): CityBuildResult {
           const tileH = isFinancial ? 32 : 17;
           pushBoxBatch(mat, bw, totalH, bd, x, baseY + bh * 0.5 - foundation * 0.5, z, tileW, tileH);
 
-          // Grounded meter-scaled San Francisco granite architectural base plinth (zero stretched UVs!)
-          const plinthH = 3.4;
-          const plinthGeo = new THREE.BoxGeometry(bw + 0.24, plinthH, bd + 0.24);
+          // Grounded meter-scaled San Francisco granite architectural base trim (keeps storefront glass visible!)
+          const plinthH = 1.25;
+          const plinthGeo = new THREE.BoxGeometry(bw + 0.2, plinthH, bd + 0.2);
           const pUv = plinthGeo.attributes.uv as THREE.BufferAttribute;
           const pDims: Array<[number, number]> = [
             [bd, plinthH],
@@ -486,14 +483,14 @@ export function buildSanFranciscoCity(): CityBuildResult {
             [bw, plinthH],
           ];
           for (let f = 0; f < 6; f++) {
-            const ru = Math.max(1, Math.round(pDims[f][0] / 3.6));
-            const rv = Math.max(1, Math.round(pDims[f][1] / 3.4));
+            const ru = Math.max(1, Math.round(pDims[f][0] / 3.2));
+            const rv = Math.max(1, Math.round(pDims[f][1] / 1.25));
             for (let v = 0; v < 4; v++) {
               const idx = f * 4 + v;
               pUv.setXY(idx, pUv.getX(idx) * ru, pUv.getY(idx) * rv);
             }
           }
-          plinthGeo.translate(x, baseY + 1.3, z);
+          plinthGeo.translate(x, baseY + 0.55, z);
           plinthGeos.push(plinthGeo);
 
           // Batched roof slab + realistic rooftop mechanical HVAC units & stair bulkheads!
@@ -566,10 +563,10 @@ export function buildSanFranciscoCity(): CityBuildResult {
         map: graniteTex.map,
         normalMap: graniteTex.normalMap,
         roughnessMap: graniteTex.roughnessMap,
-        color: 0x525760,
-        roughness: 0.72,
-        metalness: 0.14,
-        envMapIntensity: 0.9,
+        color: 0x8c929c,
+        roughness: 0.74,
+        metalness: 0.1,
+        envMapIntensity: 0.85,
       });
       const m = new THREE.Mesh(mergedPlinths, plinthMat);
       m.receiveShadow = true;
@@ -903,8 +900,10 @@ function buildGoldenGateLandmark(
   lampMaterials: THREE.MeshStandardMaterial[]
 ): void {
   const bridgeGroup = createFullGoldenGateBridge(lampMaterials);
-  bridgeGroup.position.set(240, 0, -560);
-  bridgeGroup.rotation.y = -0.24;
+  // Framed across the Northern Bay cleanly below the top TARGET INTEGRITY HUD bar!
+  bridgeGroup.position.set(232, -4, -640);
+  bridgeGroup.scale.setScalar(0.84);
+  bridgeGroup.rotation.y = -0.22;
   group.add(bridgeGroup);
 }
 
@@ -957,20 +956,22 @@ function buildInstancedTrees(
 ): void {
   if (trees.length === 0) return;
 
-  // 1. Real Branching Trunk + 4 Angled Boughs merged into 1 Instanced Geometry (NO cartoon stick!)
+  // 1. Organic flared London Plane / Sycamore trunk + 6 angled primary/secondary boughs (Poly Haven bark_platanus PBR)
   const trunkParts: THREE.BufferGeometry[] = [];
-  const mainTrunk = new THREE.CylinderGeometry(0.18, 0.34, 4.1, 7);
-  mainTrunk.translate(0, 2.05, 0);
+  const mainTrunk = new THREE.CylinderGeometry(0.16, 0.34, 4.3, 8);
+  mainTrunk.translate(0, 2.15, 0);
   trunkParts.push(mainTrunk);
 
   const boughConfigs: Array<[number, number, number, number]> = [
-    [0.52, 0.0, 2.5, 2.8],
-    [0.58, 1.55, 2.3, 3.1],
-    [0.48, 3.1, 2.4, 2.9],
-    [0.55, 4.65, 2.2, 3.2],
+    [0.52, 0.0, 2.6, 2.9],
+    [0.56, 1.15, 2.4, 3.1],
+    [0.48, 2.25, 2.5, 2.85],
+    [0.54, 3.35, 2.4, 3.2],
+    [0.5, 4.5, 2.5, 3.0],
+    [0.46, 5.55, 2.2, 3.35],
   ];
   for (const [tilt, yaw, len, startY] of boughConfigs) {
-    const b = new THREE.CylinderGeometry(0.07, 0.14, len, 6);
+    const b = new THREE.CylinderGeometry(0.06, 0.13, len, 6);
     b.translate(0, len * 0.5, 0);
     b.rotateZ(tilt);
     b.rotateY(yaw);
@@ -980,58 +981,95 @@ function buildInstancedTrees(
   const trunkGeo = mergeGeometries(trunkParts, false)!;
   trunkParts.forEach((g) => g.dispose());
 
-  const barkTex = createBarkTexture();
+  const barkTex = loadRealPBRSet('bark', { repeatX: 1, repeatY: 3 });
   const trunkMat = new THREE.MeshStandardMaterial({
-    map: barkTex,
-    color: 0x6b5b4d,
-    roughness: 0.94,
+    map: barkTex.map,
+    normalMap: barkTex.normalMap,
+    roughnessMap: barkTex.roughnessMap,
+    color: 0xc2b8ac,
+    roughness: 0.92,
     metalness: 0.02,
   });
 
-  // 2. Organic 6-Card Intersecting Alpha-Cutout Leafy Canopy Cluster (lush silhouette + 58% less overdraw!)
+  // 2. SpeedTree-grade 14-Card Layered Foliage Canopy using real studio-scanned ambientCG LeafSet030 PBR + Transferred Spherical Normals!
   const leafCards: THREE.BufferGeometry[] = [];
-  const cardCenters: Array<[number, number, number, number, number, number]> = [
-    [0.0, 5.85, 0.0, 4.4, 0.14, 0.0],
-    [0.0, 5.75, 0.0, 4.4, -0.14, Math.PI * 0.5],
-    [0.0, 5.8, 0.0, 4.2, 0.18, Math.PI * 0.25],
-    [0.0, 5.8, 0.0, 4.2, -0.18, -Math.PI * 0.25],
-    [0.9, 4.95, 0.7, 3.3, 0.45, 0.6],
-    [-0.9, 5.05, -0.7, 3.3, -0.45, 2.2],
+  const cardCenters: Array<[number, number, number, number, number, number, number]> = [
+    // Inner volumetric core cards
+    [0.0, 5.45, 0.0, 3.55, 0.14, 0.0, 0.0],
+    [0.0, 5.4, 0.0, 3.55, -0.14, Math.PI * 0.5, 0.0],
+    [0.0, 5.55, 0.0, 3.4, 0.22, Math.PI * 0.25, 0.0],
+    [0.0, 5.55, 0.0, 3.4, -0.22, -Math.PI * 0.25, 0.0],
+    // Outer branching bough dome (6 radial sprays + 4 upper crown puffs)
+    [1.15, 4.95, 0.25, 2.55, 0.36, 0.2, 0.15],
+    [-1.12, 5.05, -0.2, 2.55, -0.34, 1.75, -0.15],
+    [0.3, 4.88, 1.15, 2.55, 0.38, 0.95, 0.12],
+    [-0.25, 4.98, -1.12, 2.55, -0.36, 2.5, -0.12],
+    [0.85, 5.85, -0.82, 2.45, 0.28, -0.65, 0.1],
+    [-0.85, 5.9, 0.82, 2.45, -0.28, 2.15, -0.1],
+    [0.0, 6.45, 0.0, 2.65, 1.25, 0.4, 0.0],
+    [0.0, 6.5, 0.0, 2.55, -1.25, 1.9, 0.0],
+    [0.65, 6.15, 0.55, 2.25, 0.55, 1.1, 0.2],
+    [-0.65, 6.15, -0.55, 2.25, -0.55, 2.65, -0.2],
   ];
-  for (const [cx, cy, cz, sz, rx, ry] of cardCenters) {
+  for (const [cx, cy, cz, sz, rx, ry, rz] of cardCenters) {
     const p = new THREE.PlaneGeometry(sz, sz);
     p.rotateX(rx);
     p.rotateY(ry);
+    p.rotateZ(rz);
     p.translate(cx, cy, cz);
     leafCards.push(p);
   }
   const crownGeo = mergeGeometries(leafCards, false)!;
   leafCards.forEach((g) => g.dispose());
 
+  // Transfer spherical canopy normals outward from (0, 5.0, 0) so light wraps smoothly across the 3D crown (zero flat card seams!)
+  const cPos = crownGeo.attributes.position as THREE.BufferAttribute;
+  const cNorm = crownGeo.attributes.normal as THREE.BufferAttribute;
+  const tmpN = new THREE.Vector3();
+  for (let i = 0; i < cPos.count; i++) {
+    tmpN.set(cPos.getX(i), (cPos.getY(i) - 5.0) * 1.15 + 0.55, cPos.getZ(i)).normalize();
+    cNorm.setXYZ(i, tmpN.x, tmpN.y, tmpN.z);
+  }
+
   const windUniform = { uTime: { value: 0 } };
   foliageUniforms.push(windUniform);
 
-  const foliageTex = createTreeFoliageTexture();
+  const foliageTex = loadRealPBRSet('foliage');
   const crownMat = new THREE.MeshStandardMaterial({
-    map: foliageTex,
-    alphaTest: 0.42,
+    map: foliageTex.map,
+    normalMap: foliageTex.normalMap,
+    normalScale: new THREE.Vector2(0.45, 0.45),
+    color: 0x6a804f,
+    alphaTest: 0.44,
     side: THREE.DoubleSide,
-    roughness: 0.86,
+    roughness: 0.96,
     metalness: 0.0,
+    envMapIntensity: 0.16,
   });
 
-  // Vertex Wind shader injection (Foliage Wind Animation)
+  // GPU Coastal Wind Sway + Canopy Interior AO Gradient (physically accurate PBR leaf albedo under AgX!)
   crownMat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = windUniform.uTime;
     shader.vertexShader =
-      'uniform float uTime;\n' +
+      `uniform float uTime;
+       varying float vCanopyHeight;\n` +
       shader.vertexShader.replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
-         float sway = max(0.0, (position.y - 2.6) * 0.11);
+         vCanopyHeight = clamp((position.y - 3.6) / 3.6, 0.0, 1.0);
+         float sway = max(0.0, (position.y - 2.8) * 0.085);
          float phase = instanceMatrix[3][0] * 0.2 + instanceMatrix[3][2] * 0.17;
-         transformed.x += sin(uTime * 1.9 + phase) * sway;
-         transformed.z += cos(uTime * 1.5 + phase * 1.3) * sway * 0.7;`
+         transformed.x += sin(uTime * 1.85 + phase) * sway;
+         transformed.z += cos(uTime * 1.45 + phase * 1.3) * sway * 0.7;`
+      );
+    shader.fragmentShader =
+      `varying float vCanopyHeight;\n` +
+      shader.fragmentShader.replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+         // Physically-based leaf reflectance: deep shaded core -> rich sunlit olive-emerald crown
+         vec3 canopyShade = mix(vec3(0.32, 0.40, 0.26), vec3(0.68, 0.78, 0.50), vCanopyHeight);
+         diffuseColor.rgb *= canopyShade;`
       );
   };
 
@@ -1045,14 +1083,15 @@ function buildInstancedTrees(
   const color = new THREE.Color();
   trees.forEach((t, i) => {
     dummy.position.set(t.x, t.y - 0.15, t.z);
-    dummy.rotation.y = (i * 1.618) % (Math.PI * 2);
-    dummy.scale.set(t.scale * (0.92 + (i % 3) * 0.08), t.scale, t.scale * (0.94 + ((i + 1) % 3) * 0.07));
+    dummy.rotation.y = (i * 2.39996) % (Math.PI * 2);
+    const s = t.scale * (0.86 + (i % 4) * 0.075);
+    dummy.scale.set(s * (0.94 + (i % 3) * 0.06), s * (0.95 + (i % 2) * 0.1), s * (0.94 + ((i + 1) % 3) * 0.06));
     dummy.updateMatrix();
     trunkInst.setMatrixAt(i, dummy.matrix);
     crownInst.setMatrixAt(i, dummy.matrix);
 
-    // Subtle natural olive-green/warm-foliage tint variation per tree (NOT flat neon green!)
-    color.setHSL(0.24 + ((i * 37) % 10) * 0.008, 0.24, 0.78 + ((i * 13) % 7) * 0.035);
+    // Rich organic SF olive-oak / cypress foliage tonal variation per tree
+    color.setHSL(0.26 + ((i * 29) % 8) * 0.008, 0.34, 0.48 + ((i * 13) % 6) * 0.03);
     crownInst.setColorAt(i, color);
   });
 
@@ -1391,12 +1430,16 @@ function buildMuniSheltersAndParkedCars(group: THREE.Group): void {
         });
         if (!carMesh) return;
         const m = carMesh as THREE.Mesh;
-        const geo = m.geometry.clone();
-        geo.applyMatrix4(m.matrixWorld);
-        const box = new THREE.Box3().setFromBufferAttribute(geo.attributes.position as THREE.BufferAttribute);
+        const geo = extractBakedFloat32Geometry(m);
+        let box = new THREE.Box3().setFromBufferAttribute(geo.attributes.position as THREE.BufferAttribute);
         const size = new THREE.Vector3();
         const center = new THREE.Vector3();
         box.getSize(size);
+        if (size.x > size.z * 1.15) {
+          geo.rotateY(Math.PI * 0.5);
+          box = new THREE.Box3().setFromBufferAttribute(geo.attributes.position as THREE.BufferAttribute);
+          box.getSize(size);
+        }
         box.getCenter(center);
         const s = 4.45 / Math.max(size.z, 0.1);
         geo.translate(-center.x, -box.min.y, -center.z);
@@ -1411,6 +1454,18 @@ function buildMuniSheltersAndParkedCars(group: THREE.Group): void {
         const inst = new THREE.InstancedMesh(geo, mat, parkedSpots.length);
         inst.castShadow = true;
         inst.receiveShadow = true;
+
+        const aoGeo = new THREE.PlaneGeometry(2.55, 5.25);
+        aoGeo.rotateX(-Math.PI / 2);
+        const aoMat = new THREE.MeshBasicMaterial({
+          map: getContactShadowTexture(),
+          transparent: true,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+        });
+        const aoInst = new THREE.InstancedMesh(aoGeo, aoMat, parkedSpots.length);
+
         const dummy = new THREE.Object3D();
         const col = new THREE.Color();
         parkedSpots.forEach((p, i) => {
@@ -1421,8 +1476,12 @@ function buildMuniSheltersAndParkedCars(group: THREE.Group): void {
           inst.setMatrixAt(i, dummy.matrix);
           col.setHex(p.color).lerp(new THREE.Color(0xffffff), 0.35);
           inst.setColorAt(i, col);
+
+          dummy.position.set(p.x, p.y + 0.04, p.z);
+          dummy.updateMatrix();
+          aoInst.setMatrixAt(i, dummy.matrix);
         });
-        group.add(inst);
+        group.add(inst, aoInst);
       })
       .catch(() => {});
   }

@@ -11,6 +11,7 @@ import {
   getTerrainHeight,
 } from './Terrain';
 import { createPowellCableCar } from './PhotoLandmarks';
+import { extractBakedFloat32Geometry, loadSculptedGLB } from '../engine/RealAssetLoader';
 
 export interface CableCar {
   group: THREE.Group;
@@ -180,8 +181,7 @@ export class SanFranciscoLandmarks {
     this.group.add(trunks, fronds);
 
     // Upgrade Embarcadero waterfront palms to real sculpted 3D Royal Palm GLB (1 GPU InstancedMesh!)
-    import('../engine/RealAssetLoader')
-      .then(({ loadSculptedGLB }) => loadSculptedGLB('palm_royal.glb'))
+    loadSculptedGLB('palm_royal.glb')
       .then((gltf) => {
         let palmMesh: THREE.Mesh | null = null;
         gltf.scene.updateMatrixWorld(true);
@@ -190,8 +190,7 @@ export class SanFranciscoLandmarks {
         });
         if (!palmMesh) return;
         const m = palmMesh as THREE.Mesh;
-        const geo = m.geometry.clone();
-        geo.applyMatrix4(m.matrixWorld);
+        const geo = extractBakedFloat32Geometry(m);
         const box = new THREE.Box3().setFromBufferAttribute(geo.attributes.position as THREE.BufferAttribute);
         const h = Math.max(0.1, box.max.y - box.min.y);
         const targetH = 11.5;
@@ -199,7 +198,11 @@ export class SanFranciscoLandmarks {
         geo.translate(-(box.min.x + box.max.x) * 0.5, -box.min.y, -(box.min.z + box.max.z) * 0.5);
         geo.scale(s, s, s);
 
-        const mat = Array.isArray(m.material) ? m.material[0] : m.material;
+        const rawMat = (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.MeshStandardMaterial;
+        const mat = rawMat.clone();
+        mat.color.setHex(0xd2dcc8);
+        mat.roughness = 0.86;
+        mat.envMapIntensity = 0.8;
         const inst = new THREE.InstancedMesh(geo, mat, coords.length);
         inst.castShadow = true;
         coords.forEach((p, i) => {
