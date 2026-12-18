@@ -37,6 +37,8 @@ export class AudioEngine {
   private skidGain: GainNode | null = null;
   private musicSrc: AudioBufferSourceNode | null = null;
   private musicGain: GainNode | null = null;
+  private music2Src: AudioBufferSourceNode | null = null;
+  private music2Gain: GainNode | null = null;
   private musicFilter: BiquadFilterNode | null = null;
   private ambienceGain: GainNode | null = null;
   private sirenSrc: AudioBufferSourceNode | null = null;
@@ -54,17 +56,22 @@ export class AudioEngine {
   private checkpointBuf: AudioBuffer | null = null;
   private carHornBuf: AudioBuffer | null = null;
   private airHornBuf: AudioBuffer | null = null;
+  private cableCarBellBuf: AudioBuffer | null = null;
+  private engineStartBuf: AudioBuffer | null = null;
+  private jumpLandBuf: AudioBuffer | null = null;
 
   private prevThrottle = 0;
   private lastPopTime = 0;
   private lastPassByTime = 0;
   private lastNitroTime = 0;
   private lastHornTime = 0;
+  private lastBellTime = 0;
 
   public musicEnabled = true;
   public muted = false;
   private initialized = false;
   private vehicleProfile: 'muscle' | 'bus' | 'supercar' = 'muscle';
+  private activeMusicTrack: 0 | 1 = 0;
 
   public unlock(): void {
     if (this.initialized) {
@@ -196,7 +203,7 @@ export class AudioEngine {
       return { src, gain };
     };
 
-    // Load core real engine & driving loops in parallel immediately!
+    // Load all 22 real recorded engine, music, ambience & SFX assets in parallel!
     const [
       v8IdleBuf,
       v8RoarBuf,
@@ -204,6 +211,7 @@ export class AudioEngine {
       busBuf,
       skidBuf,
       musicBuf,
+      music2Buf,
       ambienceBuf,
       sirenBuf,
       crashBuf,
@@ -216,6 +224,9 @@ export class AudioEngine {
       checkpointBuf,
       carHornBuf,
       airHornBuf,
+      cableCarBellBuf,
+      engineStartBuf,
+      jumpLandBuf,
     ] = await Promise.all([
       loadBuf('mustang-v8-idle.wav'),
       loadBuf('mustang-v8-roar.wav'),
@@ -223,6 +234,7 @@ export class AudioEngine {
       loadBuf('bus-diesel.wav'),
       loadBuf('handbrake-skid.mp3'),
       loadBuf('chase-music.mp3'),
+      loadBuf('chase-music-2.mp3'),
       loadBuf('city-ambience.mp3'),
       loadBuf('police-siren.mp3'),
       loadBuf('car-crash.mp3'),
@@ -235,6 +247,9 @@ export class AudioEngine {
       loadBuf('checkpoint.mp3'),
       loadBuf('car-horn.mp3'),
       loadBuf('air-horn.mp3'),
+      loadBuf('cable-car-bell.mp3'),
+      loadBuf('engine-start.mp3'),
+      loadBuf('jump-land.mp3'),
     ]);
 
     this.crashBuf = crashBuf;
@@ -247,6 +262,9 @@ export class AudioEngine {
     this.checkpointBuf = checkpointBuf;
     this.carHornBuf = carHornBuf;
     this.airHornBuf = airHornBuf;
+    this.cableCarBellBuf = cableCarBellBuf;
+    this.engineStartBuf = engineStartBuf;
+    this.jumpLandBuf = jumpLandBuf;
 
     // 1. Sample-exact gapless real recorded vehicle engine loops
     const v8Idle = startLoop(v8IdleBuf, engineFilter, 0);
@@ -282,8 +300,8 @@ export class AudioEngine {
       }
     }
 
-    // 3. Real recorded studio funk chase soundtrack (Kevin MacLeod - Funkorama)
-    if (musicBuf) {
+    // 3. Real recorded studio funk/action chase soundtracks (Kevin MacLeod - Funkorama & Le Grand Chase)
+    if (musicBuf || music2Buf) {
       const mFlt = ctx.createBiquadFilter();
       mFlt.type = 'lowpass';
       mFlt.frequency.value = 14000;
@@ -293,6 +311,11 @@ export class AudioEngine {
       if (mus) {
         this.musicSrc = mus.src;
         this.musicGain = mus.gain;
+      }
+      const mus2 = startLoop(music2Buf, mFlt, 0, 0.06);
+      if (mus2) {
+        this.music2Src = mus2.src;
+        this.music2Gain = mus2.gain;
       }
     }
 
@@ -316,6 +339,10 @@ export class AudioEngine {
 
   public setVehicleProfile(profile: 'muscle' | 'bus' | 'supercar'): void {
     this.vehicleProfile = profile;
+  }
+
+  public setMusicTrack(track: 0 | 1): void {
+    this.activeMusicTrack = track;
   }
 
   public setMuted(muted: boolean): void {
@@ -377,17 +404,21 @@ export class AudioEngine {
       this.ambienceGain.gain.setTargetAtTime(activeGameplay ? 0.14 : 0.05, now, 0.3);
     }
 
-    // Real studio-recorded 70s funk chase music (ducked slightly when off-chase, full energy during pursuit!)
-    if (this.musicGain && this.musicFilter && this.musicSrc) {
+    // Real studio-recorded 70s funk/action chase soundtracks (Funkorama / Le Grand Chase)
+    if (this.musicFilter) {
       const wantMusic = activeGameplay && this.musicEnabled && !this.muted;
       const targetVol = wantMusic ? 0.18 + chaseIntensity * 0.12 : 0.0;
-      this.musicGain.gain.setTargetAtTime(targetVol, now, 0.25);
+      const useTrack2 = this.activeMusicTrack === 1 && !!this.music2Gain;
+      this.musicGain?.gain.setTargetAtTime(useTrack2 ? 0 : targetVol, now, 0.25);
+      this.music2Gain?.gain.setTargetAtTime(useTrack2 ? targetVol : 0, now, 0.25);
       this.musicFilter.frequency.setTargetAtTime(
         wantMusic ? 4200 + chaseIntensity * 11800 : 1200,
         now,
         0.25
       );
-      this.musicSrc.playbackRate.setTargetAtTime(0.98 + chaseIntensity * 0.05, now, 0.4);
+      const rate = 0.98 + chaseIntensity * 0.05;
+      this.musicSrc?.playbackRate.setTargetAtTime(rate, now, 0.4);
+      this.music2Src?.playbackRate.setTargetAtTime(rate, now, 0.4);
     }
   }
 
@@ -528,6 +559,28 @@ export class AudioEngine {
     } else {
       this.playOneShot(this.carHornBuf, 0.5, 0.98 + Math.random() * 0.05, true, 0, 0.65);
     }
+  }
+
+  public playEngineStart(): void {
+    if (!this.ctx || this.muted) return;
+    const rate = this.vehicleProfile === 'bus' ? 0.72 : this.vehicleProfile === 'supercar' ? 1.24 : 1.0;
+    this.playOneShot(this.engineStartBuf, 0.48, rate, true);
+  }
+
+  public playJumpLand(intensity: number): void {
+    if (!this.ctx || this.muted) return;
+    const mag = THREE.MathUtils.clamp(intensity, 0.25, 1.0);
+    this.triggerGamepadRumble(mag * 0.75, 120);
+    this.playOneShot(this.jumpLandBuf, 0.72 * mag, 0.9 + Math.random() * 0.14, true);
+  }
+
+  public playCableCarBell(pan: number, closeness: number): void {
+    if (!this.ctx || this.muted || !this.cableCarBellBuf) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastBellTime < 3.4) return;
+    this.lastBellTime = now;
+    const vol = THREE.MathUtils.clamp(0.18 + closeness * 0.36, 0.16, 0.52);
+    this.playOneShot(this.cableCarBellBuf, vol, 0.98 + Math.random() * 0.04, true, pan);
   }
 
   public playCrash(intensity: number, isTargetHit = false): void {

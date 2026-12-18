@@ -1361,20 +1361,28 @@ function buildSFStreetInfrastructure(
   arm.translate(3.2, 6.32, 0);
   mastParts.push(arm);
 
-  // Sculpted signal head with dark glare backplate & 3 overhanging lens visors
-  const backplate = new THREE.BoxGeometry(0.68, 1.38, 0.08);
-  backplate.translate(5.2, 5.75, -0.18);
+  // Sculpted dual-sided SFMTA signal head with glare backplate & 3 overhanging lens visors on BOTH faces
+  const backplate = new THREE.BoxGeometry(0.66, 1.36, 0.08);
+  backplate.translate(5.2, 5.75, 0);
   mastParts.push(backplate);
 
-  const housing = new THREE.BoxGeometry(0.46, 1.18, 0.38);
+  const housing = new THREE.BoxGeometry(0.46, 1.18, 0.44);
   housing.translate(5.2, 5.75, 0);
   mastParts.push(housing);
 
-  for (const vy of [5.53, 5.86, 6.19]) {
-    const visor = new THREE.CylinderGeometry(0.16, 0.16, 0.28, 8, 1, true, -Math.PI * 0.5, Math.PI);
-    visor.rotateX(Math.PI / 2);
-    visor.translate(5.2, vy, 0.28);
-    mastParts.push(visor);
+  for (const vy of [5.42, 5.75, 6.08]) {
+    // Front (+Z) overhanging curved aluminum lens visor
+    const visorF = new THREE.CylinderGeometry(0.155, 0.155, 0.26, 8, 1, true, -Math.PI * 0.5, Math.PI);
+    visorF.rotateX(Math.PI / 2);
+    visorF.translate(5.2, vy + 0.04, 0.32);
+    mastParts.push(visorF);
+
+    // Rear (-Z) overhanging curved aluminum lens visor so oncoming drivers from both directions see real signals
+    const visorB = new THREE.CylinderGeometry(0.155, 0.155, 0.26, 8, 1, true, -Math.PI * 0.5, Math.PI);
+    visorB.rotateX(Math.PI / 2);
+    visorB.rotateY(Math.PI);
+    visorB.translate(5.2, vy + 0.04, -0.32);
+    mastParts.push(visorB);
   }
 
   const mastGeo = mergeGeometries(mastParts, false)!;
@@ -1385,6 +1393,27 @@ function buildSFStreetInfrastructure(
     roughness: 0.48,
     metalness: 0.72,
     envMapIntensity: 1.15,
+  });
+
+  // Authentic California MUTCD retroreflective yellow signal backplate border (1 thin frame around backplate!)
+  const borderParts: THREE.BufferGeometry[] = [];
+  const topBar = new THREE.BoxGeometry(0.74, 0.055, 0.10);
+  topBar.translate(5.2, 5.75 + 0.68, 0);
+  const botBar = new THREE.BoxGeometry(0.74, 0.055, 0.10);
+  botBar.translate(5.2, 5.75 - 0.68, 0);
+  const leftBar = new THREE.BoxGeometry(0.055, 1.42, 0.10);
+  leftBar.translate(5.2 - 0.345, 5.75, 0);
+  const rightBar = new THREE.BoxGeometry(0.055, 1.42, 0.10);
+  rightBar.translate(5.2 + 0.345, 5.75, 0);
+  borderParts.push(topBar, botBar, leftBar, rightBar);
+  const borderGeo = mergeGeometries(borderParts, false)!;
+  borderParts.forEach((g) => g.dispose());
+  const borderMat = new THREE.MeshStandardMaterial({
+    color: 0xeab308,
+    emissive: new THREE.Color(0x854d0e),
+    emissiveIntensity: 0.22,
+    roughness: 0.42,
+    metalness: 0.15,
   });
 
   // Authentic San Francisco Overhead Green Reflective Street Name Blade ("MARKET ST")
@@ -1415,25 +1444,35 @@ function buildSFStreetInfrastructure(
     envMapIntensity: 0.9,
   });
 
-  // Glowing Emerald Green & Red signal lenses (2 tiny instanced meshes!)
-  const greenLensGeo = new THREE.CircleGeometry(0.135, 10);
-  greenLensGeo.translate(5.2, 5.42, 0.21);
-  const redLensGeo = new THREE.CircleGeometry(0.135, 10);
-  redLensGeo.translate(5.2, 6.08, 0.21);
+  // Dual-sided glowing Emerald Green & Crimson Red signal lenses (visible from BOTH intersection directions!)
+  const makeDualLens = (y: number): THREE.BufferGeometry => {
+    const f = new THREE.CircleGeometry(0.132, 10);
+    f.translate(5.2, y, 0.235);
+    const b = new THREE.CircleGeometry(0.132, 10);
+    b.rotateY(Math.PI);
+    b.translate(5.2, y, -0.235);
+    const merged = mergeGeometries([f, b], false)!;
+    f.dispose();
+    b.dispose();
+    return merged;
+  };
+  const greenLensGeo = makeDualLens(5.42);
+  const redLensGeo = makeDualLens(6.08);
 
   const greenMat = new THREE.MeshStandardMaterial({
     color: 0x22c55e,
     emissive: new THREE.Color(0x16a34a),
-    emissiveIntensity: 2.4,
+    emissiveIntensity: 1.95,
   });
   const redMat = new THREE.MeshStandardMaterial({
     color: 0xef4444,
     emissive: new THREE.Color(0xdc2626),
-    emissiveIntensity: 2.2,
+    emissiveIntensity: 1.85,
   });
   lampMaterials.push(greenMat, redMat);
 
   const mastInst = new THREE.InstancedMesh(mastGeo, mastMat, signalCoords.length);
+  const borderInst = new THREE.InstancedMesh(borderGeo, borderMat, signalCoords.length);
   const bladeInst = new THREE.InstancedMesh(bladeGeo, bladeMat, signalCoords.length);
   const greenInst = new THREE.InstancedMesh(greenLensGeo, greenMat, Math.ceil(signalCoords.length / 2));
   const redInst = new THREE.InstancedMesh(redLensGeo, redMat, Math.floor(signalCoords.length / 2));
@@ -1447,6 +1486,7 @@ function buildSFStreetInfrastructure(
     dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();
     mastInst.setMatrixAt(i, dummy.matrix);
+    borderInst.setMatrixAt(i, dummy.matrix);
     bladeInst.setMatrixAt(i, dummy.matrix);
     if (i % 2 === 0 && gi < greenInst.count) {
       greenInst.setMatrixAt(gi++, dummy.matrix);
@@ -1455,7 +1495,7 @@ function buildSFStreetInfrastructure(
     }
   });
 
-  group.add(mastInst, bladeInst, greenInst, redInst);
+  group.add(mastInst, borderInst, bladeInst, greenInst, redInst);
 
   // Authentic California MUTCD "SPEED LIMIT 35" Reflective Steel Street Signs along downtown intersections!
   const centralSignals = signalCoords.filter((s) => s.x >= -20 && s.x <= 210 && Math.abs(s.z) <= 170);

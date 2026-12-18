@@ -302,12 +302,14 @@ class UptownSanityGame {
     this.audio.unlock();
     this.activeConfig = { ...cfg };
     this.activeMode = cfg.mode;
+    this.audio.setMusicTrack(cfg.mode === 'blitz' || cfg.mode === 'heat' ? 1 : 0);
     if (this.pipeline.settings.tod !== cfg.tod) {
       this.pipeline.applySettings({ tod: cfg.tod });
     }
     if (!this.player || this.player.spec.id !== cfg.vehicle) {
       this.spawnPlayer(cfg.vehicle);
     }
+    window.setTimeout(() => this.audio.playEngineStart(), 320);
     this.props.reset();
     this.particles.clearSkids();
 
@@ -576,11 +578,14 @@ class UptownSanityGame {
       this.airTime = 0;
     } else if (!this.player.grounded) {
       this.airTime += dt;
-    } else if (!this.wasGrounded && this.player.grounded && this.airTime > 0.55) {
-      const jumpDist = Math.round(this.player.pos.distanceTo(this.airStartPos));
-      if (jumpDist >= 16) {
-        this.hud.showCallout(`BIG AIR! ${jumpDist}m JUMP!`);
-        this.particles.emitSparks(this.player.pos.clone().add(new THREE.Vector3(0, 0.2, 0)), 14, 0.8);
+    } else if (!this.wasGrounded && this.player.grounded && this.airTime > 0.35) {
+      this.audio.playJumpLand(Math.min(1, this.airTime / 1.1));
+      if (this.airTime > 0.55) {
+        const jumpDist = Math.round(this.player.pos.distanceTo(this.airStartPos));
+        if (jumpDist >= 16) {
+          this.hud.showCallout(`BIG AIR! ${jumpDist}m JUMP!`);
+          this.particles.emitSparks(this.player.pos.clone().add(new THREE.Vector3(0, 0.2, 0)), 14, 0.8);
+        }
       }
     }
     this.wasGrounded = this.player.grounded;
@@ -685,6 +690,21 @@ class UptownSanityGame {
       if (this.target.visual.root.visible) {
         const tEvt = resolveVehicleCollision(this.target, t.vehicle);
         if (tEvt) this.particles.emitSparks(tEvt.point, 10, 0.7);
+      }
+    }
+
+    // Iconic San Francisco Cable Car brass bell clang when passing moving Powell St Cable Cars!
+    if (isPlaying || this.state === 'cruise') {
+      for (const cc of this.landmarks.cableCars) {
+        const dx = cc.x - this.player.pos.x;
+        const dz = cc.z - this.player.pos.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < 784 && dSq > 4) {
+          const dist = Math.sqrt(dSq);
+          const sidePan = (dx * pRightX + dz * pRightZ) / dist;
+          this.audio.playCableCarBell(sidePan, 1 - dist / 28);
+          break;
+        }
       }
     }
 

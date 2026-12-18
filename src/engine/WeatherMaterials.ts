@@ -96,9 +96,13 @@ export function enhanceRoadMaterialWithWeather(
            float tarDark = 1.0 - smoothstep(0.026, 0.005, abs(crackN2 - 0.5)) * 0.42;
            float curbEdge = smoothstep(0.41, 0.50, abs(fract(vRoadUv.x) - 0.5));
            float curbAO = mix(1.0, 0.62, curbEdge);
+           // Authentic city center-of-lane motor-oil drip darkening between the two polished tire tracks!
+           float oilCenter = exp(-pow((abs(fract(vRoadUv.x) - 0.5) * 2.0 - 0.52) * 13.5, 2.0));
+           float oilMottle = 0.65 + 0.35 * wNoise(vWeatherWorldPos.xz * 0.16);
+           float oilDark = 1.0 - oilCenter * oilMottle * 0.18;
             float cShadow = wNoise(vWeatherWorldPos.xz * 0.0085 + vec2(uWeatherTime * 0.035, -uWeatherTime * 0.018));
             float cloudDim = 1.0 - smoothstep(0.45, 0.78, cShadow) * uCloudShadowStrength;
-            diffuseColor.rgb *= wearTint * tarDark * curbAO * mix(1.0, 0.62, uWetness * 0.75) * cloudDim;
+            diffuseColor.rgb *= wearTint * tarDark * oilDark * curbAO * mix(1.0, 0.62, uWetness * 0.75) * cloudDim;
             // Subtle grazing golden-hour specular road sheen + shimmering wet-puddle urban reflection streaks in Rain!
             vec3 viewRoad = normalize(cameraPosition - vWeatherWorldPos);
             float roadGrazing = pow(1.0 - clamp(viewRoad.y, 0.0, 1.0), 3.4);
