@@ -293,6 +293,10 @@ export class RenderPipeline {
 
   private pmrem: THREE.PMREMGenerator;
   private envRT: THREE.WebGLRenderTarget | null = null;
+  private vehicleCubeRT: THREE.WebGLCubeRenderTarget | null = null;
+  private vehicleCubeCam: THREE.CubeCamera | null = null;
+  private probeFrameCounter = 0;
+  private lastProbePos = new THREE.Vector3(1e9, 1e9, 1e9);
   private stars: THREE.Points;
   private rainMesh: THREE.LineSegments;
   private rainPositions: Float32Array;
@@ -407,6 +411,17 @@ export class RenderPipeline {
 
     this.pmrem = new THREE.PMREMGenerator(this.renderer);
     this.pmrem.compileEquirectangularShader();
+
+    // Real-time dynamic San Francisco skyscraper/sky reflection probe for hero vehicle paint & smoked glass (hardware GPUs only!)
+    if (!this.isSoftwareGPU) {
+      this.vehicleCubeRT = new THREE.WebGLCubeRenderTarget(128, {
+        generateMipmaps: true,
+        minFilter: THREE.LinearMipmapLinearFilter,
+        type: THREE.HalfFloatType,
+      });
+      this.vehicleCubeCam = new THREE.CubeCamera(0.7, 360, this.vehicleCubeRT);
+      this.scene.add(this.vehicleCubeCam);
+    }
 
     this.applySettings(this.settings);
     window.addEventListener('resize', this.handleResize);
@@ -749,6 +764,7 @@ export class RenderPipeline {
     this.scene.backgroundRotation.set(0, rotY, 0);
     this.scene.environmentRotation.set(0, rotY, 0);
     this.sky.visible = false;
+    this.lastProbePos.set(1e9, 1e9, 1e9);
   }
 
   public updateFocusTarget(
@@ -756,10 +772,42 @@ export class RenderPipeline {
     dt: number,
     speedNorm: number,
     impactAmount: number,
-    _heroCarRoot?: THREE.Object3D,
+    heroCarRoot?: THREE.Object3D,
     bvhInShadow = false
   ): void {
     this.lighting.update(dt, targetPos, this.sunDirection);
+
+    // Real-time dynamic CubeCamera reflection probe around hero vehicle (real San Francisco skyscrapers & sunset gliding across paint & glass!)
+    if (!this.isSoftwareGPU && this.vehicleCubeCam && this.vehicleCubeRT && heroCarRoot) {
+      this.probeFrameCounter++;
+      const movedFar = this.lastProbePos.distanceToSquared(targetPos) > 12;
+      const shouldCapture = this.probeFrameCounter <= 2 || (this.probeFrameCounter % 12 === 0 && (movedFar || speedNorm > 0.05));
+      if (shouldCapture) {
+        const prevShadow = this.renderer.shadowMap.enabled;
+        this.renderer.shadowMap.enabled = false;
+        heroCarRoot.visible = false;
+        this.vehicleCubeCam.position.set(targetPos.x, targetPos.y + 1.18, targetPos.z);
+        this.vehicleCubeCam.update(this.renderer, this.scene);
+        heroCarRoot.visible = true;
+        this.renderer.shadowMap.enabled = prevShadow;
+        this.lastProbePos.copy(targetPos);
+      }
+      // Bind live cubemap texture to hero car reflective materials (handles async GLB mount cleanly!)
+      const cubeTex = this.vehicleCubeRT.texture;
+      heroCarRoot.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh)) return;
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (
+            (m instanceof THREE.MeshPhysicalMaterial || m.userData?.useDynamicProbe) &&
+            m.envMap !== cubeTex
+          ) {
+            m.envMap = cubeTex;
+            m.needsUpdate = true;
+          }
+        }
+      });
+    }
 
     // Physical Auto-Exposure / Eye Adaptation (EV100) driven by live BVH Sun-Ray Occlusion Query!
     if (this.settings.autoExposure) {

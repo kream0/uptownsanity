@@ -620,9 +620,39 @@ export function buildSanFranciscoCity(): CityBuildResult {
     roofGeos.forEach((g) => g.dispose());
   }
   if (capGeos.length > 0) {
+    // Normalize every BoxGeometry in capGeos to world-space meter UVs so tall corner pilasters & curbs show crisp 1024px granite stonework!
+    for (const g of capGeos) {
+      g.computeBoundingBox();
+      const bb = g.boundingBox;
+      const uv = g.attributes.uv as THREE.BufferAttribute | undefined;
+      if (bb && uv && uv.count === 24) {
+        const w = Math.max(0.2, bb.max.x - bb.min.x);
+        const h = Math.max(0.2, bb.max.y - bb.min.y);
+        const d = Math.max(0.2, bb.max.z - bb.min.z);
+        const dims: Array<[number, number]> = [
+          [d, h],
+          [d, h],
+          [w, d],
+          [w, d],
+          [w, h],
+          [w, h],
+        ];
+        for (let f = 0; f < 6; f++) {
+          const repU = Math.max(0.25, dims[f][0] / 3.8);
+          const repV = Math.max(0.25, dims[f][1] / 3.8);
+          for (let v = 0; v < 4; v++) {
+            const idx = f * 4 + v;
+            uv.setXY(idx, uv.getX(idx) * repU, uv.getY(idx) * repV);
+          }
+        }
+      }
+    }
     const mergedCaps = mergeGeometries(capGeos, false);
     if (mergedCaps) {
-      group.add(new THREE.Mesh(mergedCaps, curbMat));
+      const m = new THREE.Mesh(mergedCaps, curbMat);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      group.add(m);
     }
     capGeos.forEach((g) => g.dispose());
   }

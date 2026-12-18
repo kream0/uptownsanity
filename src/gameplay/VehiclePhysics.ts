@@ -505,8 +505,16 @@ export class Vehicle {
       rw.rotation.x = this.rearWheelSpin;
     }
 
-    // Brake light glow
-    this.visual.brakeLightMat.emissiveIntensity = braking ? 4.2 : 0.9;
+    // Brake light glow + dynamic taillight halo flare
+    const brakeHot = braking || this.handbrakeActive;
+    this.visual.brakeLightMat.emissiveIntensity = brakeHot ? 4.4 : 0.95;
+    if (this.visual.brakeHalos) {
+      for (const h of this.visual.brakeHalos) {
+        const mat = h.material as THREE.SpriteMaterial;
+        mat.opacity = brakeHot ? 0.96 : 0.42;
+        h.scale.set(brakeHot ? 0.88 : 0.58, brakeHot ? 0.44 : 0.28, 1);
+      }
+    }
 
     // Police siren flash
     if (this.visual.sirenRed && this.visual.sirenBlue) {
