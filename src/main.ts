@@ -411,6 +411,8 @@ class UptownSanityGame {
         this.gameFeel.mode = next;
         this.hud.syncCameraSelector(next);
         this.hud.showCallout(`CAM: ${next.toUpperCase()}`);
+      } else if (code === 'KeyH' && (this.state === 'playing' || this.state === 'cruise')) {
+        this.audio.playHorn();
       } else if (code === 'KeyR' && (this.state === 'playing' || this.state === 'cruise')) {
         const rx = Math.round(this.player.pos.x / BLOCK_STRIDE) * BLOCK_STRIDE;
         const rz = Math.round(this.player.pos.z / BLOCK_STRIDE) * BLOCK_STRIDE;
@@ -743,6 +745,7 @@ class UptownSanityGame {
         this.particles.emitTireSmoke(rearR, this.player.vel);
       }
       if (playerInput.nitro && this.player.nitro > 2 && playerInput.throttle > 0.1) {
+        this.audio.playNitro();
         const backDir = new THREE.Vector3(-Math.sin(this.player.yaw), 0, -Math.cos(this.player.yaw));
         const rX = Math.cos(this.player.yaw);
         const rZ = -Math.sin(this.player.yaw);

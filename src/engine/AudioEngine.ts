@@ -2,14 +2,17 @@
 import * as THREE from 'three';
 
 /**
- * AAA Procedural + Recorded Sample Spatial Web Audio Engine:
- * - Layered V8 / Bus Diesel / Supercar V10 engine synth
- * - Real CC0 recorded handbrake tire-skid loop + bandpass screech scaled by drift slip
- * - Real CC0 recorded metal car-crash & short-impact samples layered over sub-bass punch
- * - 3D HRTF Spatial Panner + Doppler Shift for Target & Police Siren pass-bys
- * - Procedural Urban Canyon Convolution Reverb (echoes in Financial District, dry on Embarcadero!)
- * - Adaptive 1970s Bullitt-style Funk/Chase Music groove reacting dynamically to chase proximity!
- * - Gamepad dual-rumble haptic feedback on impacts!
+ * 100% Sample-Based AAA Spatial Web Audio Engine (Zero Synthetic Oscillators!):
+ * - Real recorded Ford Mustang GT V8 dual-layer crossfaded idle + high-RPM roar loops
+ * - Real recorded Ferrari F8 Tributo supercar exhaust loop & CC0 Diesel Bus motor loop
+ * - Real recorded Mustang exhaust decel pop & WOT nitro surge
+ * - Real recorded handbrake tire-skid loop modulated by drift slip angle
+ * - Real recorded studio 70s funk chase soundtrack (Kevin MacLeod - Funkorama)
+ * - Real recorded urban traffic street ambience bed
+ * - Real recorded metal car-crash, prop impact boom & pressurized fire-hydrant water spray
+ * - 3D HRTF Spatial Panner + Doppler shift for real recorded police siren & traffic pass-by
+ * - Procedural Urban Canyon Convolution Reverb (echoes in Financial District, crisp on Embarcadero)
+ * - Gamepad dual-rumble haptic feedback on impacts
  */
 export class AudioEngine {
   private ctx: AudioContext | null = null;
@@ -17,36 +20,48 @@ export class AudioEngine {
   private reverbNode: ConvolverNode | null = null;
   private reverbSend: GainNode | null = null;
 
-  private engineOsc1: OscillatorNode | null = null;
-  private engineOsc1B: OscillatorNode | null = null;
-  private engineOsc2: OscillatorNode | null = null;
-  private engineLfo: OscillatorNode | null = null;
-  private engineLfoGain: GainNode | null = null;
+  // Real recorded multi-layer vehicle engine loops (sample-exact gapless WAVs!)
+  private v8IdleSrc: AudioBufferSourceNode | null = null;
+  private v8IdleGain: GainNode | null = null;
+  private v8RoarSrc: AudioBufferSourceNode | null = null;
+  private v8RoarGain: GainNode | null = null;
+  private supercarSrc: AudioBufferSourceNode | null = null;
+  private supercarGain: GainNode | null = null;
+  private busSrc: AudioBufferSourceNode | null = null;
+  private busGain: GainNode | null = null;
   private engineFilter: BiquadFilterNode | null = null;
-  private engineGain: GainNode | null = null;
-  private prevThrottle = 0;
-  private lastPopTime = 0;
+  private engineMasterGain: GainNode | null = null;
 
-  private screechGain: GainNode | null = null;
-  private screechFilter: BiquadFilterNode | null = null;
-  private realSkidGain: GainNode | null = null;
-  private realCrashBuf: AudioBuffer | null = null;
-  private realCrashShortBuf: AudioBuffer | null = null;
-  private realPassByBuf: AudioBuffer | null = null;
-  private lastPassByTime = 0;
-
-  // Spatial HRTF Siren / Rival Audio
-  private sirenOsc: OscillatorNode | null = null;
+  // Real recorded looping beds: tire skid, chase funk soundtrack, city traffic ambience, 3D HRTF police siren
+  private skidSrc: AudioBufferSourceNode | null = null;
+  private skidGain: GainNode | null = null;
+  private musicSrc: AudioBufferSourceNode | null = null;
+  private musicGain: GainNode | null = null;
+  private musicFilter: BiquadFilterNode | null = null;
+  private ambienceGain: GainNode | null = null;
+  private sirenSrc: AudioBufferSourceNode | null = null;
   private sirenGain: GainNode | null = null;
   private sirenPanner: PannerNode | null = null;
-  private realSirenSrc: AudioBufferSourceNode | null = null;
-  private realSirenGain: GainNode | null = null;
 
-  // Adaptive Chase Music step sequencer
-  private musicTimer = 0;
-  private musicStep = 0;
+  // Real recorded one-shot SFX buffers
+  private crashBuf: AudioBuffer | null = null;
+  private crashShortBuf: AudioBuffer | null = null;
+  private passByBuf: AudioBuffer | null = null;
+  private exhaustPopBuf: AudioBuffer | null = null;
+  private nitroBuf: AudioBuffer | null = null;
+  private propSmashBuf: AudioBuffer | null = null;
+  private hydrantSprayBuf: AudioBuffer | null = null;
+  private checkpointBuf: AudioBuffer | null = null;
+  private carHornBuf: AudioBuffer | null = null;
+  private airHornBuf: AudioBuffer | null = null;
+
+  private prevThrottle = 0;
+  private lastPopTime = 0;
+  private lastPassByTime = 0;
+  private lastNitroTime = 0;
+  private lastHornTime = 0;
+
   public musicEnabled = true;
-
   public muted = false;
   private initialized = false;
   private vehicleProfile: 'muscle' | 'bus' | 'supercar' = 'muscle';
@@ -71,24 +86,33 @@ export class AudioEngine {
       void ctx.resume();
     }
 
-    // Build ConvolverNode IR, screech noise buffer, and HRTF panner off the click handler so UI transition is instant!
-    window.setTimeout(() => this.buildAudioGraph(ctx), 40);
+    // Build audio routing & stream real audio assets off the click handler so UI transition is instant
+    window.setTimeout(() => this.buildAudioGraph(ctx), 25);
   }
 
   private buildAudioGraph(ctx: AudioContext): void {
+    // Master output limiter/compressor + gain so multi-layer real recordings stay punchy and never clip
+    const compressor = ctx.createDynamicsCompressor();
+    compressor.threshold.value = -8;
+    compressor.knee.value = 14;
+    compressor.ratio.value = 4;
+    compressor.attack.value = 0.005;
+    compressor.release.value = 0.16;
+
     const master = ctx.createGain();
-    master.gain.value = this.muted ? 0 : 0.44;
-    master.connect(ctx.destination);
+    master.gain.value = this.muted ? 0 : 0.72;
+    master.connect(compressor);
+    compressor.connect(ctx.destination);
     this.masterGain = master;
 
-    // Procedural Urban Canyon Convolution Reverb (tight 0.65s stereo exponential decay IR)
-    const irLen = Math.floor(ctx.sampleRate * 0.65);
+    // Urban Canyon Convolution Reverb (tight 0.62s stereo exponential reflection tail)
+    const irLen = Math.floor(ctx.sampleRate * 0.62);
     const irBuf = ctx.createBuffer(2, irLen, ctx.sampleRate);
     for (let ch = 0; ch < 2; ch++) {
       const data = irBuf.getChannelData(ch);
       for (let i = 0; i < irLen; i++) {
-        const env = Math.pow(1 - i / irLen, 2.8);
-        data[i] = (Math.random() * 2 - 1) * env * 0.55;
+        const env = Math.pow(1 - i / irLen, 2.9);
+        data[i] = (Math.random() * 2 - 1) * env * 0.45;
       }
     }
     const convolver = ctx.createConvolver();
@@ -100,181 +124,193 @@ export class AudioEngine {
     this.reverbNode = convolver;
     this.reverbSend = revSend;
 
-    // AAA Multi-Layer 1968 390ci Big-Block V8 Exhaust Synth:
-    // Dual detuned cross-plane exhaust banks + sub-crankshaft fundamental -> asymmetric tube WaveShaper -> resonant muffler filter -> cam-lope AM!
-    const osc1 = ctx.createOscillator();
-    osc1.type = 'sawtooth';
-    osc1.frequency.value = 52;
+    // Shared dynamic engine lowpass + master engine bus (driven strictly by real WAV engine loops!)
+    const engineFilter = ctx.createBiquadFilter();
+    engineFilter.type = 'lowpass';
+    engineFilter.frequency.value = 2400;
+    engineFilter.Q.value = 0.85;
 
-    const osc1B = ctx.createOscillator();
-    osc1B.type = 'sawtooth';
-    osc1B.frequency.value = 52 * 1.016;
+    const engineMaster = ctx.createGain();
+    engineMaster.gain.value = 0.0;
+    engineFilter.connect(engineMaster);
+    engineMaster.connect(master);
+    engineMaster.connect(revSend);
+    this.engineFilter = engineFilter;
+    this.engineMasterGain = engineMaster;
 
-    const osc2 = ctx.createOscillator();
-    osc2.type = 'triangle';
-    osc2.frequency.value = 26;
-
-    // Asymmetric warm exhaust header saturation curve (gives real throatiness & mechanical harmonics!)
-    const shaper = ctx.createWaveShaper();
-    const curve = new Float32Array(256);
-    for (let i = 0; i < 256; i++) {
-      const x = (i * 2) / 255 - 1;
-      curve[i] = Math.tanh(x * 2.6 + x * x * 0.45);
-    }
-    shaper.curve = curve;
-    shaper.oversample = '2x';
-
-    const bankGain = ctx.createGain();
-    bankGain.gain.value = 0.42;
-
-    // V8 cam-lope idle throb AM modulator
-    const lfo = ctx.createOscillator();
-    lfo.type = 'sine';
-    lfo.frequency.value = 11;
-    const lfoGain = ctx.createGain();
-    lfoGain.gain.value = 0.08;
-
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.value = 260;
-    filter.Q.value = 3.6;
-
-    const engGain = ctx.createGain();
-    engGain.gain.value = 0.0;
-
-    osc1.connect(bankGain);
-    osc1B.connect(bankGain);
-    osc2.connect(bankGain);
-    bankGain.connect(shaper);
-    shaper.connect(filter);
-    filter.connect(engGain);
-    lfo.connect(lfoGain);
-    lfoGain.connect(engGain.gain);
-    engGain.connect(master);
-    engGain.connect(revSend);
-
-    osc1.start();
-    osc1B.start();
-    osc2.start();
-    lfo.start();
-
-    this.engineOsc1 = osc1;
-    this.engineOsc1B = osc1B;
-    this.engineOsc2 = osc2;
-    this.engineLfo = lfo;
-    this.engineLfoGain = lfoGain;
-    this.engineFilter = filter;
-    this.engineGain = engGain;
-
-    // Continuous noise source for tire screech
-    const noiseBuf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 1.2), ctx.sampleRate);
-    const data = noiseBuf.getChannelData(0);
-    for (let i = 0; i < data.length; i++) {
-      data[i] = Math.random() * 2 - 1;
-    }
-    const screechSrc = ctx.createBufferSource();
-    screechSrc.buffer = noiseBuf;
-    screechSrc.loop = true;
-
-    const sFilter = ctx.createBiquadFilter();
-    sFilter.type = 'bandpass';
-    sFilter.frequency.value = 1450;
-    sFilter.Q.value = 6.5;
-
-    const sGain = ctx.createGain();
-    sGain.gain.value = 0;
-
-    screechSrc.connect(sFilter);
-    sFilter.connect(sGain);
-    sGain.connect(master);
-    screechSrc.start();
-
-    this.screechFilter = sFilter;
-    this.screechGain = sGain;
-
-    // 3D HRTF Spatial Siren oscillator for Police Pursuit ("The Heat Is On" & SFPD Interceptor)
-    const sirenOsc = ctx.createOscillator();
-    sirenOsc.type = 'sawtooth';
-    sirenOsc.frequency.value = 680;
-    const sirenFilter = ctx.createBiquadFilter();
-    sirenFilter.type = 'bandpass';
-    sirenFilter.frequency.value = 980;
-    sirenFilter.Q.value = 2.0;
-    const sirenGain = ctx.createGain();
-    sirenGain.gain.value = 0;
-
+    // 3D HRTF Spatial Panner for Police Pursuit Siren
     const panner = ctx.createPanner();
     panner.panningModel = 'HRTF';
     panner.distanceModel = 'inverse';
     panner.refDistance = 14;
     panner.maxDistance = 190;
     panner.rolloffFactor = 1.3;
-
-    sirenOsc.connect(sirenFilter);
-    sirenFilter.connect(sirenGain);
-    sirenGain.connect(panner);
     panner.connect(master);
     panner.connect(revSend);
-    sirenOsc.start();
-
-    this.sirenOsc = sirenOsc;
-    this.sirenGain = sirenGain;
     this.sirenPanner = panner;
 
-    void this.loadRealSamples(ctx, master, revSend);
+    void this.loadAllRealAudio(ctx, master, revSend, engineFilter, panner);
   }
 
-  private async loadRealSamples(
+  private async loadAllRealAudio(
     ctx: AudioContext,
     master: GainNode,
-    revSend: GainNode
+    revSend: GainNode,
+    engineFilter: BiquadFilterNode,
+    sirenPanner: PannerNode
   ): Promise<void> {
     const base = `${import.meta.env.BASE_URL || '/'}assets/audio/`;
     const loadBuf = async (file: string): Promise<AudioBuffer | null> => {
       try {
         const res = await fetch(`${base}${file}`);
-        if (!res.ok) return null;
+        if (!res.ok) {
+          console.warn(`[AudioEngine] HTTP ${res.status} fetching ${file}`);
+          return null;
+        }
         return await ctx.decodeAudioData(await res.arrayBuffer());
-      } catch {
+      } catch (err) {
+        console.warn(`[AudioEngine] Failed to decode ${file}:`, err);
         return null;
       }
     };
 
-    const [crashBuf, shortBuf, skidBuf, sirenBuf, passByBuf] = await Promise.all([
+    const startLoop = (
+      buf: AudioBuffer | null,
+      dest: AudioNode,
+      initialGain = 0,
+      trimSec = 0
+    ): { src: AudioBufferSourceNode; gain: GainNode } | null => {
+      if (!buf) return null;
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+      if (trimSec > 0 && buf.duration > trimSec * 3) {
+        src.loopStart = trimSec;
+        src.loopEnd = buf.duration - trimSec;
+      }
+      const gain = ctx.createGain();
+      gain.gain.value = initialGain;
+      src.connect(gain);
+      gain.connect(dest);
+      src.start(0, trimSec);
+      return { src, gain };
+    };
+
+    // Load core real engine & driving loops in parallel immediately!
+    const [
+      v8IdleBuf,
+      v8RoarBuf,
+      supercarBuf,
+      busBuf,
+      skidBuf,
+      musicBuf,
+      ambienceBuf,
+      sirenBuf,
+      crashBuf,
+      crashShortBuf,
+      passByBuf,
+      exhaustPopBuf,
+      nitroBuf,
+      propSmashBuf,
+      hydrantSprayBuf,
+      checkpointBuf,
+      carHornBuf,
+      airHornBuf,
+    ] = await Promise.all([
+      loadBuf('mustang-v8-idle.wav'),
+      loadBuf('mustang-v8-roar.wav'),
+      loadBuf('supercar-engine.wav'),
+      loadBuf('bus-diesel.wav'),
+      loadBuf('handbrake-skid.mp3'),
+      loadBuf('chase-music.mp3'),
+      loadBuf('city-ambience.mp3'),
+      loadBuf('police-siren.mp3'),
       loadBuf('car-crash.mp3'),
       loadBuf('crash-short.mp3'),
-      loadBuf('handbrake-skid.mp3'),
-      loadBuf('police-siren.mp3'),
       loadBuf('passing-car.mp3'),
+      loadBuf('exhaust-pop.mp3'),
+      loadBuf('nitro-boost.mp3'),
+      loadBuf('prop-smash.mp3'),
+      loadBuf('hydrant-spray.mp3'),
+      loadBuf('checkpoint.mp3'),
+      loadBuf('car-horn.mp3'),
+      loadBuf('air-horn.mp3'),
     ]);
-    this.realCrashBuf = crashBuf;
-    this.realCrashShortBuf = shortBuf;
-    this.realPassByBuf = passByBuf;
 
-    if (skidBuf) {
-      const skidSrc = ctx.createBufferSource();
-      skidSrc.buffer = skidBuf;
-      skidSrc.loop = true;
-      const skidGain = ctx.createGain();
-      skidGain.gain.value = 0;
-      skidSrc.connect(skidGain);
-      skidGain.connect(master);
-      skidGain.connect(revSend);
-      skidSrc.start();
-      this.realSkidGain = skidGain;
+    this.crashBuf = crashBuf;
+    this.crashShortBuf = crashShortBuf;
+    this.passByBuf = passByBuf;
+    this.exhaustPopBuf = exhaustPopBuf;
+    this.nitroBuf = nitroBuf;
+    this.propSmashBuf = propSmashBuf;
+    this.hydrantSprayBuf = hydrantSprayBuf;
+    this.checkpointBuf = checkpointBuf;
+    this.carHornBuf = carHornBuf;
+    this.airHornBuf = airHornBuf;
+
+    // 1. Sample-exact gapless real recorded vehicle engine loops
+    const v8Idle = startLoop(v8IdleBuf, engineFilter, 0);
+    if (v8Idle) {
+      this.v8IdleSrc = v8Idle.src;
+      this.v8IdleGain = v8Idle.gain;
+    }
+    const v8Roar = startLoop(v8RoarBuf, engineFilter, 0);
+    if (v8Roar) {
+      this.v8RoarSrc = v8Roar.src;
+      this.v8RoarGain = v8Roar.gain;
+    }
+    const sc = startLoop(supercarBuf, engineFilter, 0);
+    if (sc) {
+      this.supercarSrc = sc.src;
+      this.supercarGain = sc.gain;
+    }
+    const bus = startLoop(busBuf, engineFilter, 0);
+    if (bus) {
+      this.busSrc = bus.src;
+      this.busGain = bus.gain;
     }
 
-    if (sirenBuf && this.sirenPanner) {
-      const sirenSrc = ctx.createBufferSource();
-      sirenSrc.buffer = sirenBuf;
-      sirenSrc.loop = true;
-      const rSirenGain = ctx.createGain();
-      rSirenGain.gain.value = 0;
-      sirenSrc.connect(rSirenGain);
-      rSirenGain.connect(this.sirenPanner);
-      sirenSrc.start();
-      this.realSirenSrc = sirenSrc;
-      this.realSirenGain = rSirenGain;
+    // 2. Real recorded handbrake tire screech loop (routed to master + canyon reverb)
+    if (skidBuf) {
+      const skidDest = ctx.createGain();
+      skidDest.connect(master);
+      skidDest.connect(revSend);
+      const sk = startLoop(skidBuf, skidDest, 0, 0.08);
+      if (sk) {
+        this.skidSrc = sk.src;
+        this.skidGain = sk.gain;
+      }
+    }
+
+    // 3. Real recorded studio funk chase soundtrack (Kevin MacLeod - Funkorama)
+    if (musicBuf) {
+      const mFlt = ctx.createBiquadFilter();
+      mFlt.type = 'lowpass';
+      mFlt.frequency.value = 14000;
+      mFlt.connect(master);
+      this.musicFilter = mFlt;
+      const mus = startLoop(musicBuf, mFlt, 0, 0.06);
+      if (mus) {
+        this.musicSrc = mus.src;
+        this.musicGain = mus.gain;
+      }
+    }
+
+    // 4. Real recorded urban street traffic ambience bed
+    if (ambienceBuf) {
+      const amb = startLoop(ambienceBuf, master, 0, 0.25);
+      if (amb) {
+        this.ambienceGain = amb.gain;
+      }
+    }
+
+    // 5. Real recorded 3D HRTF Doppler police siren
+    if (sirenBuf) {
+      const sir = startLoop(sirenBuf, sirenPanner, 0, 0.08);
+      if (sir) {
+        this.sirenSrc = sir.src;
+        this.sirenGain = sir.gain;
+      }
     }
   }
 
@@ -285,19 +321,20 @@ export class AudioEngine {
   public setMuted(muted: boolean): void {
     this.muted = muted;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.44, this.ctx.currentTime, 0.04);
+      this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.72, this.ctx.currentTime, 0.04);
     }
   }
 
   /**
-   * Updates urban canyon convolution reverb zone & HRTF spatial audio listener + Doppler siren.
+   * Updates urban canyon convolution reverb zone, 3D HRTF Doppler police siren,
+   * real city street ambience bed, and real studio funk chase soundtrack!
    */
   public updateSpatialAndMusic(
-    dt: number,
+    _dt: number,
     playerPos: THREE.Vector3,
     playerYaw: number,
     inCanyon: boolean,
-    chaseIntensity: number, // 0..1
+    chaseIntensity: number,
     activeGameplay: boolean,
     sirenSourcePos?: THREE.Vector3,
     sirenRelVel = 0
@@ -305,9 +342,9 @@ export class AudioEngine {
     if (!this.ctx || !this.masterGain) return;
     const now = this.ctx.currentTime;
 
-    // Dynamic Reverb Zone: echoey in Financial District skyscraper canyons, crisp on Embarcadero!
+    // Dynamic Reverb Zone: echoey in Financial District skyscraper canyons, crisp on Embarcadero
     if (this.reverbSend) {
-      this.reverbSend.gain.setTargetAtTime(inCanyon ? 0.28 : 0.06, now, 0.25);
+      this.reverbSend.gain.setTargetAtTime(inCanyon ? 0.26 : 0.06, now, 0.25);
     }
 
     // Update 3D HRTF AudioListener orientation
@@ -321,356 +358,244 @@ export class AudioEngine {
       listener.forwardZ.setTargetAtTime(Math.cos(playerYaw), now, 0.03);
     }
 
-    // 3D HRTF Doppler Police Siren (prefers real CC0 recorded siren sample when loaded!)
-    if (this.sirenOsc && this.sirenGain && this.sirenPanner) {
+    // Real recorded 3D HRTF Doppler Police Siren
+    if (this.sirenSrc && this.sirenGain && this.sirenPanner) {
       if (activeGameplay && sirenSourcePos) {
         const doppler = THREE.MathUtils.clamp(1 + sirenRelVel / 343, 0.85, 1.18);
         this.sirenPanner.positionX.setTargetAtTime(sirenSourcePos.x, now, 0.03);
         this.sirenPanner.positionY.setTargetAtTime(sirenSourcePos.y + 1.6, now, 0.03);
         this.sirenPanner.positionZ.setTargetAtTime(sirenSourcePos.z, now, 0.03);
-        if (this.realSirenSrc && this.realSirenGain) {
-          this.realSirenSrc.playbackRate.setTargetAtTime(doppler, now, 0.04);
-          this.realSirenGain.gain.setTargetAtTime(0.32, now, 0.08);
-          this.sirenGain.gain.setTargetAtTime(0, now, 0.08);
-        } else {
-          const wail = 690 + Math.sin(now * 5.2) * 230;
-          this.sirenOsc.frequency.setTargetAtTime(wail * doppler, now, 0.03);
-          this.sirenGain.gain.setTargetAtTime(0.14, now, 0.08);
-        }
+        this.sirenSrc.playbackRate.setTargetAtTime(doppler, now, 0.04);
+        this.sirenGain.gain.setTargetAtTime(0.38, now, 0.08);
       } else {
         this.sirenGain.gain.setTargetAtTime(0, now, 0.08);
-        this.realSirenGain?.gain.setTargetAtTime(0, now, 0.08);
       }
     }
 
-    // Adaptive 1970s Bullitt-style Funk/Rock Stunt Chase Soundtrack
-    if (activeGameplay && this.musicEnabled && !this.muted) {
-      const bpm = 114 + chaseIntensity * 18;
-      const stepDur = 60 / bpm / 2; // 8th notes
-      this.musicTimer += dt;
-      if (this.musicTimer >= stepDur) {
-        this.musicTimer -= stepDur;
-        this.playChaseGrooveStep(this.musicStep, chaseIntensity);
-        this.musicStep = (this.musicStep + 1) % 16;
-      }
+    // Real recorded city street traffic ambience bed
+    if (this.ambienceGain) {
+      this.ambienceGain.gain.setTargetAtTime(activeGameplay ? 0.14 : 0.05, now, 0.3);
+    }
+
+    // Real studio-recorded 70s funk chase music (ducked slightly when off-chase, full energy during pursuit!)
+    if (this.musicGain && this.musicFilter && this.musicSrc) {
+      const wantMusic = activeGameplay && this.musicEnabled && !this.muted;
+      const targetVol = wantMusic ? 0.18 + chaseIntensity * 0.12 : 0.0;
+      this.musicGain.gain.setTargetAtTime(targetVol, now, 0.25);
+      this.musicFilter.frequency.setTargetAtTime(
+        wantMusic ? 4200 + chaseIntensity * 11800 : 1200,
+        now,
+        0.25
+      );
+      this.musicSrc.playbackRate.setTargetAtTime(0.98 + chaseIntensity * 0.05, now, 0.4);
     }
   }
 
-  private playChaseGrooveStep(step: number, intensity: number): void {
-    if (!this.ctx || !this.masterGain) return;
-    const now = this.ctx.currentTime;
-    // E Dorian / Minor funk bassline (Bullitt / Midtown Madness vibe)
-    const bassNotes = [82.41, 0, 82.41, 98.0, 110.0, 0, 98.0, 82.41, 73.42, 0, 82.41, 110.0, 123.47, 0, 110.0, 98.0];
-    const freq = bassNotes[step];
-
-    if (freq > 0) {
-      const osc = this.ctx.createOscillator();
-      const flt = this.ctx.createBiquadFilter();
-      const g = this.ctx.createGain();
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(freq, now);
-      flt.type = 'lowpass';
-      flt.frequency.setValueAtTime(420 + intensity * 520, now);
-      flt.frequency.exponentialRampToValueAtTime(160, now + 0.16);
-      g.gain.setValueAtTime(0.11 + intensity * 0.04, now);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.19);
-      osc.connect(flt);
-      flt.connect(g);
-      g.connect(this.masterGain);
-      osc.start(now);
-      osc.stop(now + 0.2);
-    }
-
-    // Punchy Kick on 0, 4, 8, 12 + extra syncopated hit at high intensity
-    if (step % 4 === 0 || (intensity > 0.55 && step === 10)) {
-      const k = this.ctx.createOscillator();
-      const kg = this.ctx.createGain();
-      k.type = 'sine';
-      k.frequency.setValueAtTime(125, now);
-      k.frequency.exponentialRampToValueAtTime(38, now + 0.11);
-      kg.gain.setValueAtTime(0.16, now);
-      kg.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
-      k.connect(kg);
-      kg.connect(this.masterGain);
-      k.start(now);
-      k.stop(now + 0.13);
-    }
-
-    // Crisp hi-hat / snare accent on offbeats during hot pursuit
-    if (intensity > 0.3 && (step === 4 || step === 12)) {
-      const brass = this.ctx.createOscillator();
-      const bg = this.ctx.createGain();
-      brass.type = 'triangle';
-      brass.frequency.setValueAtTime(step === 4 ? 329.63 : 392.0, now);
-      bg.gain.setValueAtTime(0.055 * intensity, now);
-      bg.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
-      brass.connect(bg);
-      bg.connect(this.masterGain);
-      if (this.reverbSend) bg.connect(this.reverbSend);
-      brass.start(now);
-      brass.stop(now + 0.15);
-    }
-  }
-
+  /**
+   * Drives multi-layer crossfaded real recorded vehicle engine audio + real tire screech loop!
+   */
   public updateEngine(rpm: number, throttle: number, slip: number, active: boolean): void {
-    if (!this.ctx || !this.engineOsc1 || !this.engineOsc2 || !this.engineFilter || !this.engineGain) {
-      return;
-    }
+    if (!this.ctx || !this.engineMasterGain || !this.engineFilter) return;
     const now = this.ctx.currentTime;
+
     if (!active) {
-      this.engineGain.gain.setTargetAtTime(0.0, now, 0.08);
-      this.screechGain?.gain.setTargetAtTime(0.0, now, 0.06);
+      this.engineMasterGain.gain.setTargetAtTime(0.0, now, 0.08);
+      this.skidGain?.gain.setTargetAtTime(0.0, now, 0.06);
       return;
     }
 
-    const baseHz = this.vehicleProfile === 'bus' ? 36 : this.vehicleProfile === 'supercar' ? 78 : 48;
-    const spanHz = this.vehicleProfile === 'bus' ? 95 : this.vehicleProfile === 'supercar' ? 280 : 182;
-    const freq = baseHz + rpm * spanHz;
+    const r = THREE.MathUtils.clamp(rpm, 0, 1);
+    const load = Math.abs(throttle);
 
-    this.engineOsc1.frequency.setTargetAtTime(freq, now, 0.035);
-    this.engineOsc1B?.frequency.setTargetAtTime(
-      freq * (this.vehicleProfile === 'muscle' ? 1.016 : 1.007),
-      now,
-      0.035
-    );
-    this.engineOsc2.frequency.setTargetAtTime(
-      freq * (this.vehicleProfile === 'supercar' ? 1.498 : 0.502),
-      now,
-      0.035
-    );
-    // Authentic big-block V8 cam-lope burble at low RPM that smooths out at full roar
-    if (this.engineLfo && this.engineLfoGain) {
-      const lopeHz = this.vehicleProfile === 'muscle' ? 9.5 + rpm * 18 : 14 + rpm * 22;
-      const lopeDepth = this.vehicleProfile === 'muscle' ? Math.max(0.012, (1 - rpm * 0.85) * 0.065) : 0.015;
-      this.engineLfo.frequency.setTargetAtTime(lopeHz, now, 0.05);
-      this.engineLfoGain.gain.setTargetAtTime(lopeDepth, now, 0.06);
+    // Master engine bus volume & throttle-load exhaust filter opening
+    this.engineMasterGain.gain.setTargetAtTime(0.38 + load * 0.22 + r * 0.18, now, 0.045);
+    this.engineFilter.frequency.setTargetAtTime(950 + r * 5800 + load * 2600, now, 0.05);
+
+    // Select & crossfade real recorded vehicle engine layers
+    const isMuscle = this.vehicleProfile === 'muscle';
+    const isSupercar = this.vehicleProfile === 'supercar';
+    const isBus = this.vehicleProfile === 'bus';
+
+    if (this.v8IdleSrc && this.v8IdleGain && this.v8RoarSrc && this.v8RoarGain) {
+      if (isMuscle) {
+        // Equal-power RPM crossfade from real Mustang GT V8 idle -> real Mustang GT V8 full roar!
+        const blend = THREE.MathUtils.smoothstep(r, 0.16, 0.68);
+        const idleGain = Math.cos(blend * Math.PI * 0.5) * (0.95 - load * 0.15);
+        const roarGain = Math.sin(blend * Math.PI * 0.5) * (0.78 + load * 0.42);
+        this.v8IdleSrc.playbackRate.setTargetAtTime(0.84 + r * 0.68, now, 0.04);
+        this.v8RoarSrc.playbackRate.setTargetAtTime(0.68 + r * 0.88, now, 0.04);
+        this.v8IdleGain.gain.setTargetAtTime(idleGain, now, 0.05);
+        this.v8RoarGain.gain.setTargetAtTime(roarGain, now, 0.05);
+      } else {
+        this.v8IdleGain.gain.setTargetAtTime(0, now, 0.06);
+        this.v8RoarGain.gain.setTargetAtTime(0, now, 0.06);
+      }
     }
-    this.engineFilter.frequency.setTargetAtTime(
-      210 + rpm * 1380 + Math.abs(throttle) * 480,
-      now,
-      0.045
-    );
-    this.engineGain.gain.setTargetAtTime(0.15 + Math.abs(throttle) * 0.11 + rpm * 0.09, now, 0.045);
 
-    // Exhaust decel pop / backfire crackle when snapping off throttle at high RPM!
+    if (this.supercarSrc && this.supercarGain) {
+      if (isSupercar) {
+        this.supercarSrc.playbackRate.setTargetAtTime(0.72 + r * 1.06, now, 0.035);
+        this.supercarGain.gain.setTargetAtTime(0.65 + load * 0.35 + r * 0.25, now, 0.045);
+      } else {
+        this.supercarGain.gain.setTargetAtTime(0, now, 0.06);
+      }
+    }
+
+    if (this.busSrc && this.busGain) {
+      if (isBus) {
+        this.busSrc.playbackRate.setTargetAtTime(0.76 + r * 0.72, now, 0.05);
+        this.busGain.gain.setTargetAtTime(0.78 + load * 0.28, now, 0.05);
+      } else {
+        this.busGain.gain.setTargetAtTime(0, now, 0.06);
+      }
+    }
+
+    // Real recorded Mustang exhaust rev/pop on high-RPM throttle lift-off!
     if (
-      this.vehicleProfile !== 'bus' &&
+      !isBus &&
       this.prevThrottle > 0.55 &&
       throttle <= 0.12 &&
-      rpm > 0.55 &&
-      now - this.lastPopTime > 0.45
+      r > 0.52 &&
+      now - this.lastPopTime > 0.55
     ) {
       this.lastPopTime = now;
-      this.playExhaustPop();
+      this.playOneShot(this.exhaustPopBuf, 0.42, 0.92 + Math.random() * 0.18, true);
     }
     this.prevThrottle = throttle;
 
-    if (this.screechGain && this.screechFilter) {
-      const sVol = slip > 0.28 ? Math.min(0.16, (slip - 0.25) * 0.22) : 0;
-      this.screechGain.gain.setTargetAtTime(sVol, now, 0.05);
-      this.screechFilter.frequency.setTargetAtTime(1250 + slip * 480, now, 0.05);
-    }
-    if (this.realSkidGain) {
-      const realVol = slip > 0.3 ? Math.min(0.45, (slip - 0.28) * 0.55) : 0;
-      this.realSkidGain.gain.setTargetAtTime(realVol, now, 0.06);
+    // Real recorded handbrake tire screech loop
+    if (this.skidSrc && this.skidGain) {
+      const skidVol = slip > 0.26 ? Math.min(0.58, (slip - 0.24) * 0.72) : 0;
+      this.skidGain.gain.setTargetAtTime(skidVol, now, 0.055);
+      this.skidSrc.playbackRate.setTargetAtTime(0.88 + Math.min(1, slip) * 0.32, now, 0.06);
     }
   }
 
-  private playExhaustPop(): void {
-    if (!this.ctx || !this.masterGain || this.muted) return;
+  private playOneShot(
+    buf: AudioBuffer | null,
+    volume: number,
+    rate = 1.0,
+    withReverb = false,
+    pan = 0,
+    maxDur?: number
+  ): void {
+    if (!this.ctx || !this.masterGain || this.muted || !buf) return;
     const now = this.ctx.currentTime;
-    const bursts = 2 + Math.floor(Math.random() * 2);
-    for (let b = 0; b < bursts; b++) {
-      const t0 = now + b * (0.055 + Math.random() * 0.04);
-      const len = Math.floor(this.ctx.sampleRate * 0.065);
-      const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
-      const ch = buf.getChannelData(0);
-      for (let i = 0; i < len; i++) {
-        ch[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.18));
-      }
-      const src = this.ctx.createBufferSource();
-      src.buffer = buf;
-      const flt = this.ctx.createBiquadFilter();
-      flt.type = 'bandpass';
-      flt.frequency.value = 180 + Math.random() * 140;
-      flt.Q.value = 1.8;
-      const g = this.ctx.createGain();
-      g.gain.setValueAtTime(0.28, t0);
-      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.065);
-      src.connect(flt);
-      flt.connect(g);
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = rate;
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(volume, now);
+    if (maxDur && maxDur < buf.duration) {
+      g.gain.setValueAtTime(volume, now + Math.max(0.02, maxDur - 0.08));
+      g.gain.exponentialRampToValueAtTime(0.001, now + maxDur);
+    }
+
+    src.connect(g);
+    if (pan !== 0 && this.ctx.createStereoPanner) {
+      const sp = this.ctx.createStereoPanner();
+      sp.pan.value = THREE.MathUtils.clamp(pan, -0.92, 0.92);
+      g.connect(sp);
+      sp.connect(this.masterGain);
+      if (withReverb && this.reverbSend) sp.connect(this.reverbSend);
+    } else {
       g.connect(this.masterGain);
-      if (this.reverbSend) g.connect(this.reverbSend);
-      src.start(t0);
+      if (withReverb && this.reverbSend) g.connect(this.reverbSend);
+    }
+
+    src.start(now);
+    if (maxDur && maxDur < buf.duration) {
+      src.stop(now + maxDur + 0.02);
+    }
+  }
+
+  public playNitro(): void {
+    if (!this.ctx || this.muted) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastNitroTime < 0.75) return;
+    this.lastNitroTime = now;
+    this.playOneShot(this.nitroBuf, 0.45, 1.05, true);
+  }
+
+  public playHorn(): void {
+    if (!this.ctx || this.muted) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastHornTime < 0.42) return;
+    this.lastHornTime = now;
+    if (this.vehicleProfile === 'bus') {
+      this.playOneShot(this.airHornBuf, 0.56, 1.0, true, 0, 0.9);
+    } else {
+      this.playOneShot(this.carHornBuf, 0.5, 0.98 + Math.random() * 0.05, true, 0, 0.65);
     }
   }
 
   public playCrash(intensity: number, isTargetHit = false): void {
-    // Trigger Gamepad Haptics / Rumble when connected!
     this.triggerGamepadRumble(Math.min(1, intensity), isTargetHit ? 220 : 110);
-
-    if (!this.ctx || !this.masterGain || this.muted) return;
-    const now = this.ctx.currentTime;
-    const mag = Math.min(1, Math.max(0.15, intensity));
-
-    // Layer real recorded CC0 sheet-metal collision crunch when loaded!
-    const sampleBuf = isTargetHit && mag > 0.45 ? this.realCrashBuf : this.realCrashShortBuf || this.realCrashBuf;
-    if (sampleBuf) {
-      const s = this.ctx.createBufferSource();
-      s.buffer = sampleBuf;
-      s.playbackRate.value = 0.92 + Math.random() * 0.18;
-      const sg = this.ctx.createGain();
-      sg.gain.setValueAtTime(0.68 * mag, now);
-      s.connect(sg);
-      sg.connect(this.masterGain);
-      if (this.reverbSend) sg.connect(this.reverbSend);
-      s.start(now);
+    const mag = Math.min(1, Math.max(0.18, intensity));
+    const sampleBuf =
+      isTargetHit && mag > 0.42 ? this.crashBuf : this.crashShortBuf || this.crashBuf;
+    this.playOneShot(sampleBuf, 0.78 * mag, 0.92 + Math.random() * 0.16, true);
+    if (mag > 0.45) {
+      this.playOneShot(this.propSmashBuf, 0.55 * mag, 0.85 + Math.random() * 0.15, true);
     }
-
-    const thump = this.ctx.createOscillator();
-    const thumpGain = this.ctx.createGain();
-    thump.type = 'triangle';
-    thump.frequency.setValueAtTime(isTargetHit ? 145 : 110, now);
-    thump.frequency.exponentialRampToValueAtTime(34, now + 0.22);
-    thumpGain.gain.setValueAtTime(0.55 * mag, now);
-    thumpGain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
-    thump.connect(thumpGain);
-    thumpGain.connect(this.masterGain);
-    if (this.reverbSend) thumpGain.connect(this.reverbSend);
-    thump.start(now);
-    thump.stop(now + 0.25);
-
-    const len = Math.floor(this.ctx.sampleRate * 0.28);
-    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
-    const ch = buf.getChannelData(0);
-    for (let i = 0; i < len; i++) {
-      ch[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.28));
-    }
-    const src = this.ctx.createBufferSource();
-    src.buffer = buf;
-
-    const bp = this.ctx.createBiquadFilter();
-    bp.type = 'bandpass';
-    bp.frequency.value = isTargetHit ? 920 : 620;
-    bp.Q.value = 1.4;
-
-    const g = this.ctx.createGain();
-    g.gain.setValueAtTime(0.62 * mag, now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
-
-    src.connect(bp);
-    bp.connect(g);
-    g.connect(this.masterGain);
-    if (this.reverbSend) g.connect(this.reverbSend);
-    src.start(now);
   }
 
   public playPropSmash(isHydrant: boolean): void {
-    if (!this.ctx || !this.masterGain || this.muted) return;
-    const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-    osc.type = isHydrant ? 'square' : 'triangle';
-    osc.frequency.setValueAtTime(isHydrant ? 520 : 280, now);
-    osc.frequency.exponentialRampToValueAtTime(95, now + 0.14);
-    gain.gain.setValueAtTime(0.24, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
-    osc.connect(gain);
-    gain.connect(this.masterGain);
-    osc.start(now);
-    osc.stop(now + 0.17);
+    this.playOneShot(this.propSmashBuf, 0.52, isHydrant ? 1.1 : 0.95 + Math.random() * 0.2, true);
+    if (isHydrant) {
+      this.playOneShot(this.hydrantSprayBuf, 0.62, 0.98 + Math.random() * 0.1, true);
+    }
   }
 
   public playCheckpoint(): void {
-    if (!this.ctx || !this.masterGain || this.muted) return;
-    const notes = [587.33, 880.0];
-    notes.forEach((f, i) => {
-      const now = this.ctx!.currentTime + i * 0.08;
-      const osc = this.ctx!.createOscillator();
-      const g = this.ctx!.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(f, now);
-      g.gain.setValueAtTime(0.24, now);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
-      osc.connect(g);
-      g.connect(this.masterGain!);
-      osc.start(now);
-      osc.stop(now + 0.26);
-    });
+    this.playOneShot(this.checkpointBuf, 0.48, 1.0, false);
   }
 
   public playBeep(high = false): void {
-    if (!this.ctx || !this.masterGain || this.muted) return;
-    const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(high ? 880 : 440, now);
-    gain.gain.setValueAtTime(0.28, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + (high ? 0.32 : 0.16));
-    osc.connect(gain);
-    gain.connect(this.masterGain);
-    osc.start(now);
-    osc.stop(now + 0.34);
+    if (high) {
+      // Real recorded race-start GO stinger + punchy air horn!
+      this.playOneShot(this.checkpointBuf, 0.52, 1.08, false);
+      this.playOneShot(this.airHornBuf, 0.24, 1.0, true, 0, 0.55);
+    } else {
+      // Crisp short real horn/click pulse for 3-2-1 countdown
+      this.playOneShot(this.carHornBuf, 0.22, 1.18, false, 0, 0.18);
+    }
   }
 
   public playVictory(): void {
-    if (!this.ctx || !this.masterGain || this.muted) return;
-    const notes = [523.25, 659.25, 783.99, 1046.5];
-    notes.forEach((freq, i) => {
-      const now = this.ctx!.currentTime + i * 0.1;
-      const osc = this.ctx!.createOscillator();
-      const gain = this.ctx!.createGain();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(freq, now);
-      gain.gain.setValueAtTime(0.26, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
-      osc.connect(gain);
-      gain.connect(this.masterGain!);
-      osc.start(now);
-      osc.stop(now + 0.45);
-    });
+    this.playOneShot(this.checkpointBuf, 0.62, 1.0, true);
+    this.playOneShot(this.airHornBuf, 0.28, 1.05, true, 0, 0.75);
   }
 
   public playPassByWhoosh(pan: number, speedRatio: number): void {
-    if (!this.ctx || !this.masterGain || this.muted || !this.realPassByBuf) return;
+    if (!this.ctx || this.muted || !this.passByBuf) return;
     const now = this.ctx.currentTime;
     if (now - this.lastPassByTime < 0.72) return;
     this.lastPassByTime = now;
-
-    const src = this.ctx.createBufferSource();
-    src.buffer = this.realPassByBuf;
-    src.playbackRate.value = THREE.MathUtils.clamp(0.95 + speedRatio * 0.55, 0.9, 1.65);
-
-    const g = this.ctx.createGain();
-    const peak = THREE.MathUtils.clamp(0.22 + speedRatio * 0.28, 0.18, 0.52);
-    g.gain.setValueAtTime(peak, now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.85);
-
-    if (this.ctx.createStereoPanner) {
-      const panner = this.ctx.createStereoPanner();
-      panner.pan.value = THREE.MathUtils.clamp(pan, -0.9, 0.9);
-      src.connect(g);
-      g.connect(panner);
-      panner.connect(this.masterGain);
-    } else {
-      src.connect(g);
-      g.connect(this.masterGain);
-    }
-    src.start(now, 0.15, 0.9);
+    const peak = THREE.MathUtils.clamp(0.26 + speedRatio * 0.3, 0.22, 0.58);
+    const rate = THREE.MathUtils.clamp(0.95 + speedRatio * 0.55, 0.9, 1.65);
+    this.playOneShot(this.passByBuf, peak, rate, false, pan, 0.88);
   }
 
   private triggerGamepadRumble(strength: number, durationMs: number): void {
     if (!navigator.getGamepads) return;
-    const pads = navigator.getGamepads();
-    for (const pad of pads) {
-      const act = (pad as Gamepad & { vibrationActuator?: { playEffect?: (type: string, params: Record<string, number>) => Promise<void> } })?.vibrationActuator;
-      if (act?.playEffect) {
-        void act.playEffect('dual-rumble', {
+    const pad = navigator.getGamepads()[0];
+    const actuator = (
+      pad as unknown as {
+        vibrationActuator?: { playEffect?: (t: string, p: Record<string, number>) => void };
+      }
+    )?.vibrationActuator;
+    if (actuator?.playEffect) {
+      try {
+        actuator.playEffect('dual-rumble', {
+          startDelay: 0,
           duration: durationMs,
-          strongMagnitude: strength,
-          weakMagnitude: strength * 0.7,
-        }).catch(() => {});
+          weakMagnitude: Math.min(1, strength * 0.7),
+          strongMagnitude: Math.min(1, strength),
+        });
+      } catch {
+        // Ignore unsupported browser gamepad rumble
       }
     }
   }
