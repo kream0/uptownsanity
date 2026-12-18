@@ -1546,11 +1546,11 @@ function upgradeVehicleWithSculptedGLB(
                      float isRim = wZone * smoothstep(0.24, 0.42, lum) * smoothstep(0.68, 0.78, abs(vCarPos.x));
                      float isRubber = wZone * (1.0 - isRim);
                      diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.38, isRubber * 0.85);
-                     // Deepen recessed front honeycomb grille cavity
-                     float grille = smoothstep(2.08, 2.20, vCarPos.z) * smoothstep(0.42, 0.50, vCarPos.y)
-                                  * smoothstep(0.80, 0.72, vCarPos.y) * smoothstep(0.66, 0.54, abs(vCarPos.x))
-                                  * smoothstep(0.42, 0.65, cNorm.z);
-                     diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.022, 0.025, 0.028), grille * 0.86);
+                     // Deepen recessed front honeycomb grille cavity (captures full recessed '68 shark-nose scoop!)
+                     float grille = smoothstep(1.92, 2.08, vCarPos.z) * smoothstep(0.42, 0.50, vCarPos.y)
+                                  * smoothstep(0.86, 0.76, vCarPos.y) * smoothstep(0.70, 0.54, abs(vCarPos.x))
+                                  * smoothstep(0.28, 0.55, cNorm.z);
+                     diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.018, 0.020, 0.024), grille * 0.90);
                      // Richer Highland Green metallic saturation on painted body panels
                      float isBody = (1.0 - gMask) * (1.0 - wZone) * (1.0 - grille) * smoothstep(0.06, 0.18, sat);
                      diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.76, 0.96, 0.82), isBody * 0.55);`
@@ -1696,6 +1696,18 @@ function upgradeVehicleWithSculptedGLB(
             tip.rotation.x = Math.PI / 2;
             tip.position.set(sx, 0.255, rearZ + 0.08);
             wrapper.add(tip);
+          }
+          // Iconic 1968 Mustang recessed twin round glass headlights tucked flush inside the headlamp buckets
+          const frontZ = spec.length * 0.464;
+          const bezelGeo = new THREE.TorusGeometry(0.072, 0.011, 8, 18);
+          const lensGeo = new THREE.CircleGeometry(0.068, 16);
+          for (const sx of [-0.635, 0.635]) {
+            const bezel = new THREE.Mesh(bezelGeo, chromeMat);
+            bezel.position.set(sx, 0.655, frontZ);
+            wrapper.add(bezel);
+            const lens = new THREE.Mesh(lensGeo, headlightMat);
+            lens.position.set(sx, 0.655, frontZ - 0.006);
+            wrapper.add(lens);
           }
         } else {
           const plateText = preset === 'mustang' ? 'JJZ 109' : 'R/T 440';

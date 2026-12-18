@@ -45,6 +45,7 @@ export class SanFranciscoLandmarks {
     this.buildEmbarcaderoPalms();
     this.buildInteractiveParkGrass();
     this.buildStorefrontAwningsAndNeon();
+    this.buildMuniCatenaryWires();
   }
 
   private buildChinatownGate(): void {
@@ -367,40 +368,123 @@ export class SanFranciscoLandmarks {
     const coords: Array<{ x: number; y: number; z: number; yaw: number }> = [];
     for (let ix = GRID_MIN + 1; ix <= GRID_MAX - 1; ix++) {
       for (let iz = GRID_MIN + 1; iz <= GRID_MAX - 1; iz++) {
-        if ((ix + iz) % 2 !== 0) continue;
-        const sx = ix * BLOCK_STRIDE + HALF_ROAD + 2.8;
-        const sz = iz * BLOCK_STRIDE + 24;
-        if (sx < BAY_SHORELINE_X - 4) {
-          coords.push({ x: sx, y: getTerrainHeight(sx, sz), z: sz, yaw: -Math.PI / 2 });
+        // Place authentic ground-floor storefronts along BOTH sides of Market St & downtown avenues!
+        const faceOffset = HALF_ROAD + SIDEWALK_WIDTH + 0.55;
+        const sxR = ix * BLOCK_STRIDE + faceOffset;
+        const szR = iz * BLOCK_STRIDE + 22;
+        if (sxR < BAY_SHORELINE_X - 4) {
+          coords.push({ x: sxR, y: getTerrainHeight(sxR, szR), z: szR, yaw: -Math.PI / 2 });
         }
-        const sxL = ix * BLOCK_STRIDE - HALF_ROAD - 2.8;
-        const szL = iz * BLOCK_STRIDE - 22;
+        const sxL = ix * BLOCK_STRIDE - faceOffset;
+        const szL = iz * BLOCK_STRIDE + 18;
         if (sxL < BAY_SHORELINE_X - 4) {
           coords.push({ x: sxL, y: getTerrainHeight(sxL, szL), z: szL, yaw: Math.PI / 2 });
+        }
+        if (ix === 2) {
+          // Extra mid-block storefront bays along Market Street hero canyon!
+          const szMid = iz * BLOCK_STRIDE - 18;
+          if (sxR < BAY_SHORELINE_X - 4) {
+            coords.push({ x: sxR, y: getTerrainHeight(sxR, szMid), z: szMid, yaw: -Math.PI / 2 });
+          }
+          coords.push({ x: sxL, y: getTerrainHeight(sxL, szMid), z: szMid, yaw: Math.PI / 2 });
         }
       }
     }
     if (coords.length === 0) return;
 
-    const awningColors = [0x7f1d1d, 0x1e3a5f, 0x14532d, 0x78350f];
+    const awningColors = [0x7f1d1d, 0x1e3a5f, 0x14532d, 0x78350f, 0x3b2f2f];
     const awningMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88 });
     const signMat = new THREE.MeshStandardMaterial({
       map: signTex,
       emissiveMap: signTex,
       color: 0xffffff,
       emissive: new THREE.Color(0xfff4d6),
-      emissiveIntensity: 0.85,
+      emissiveIntensity: 0.9,
       roughness: 0.28,
     });
-    this.emissiveMaterials.push(signMat);
+    // Photorealistic illuminated San Francisco café/bistro storefront display window texture (bronze mullions, Edison lamps, interior booths, glass streak & granite kickplate!)
+    const wc = document.createElement('canvas');
+    wc.width = 512;
+    wc.height = 256;
+    const wctx = wc.getContext('2d')!;
+    // Warm amber interior café depth gradient
+    const ig = wctx.createLinearGradient(0, 0, 0, 210);
+    ig.addColorStop(0, '#1e1612');
+    ig.addColorStop(0.28, '#4a3320');
+    ig.addColorStop(0.68, '#7a522a');
+    ig.addColorStop(1, '#261d17');
+    wctx.fillStyle = ig;
+    wctx.fillRect(0, 0, 512, 256);
+    // Warm hanging Edison pendant light pools across 3 bays
+    for (const px of [90, 256, 422]) {
+      wctx.fillStyle = '#181412';
+      wctx.fillRect(px - 2, 0, 4, 46);
+      const pg = wctx.createRadialGradient(px, 52, 4, px, 64, 68);
+      pg.addColorStop(0, 'rgba(255, 240, 195, 0.96)');
+      pg.addColorStop(0.28, 'rgba(255, 192, 105, 0.52)');
+      pg.addColorStop(1, 'rgba(255, 160, 60, 0)');
+      wctx.fillStyle = pg;
+      wctx.fillRect(px - 70, 0, 140, 140);
+    }
+    // Subtle dark interior counter & café chair silhouettes
+    wctx.fillStyle = 'rgba(20, 14, 10, 0.65)';
+    wctx.fillRect(24, 146, 464, 64);
+    for (let sx = 46; sx < 470; sx += 58) {
+      wctx.fillRect(sx, 118, 28, 34);
+    }
+    // Diagonal golden-hour glass sky reflection streak
+    wctx.fillStyle = 'rgba(220, 232, 255, 0.14)';
+    wctx.beginPath();
+    wctx.moveTo(40, 0);
+    wctx.lineTo(135, 0);
+    wctx.lineTo(55, 210);
+    wctx.lineTo(0, 210);
+    wctx.closePath();
+    wctx.fill();
+    wctx.beginPath();
+    wctx.moveTo(290, 0);
+    wctx.lineTo(350, 0);
+    wctx.lineTo(270, 210);
+    wctx.lineTo(215, 210);
+    wctx.closePath();
+    wctx.fill();
+    // Dark anodized bronze architectural mullions & transom bar
+    wctx.fillStyle = '#1a1d22';
+    wctx.fillRect(0, 0, 512, 14);
+    wctx.fillRect(0, 54, 512, 8);
+    for (const mx of [0, 166, 338, 500]) {
+      wctx.fillRect(mx, 0, 12, 256);
+    }
+    // Dark granite storefront kickplate along sidewalk base
+    wctx.fillStyle = '#2d3138';
+    wctx.fillRect(0, 208, 512, 48);
+    wctx.fillStyle = '#404650';
+    wctx.fillRect(0, 208, 512, 5);
+    const shopWinTex = new THREE.CanvasTexture(wc);
+    shopWinTex.colorSpace = THREE.SRGBColorSpace;
 
+    const shopWinMat = new THREE.MeshStandardMaterial({
+      map: shopWinTex,
+      emissiveMap: shopWinTex,
+      color: 0xffffff,
+      emissive: new THREE.Color(0xffd298),
+      emissiveIntensity: 0.42,
+      roughness: 0.14,
+      metalness: 0.35,
+      envMapIntensity: 1.35,
+    });
+    this.emissiveMaterials.push(signMat, shopWinMat);
+
+    const shopWinGeo = new THREE.BoxGeometry(6.8, 2.75, 0.16);
     const awnings = new THREE.InstancedMesh(awningGeo, awningMat, coords.length);
     const signs = new THREE.InstancedMesh(signGeo, signMat, coords.length);
+    const shopWins = new THREE.InstancedMesh(shopWinGeo, shopWinMat, coords.length);
     const dummy = new THREE.Object3D();
     const col = new THREE.Color();
 
     coords.forEach((c, i) => {
-      dummy.position.set(c.x, c.y + 3.55, c.z);
+      const outDir = c.yaw < 0 ? -1 : 1; // points toward street center
+      dummy.position.set(c.x + outDir * 0.95, c.y + 3.45, c.z);
       dummy.rotation.set(0, c.yaw, 0);
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
@@ -408,12 +492,62 @@ export class SanFranciscoLandmarks {
       col.setHex(awningColors[i % awningColors.length]);
       awnings.setColorAt(i, col);
 
-      const signOff = c.yaw < 0 ? -0.6 : 0.6;
-      dummy.position.set(c.x + signOff, c.y + 4.85, c.z);
+      dummy.position.set(c.x + outDir * 0.25, c.y + 4.45, c.z);
       dummy.updateMatrix();
       signs.setMatrixAt(i, dummy.matrix);
+
+      dummy.position.set(c.x + outDir * 0.08, c.y + 1.85, c.z);
+      dummy.updateMatrix();
+      shopWins.setMatrixAt(i, dummy.matrix);
     });
-    this.group.add(awnings, signs);
+    this.group.add(awnings, signs, shopWins);
+  }
+
+  /**
+   * Iconic San Francisco overhead Muni trolleybus & historic F-Market catenary wires
+   * silhouetted against the golden-hour sky (1 lightweight LineSegments draw call!).
+   */
+  private buildMuniCatenaryWires(): void {
+    const pts: number[] = [];
+    const pushSeg = (x1: number, y1: number, z1: number, x2: number, y2: number, z2: number) => {
+      pts.push(x1, y1, z1, x2, y2, z2);
+    };
+
+    const avenues = [0, 1, 2]; // Powell, Montgomery, Market St
+    const zMin = GRID_MIN * BLOCK_STRIDE;
+    const zMax = GRID_MAX * BLOCK_STRIDE;
+    const stepZ = 22;
+
+    for (const ix of avenues) {
+      const cx = ix * BLOCK_STRIDE;
+      // Dual parallel contact wires per direction (authentic twin trolleybus overhead lines!)
+      for (const laneOff of [-3.4, -2.8, 2.8, 3.4]) {
+        for (let z = zMin; z < zMax; z += stepZ) {
+          const zNext = Math.min(zMax, z + stepZ);
+          const y1 = getTerrainHeight(cx + laneOff, z) + 6.95;
+          const y2 = getTerrainHeight(cx + laneOff, zNext) + 6.95;
+          pushSeg(cx + laneOff, y1, z, cx + laneOff, y2, zNext);
+        }
+      }
+      // Cross-street transverse span wires anchoring overhead catenaries to building facades / poles
+      for (let z = zMin + 12; z < zMax; z += 36) {
+        const yL = getTerrainHeight(cx - HALF_ROAD - 1.5, z) + 7.25;
+        const yM = getTerrainHeight(cx, z) + 6.95;
+        const yR = getTerrainHeight(cx + HALF_ROAD + 1.5, z) + 7.25;
+        pushSeg(cx - HALF_ROAD - 1.5, yL, z, cx, yM, z);
+        pushSeg(cx, yM, z, cx + HALF_ROAD + 1.5, yR, z);
+      }
+    }
+
+    const wireGeo = new THREE.BufferGeometry();
+    wireGeo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+    const wireMat = new THREE.LineBasicMaterial({
+      color: 0x1e2228,
+      transparent: true,
+      opacity: 0.72,
+    });
+    const wires = new THREE.LineSegments(wireGeo, wireMat);
+    this.group.add(wires);
   }
 
   public update(dt: number, time: number, playerPos: THREE.Vector3): void {

@@ -267,9 +267,60 @@ export class BayWater {
 
     const headlandMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
-      roughness: 0.96,
-      metalness: 0.0,
+      roughness: 0.94,
+      metalness: 0.02,
+      envMapIntensity: 0.55,
     });
+    headlandMat.onBeforeCompile = (shader) => {
+      shader.vertexShader =
+        `varying vec3 vHeadWorldPos;
+         varying vec3 vHeadNorm;\n` +
+        shader.vertexShader.replace(
+          '#include <worldpos_vertex>',
+          `#include <worldpos_vertex>
+           vHeadWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+           vHeadNorm = normalize(mat3(modelMatrix) * objectNormal);`
+        );
+      shader.fragmentShader =
+        `varying vec3 vHeadWorldPos;
+         varying vec3 vHeadNorm;
+         float mhHash(vec2 p) {
+           return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+         }
+         float mhNoise(vec2 p) {
+           vec2 i = floor(p);
+           vec2 f = fract(p);
+           vec2 u = f * f * (3.0 - 2.0 * f);
+           return mix(
+             mix(mhHash(i), mhHash(i + vec2(1.0, 0.0)), u.x),
+             mix(mhHash(i + vec2(0.0, 1.0)), mhHash(i + vec2(1.0, 1.0)), u.x),
+             u.y
+           );
+         }\n` +
+        shader.fragmentShader.replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+           vec3 hn = normalize(vHeadNorm);
+           float slope = 1.0 - clamp(hn.y, 0.0, 1.0);
+           float nMacro = mhNoise(vHeadWorldPos.xz * 0.018);
+           float nMid = mhNoise(vHeadWorldPos.xz * 0.065 + vec2(3.1, 7.4));
+           float nStrata = mhNoise(vec2(vHeadWorldPos.x * 0.03, vHeadWorldPos.y * 0.16));
+           float elev = clamp((vHeadWorldPos.y + 4.0) / 115.0, 0.0, 1.0);
+           // California Marin Headlands biomes: deep dark coastal basalt cliff, rich olive cypress/chaparral, sun-baked golden ridge grass
+           vec3 rockCol = mix(vec3(0.06, 0.06, 0.07), vec3(0.15, 0.12, 0.10), nStrata);
+           vec3 scrubCol = mix(vec3(0.05, 0.09, 0.05), vec3(0.12, 0.16, 0.08), nMid);
+           vec3 grassCol = mix(vec3(0.24, 0.19, 0.11), vec3(0.35, 0.27, 0.15), nMacro);
+           vec3 bio = mix(scrubCol, grassCol, smoothstep(0.32, 0.78, elev + (nMacro - 0.5) * 0.35));
+           float cliffMask = smoothstep(0.12, 0.36, slope + (nStrata - 0.5) * 0.16);
+           bio = mix(bio, rockCol, cliffMask);
+           // Crisp shadowed ravine crevices + soft Pacific marine-layer mist near waterline
+           float crevice = mix(0.62, 1.16, nMid * 0.55 + nStrata * 0.45);
+           bio *= crevice;
+           float coastalMist = smoothstep(38.0, -2.0, vHeadWorldPos.y) * 0.32;
+           vec3 mistCol = vec3(0.46, 0.44, 0.45);
+           diffuseColor.rgb = mix(bio, mistCol, coastalMist);`
+        );
+    };
     const headlands = new THREE.Mesh(ridgeGeo, headlandMat);
     headlands.position.set(160, WATER_LEVEL, -840);
     this.mesh.add(headlands);

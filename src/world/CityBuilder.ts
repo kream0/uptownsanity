@@ -202,6 +202,49 @@ export function buildSanFranciscoCity(): CityBuildResult {
   ewGeos.forEach((g) => g.dispose());
   interGeos.forEach((g) => g.dispose());
 
+  // Authentic San Francisco street details: SFPUC cast-iron manhole covers & curb gutter storm-drain grates (2 tiny InstancedMesh draw calls!)
+  const manholeCoords: Array<{ x: number; y: number; z: number }> = [];
+  const grateCoords: Array<{ x: number; y: number; z: number }> = [];
+  for (let ix = GRID_MIN; ix <= GRID_MAX; ix++) {
+    const cx = ix * BLOCK_STRIDE;
+    for (let iz = GRID_MIN; iz < GRID_MAX; iz++) {
+      const cz = (iz + 0.5) * BLOCK_STRIDE;
+      const mx = cx + ((ix + iz) % 2 === 0 ? 2.6 : -2.6);
+      manholeCoords.push({ x: mx, y: getTerrainHeight(mx, cz) + 0.032, z: cz });
+      for (const side of [-1, 1]) {
+        const gx = cx + side * (HALF_ROAD - 0.68);
+        const gz = cz + side * 14;
+        grateCoords.push({ x: gx, y: getTerrainHeight(gx, gz) + 0.032, z: gz });
+      }
+    }
+  }
+  const ironMat = new THREE.MeshStandardMaterial({
+    color: 0x26292e,
+    roughness: 0.42,
+    metalness: 0.78,
+    envMapIntensity: 1.15,
+  });
+  const manholeGeo = new THREE.CylinderGeometry(0.42, 0.44, 0.025, 16);
+  const manholeInst = new THREE.InstancedMesh(manholeGeo, ironMat, manholeCoords.length);
+  manholeInst.receiveShadow = true;
+  const grateGeo = new THREE.BoxGeometry(0.56, 0.025, 1.15);
+  const grateInst = new THREE.InstancedMesh(grateGeo, ironMat, grateCoords.length);
+  grateInst.receiveShadow = true;
+  const detDummy = new THREE.Object3D();
+  manholeCoords.forEach((p, i) => {
+    detDummy.position.set(p.x, p.y, p.z);
+    detDummy.rotation.set(0, 0, 0);
+    detDummy.updateMatrix();
+    manholeInst.setMatrixAt(i, detDummy.matrix);
+  });
+  grateCoords.forEach((p, i) => {
+    detDummy.position.set(p.x, p.y, p.z);
+    detDummy.rotation.set(0, 0, 0);
+    detDummy.updateMatrix();
+    grateInst.setMatrixAt(i, detDummy.matrix);
+  });
+  group.add(manholeInst, grateInst);
+
   // 3. Real Photoscanned CC0 San Francisco Architectural PBR Materials (ambientCG + Poly Haven!)
   const fg1 = loadRealPBRSet('facade_glass_1', { hasMetal: true, hasEmissive: true });
   const fg2 = loadRealPBRSet('facade_glass_2', { hasMetal: true, hasEmissive: true });
