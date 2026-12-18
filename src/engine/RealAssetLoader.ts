@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { GLTFLoader, GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 export interface LoadedPBRSet {
   map: THREE.Texture;
@@ -160,4 +161,83 @@ export function extractBakedFloat32Geometry(mesh: THREE.Mesh): THREE.BufferGeome
     geo.computeVertexNormals();
   }
   return geo;
+}
+
+/**
+ * Merges a multi-mesh GLB prop (e.g. NVIDIA USDCraft-10K) into a single unquantized Float32
+ * BufferGeometry with per-vertex material colors baked in, centered on X/Z, grounded on y=0,
+ * and uniformly scaled to targetHeight — ready for 1-draw-call THREE.InstancedMesh!
+ */
+export function extractMergedPropGeometry(
+  root: THREE.Object3D,
+  targetHeight: number,
+  opts?: { skipMatSubstr?: string[]; onlyMatSubstr?: string[]; rotateY?: number }
+): THREE.BufferGeometry | null {
+  root.updateMatrixWorld(true);
+  const parts: THREE.BufferGeometry[] = [];
+  const skip = opts?.skipMatSubstr?.map((s) => s.toLowerCase()) ?? [];
+  const only = opts?.onlyMatSubstr?.map((s) => s.toLowerCase()) ?? [];
+
+  // Measure full un-filtered model bounding box first so filtered sub-parts (e.g. lamp lens vs pole) share exact origin & scale!
+  const fullBox = new THREE.Box3();
+  const tmpV = new THREE.Vector3();
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    const pos = obj.geometry.attributes.position as THREE.BufferAttribute | undefined;
+    if (!pos) return;
+    for (let i = 0; i < pos.count; i++) {
+      tmpV.fromBufferAttribute(pos, i).applyMatrix4(obj.matrixWorld);
+      fullBox.expandByPoint(tmpV);
+    }
+  });
+  if (fullBox.isEmpty()) return null;
+
+  const fullH = Math.max(0.01, fullBox.max.y - fullBox.min.y);
+  const scale = targetHeight / fullH;
+  const cx = (fullBox.min.x + fullBox.max.x) * 0.5;
+  const minY = fullBox.min.y;
+  const cz = (fullBox.min.z + fullBox.max.z) * 0.5;
+
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    const rawMat = (Array.isArray(obj.material) ? obj.material[0] : obj.material) as THREE.MeshStandardMaterial;
+    const mName = (rawMat?.name || '').toLowerCase();
+    if (skip.length > 0 && skip.some((s) => mName.includes(s))) return;
+    if (only.length > 0 && !only.some((s) => mName.includes(s))) return;
+
+    const baked = extractBakedFloat32Geometry(obj);
+    const nonIdx = baked.index ? baked.toNonIndexed() : baked;
+    if (nonIdx !== baked) baked.dispose();
+
+    if (!nonIdx.attributes.normal) nonIdx.computeVertexNormals();
+    // Strip extra attributes so every part has identical (position, normal, color) layout
+    for (const key of Object.keys(nonIdx.attributes)) {
+      if (key !== 'position' && key !== 'normal') {
+        nonIdx.deleteAttribute(key);
+      }
+    }
+
+    const posAttr = nonIdx.attributes.position as THREE.BufferAttribute;
+    const count = posAttr.count;
+    const col = rawMat?.color ? rawMat.color.clone() : new THREE.Color(0xcccccc);
+    const colors = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      colors[i * 3] = col.r;
+      colors[i * 3 + 1] = col.g;
+      colors[i * 3 + 2] = col.b;
+    }
+    nonIdx.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    parts.push(nonIdx);
+  });
+
+  if (parts.length === 0) return null;
+  const merged = mergeGeometries(parts, false);
+  parts.forEach((p) => p.dispose());
+  if (!merged) return null;
+
+  merged.translate(-cx, -minY, -cz);
+  if (opts?.rotateY) merged.rotateY(opts.rotateY);
+  merged.scale(scale, scale, scale);
+  merged.computeBoundingSphere();
+  return merged;
 }

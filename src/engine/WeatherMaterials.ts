@@ -25,11 +25,13 @@ export function enhanceRoadMaterialWithWeather(
     shader.uniforms.uCloudShadowStrength = sharedUniforms.uCloudShadowStrength;
 
     shader.vertexShader =
-      `varying vec3 vWeatherWorldPos;\n` +
+      `varying vec3 vWeatherWorldPos;
+       varying vec2 vRoadUv;\n` +
       shader.vertexShader.replace(
         '#include <worldpos_vertex>',
         `#include <worldpos_vertex>
-         vWeatherWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+         vWeatherWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+         vRoadUv = uv;`
       );
 
     shader.fragmentShader =
@@ -37,6 +39,7 @@ export function enhanceRoadMaterialWithWeather(
        uniform float uWetness;
        uniform float uCloudShadowStrength;
        varying vec3 vWeatherWorldPos;
+       varying vec2 vRoadUv;
 
        float wHash(vec2 p) {
          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
@@ -64,9 +67,14 @@ export function enhanceRoadMaterialWithWeather(
         .replace(
           '#include <roughnessmap_fragment>',
           `#include <roughnessmap_fragment>
-           // Natural world-space asphalt roughness variation & polished tire-wear gloss
+           // Natural world-space asphalt roughness variation + polished tire-track specular paths along lanes!
            float macroWear = wNoise(vWeatherWorldPos.xz * 0.045) * 0.6 + wNoise(vWeatherWorldPos.xz * 0.14) * 0.4;
-           roughnessFactor = clamp(roughnessFactor * mix(0.76, 1.12, macroWear), 0.18, 0.96);
+           float laneU = abs(fract(vRoadUv.x) - 0.5) * 2.0;
+           // Twin tire-wear tracks in both right and left driving lanes catch low-angle sunset sky reflections!
+           float trackA = exp(-pow((laneU - 0.36) * 8.5, 2.0));
+           float trackB = exp(-pow((laneU - 0.68) * 8.5, 2.0));
+           float tirePolish = clamp(trackA + trackB, 0.0, 1.0) * 0.34;
+           roughnessFactor = clamp(roughnessFactor * mix(0.76, 1.10, macroWear) - tirePolish, 0.16, 0.96);
 
            float puddleNoise = wNoise(vWeatherWorldPos.xz * 0.065) * 0.65 + wNoise(vWeatherWorldPos.xz * 0.19) * 0.35;
            float puddleMask = smoothstep(0.56 - uWetness * 0.22, 0.72 - uWetness * 0.16, puddleNoise) * uWetness;
@@ -77,13 +85,15 @@ export function enhanceRoadMaterialWithWeather(
         .replace(
           '#include <color_fragment>',
           `#include <color_fragment>
-           // Subtle resurfaced asphalt patches & macro anti-tiling darkening + cloud shadows
+           // Subtle resurfaced asphalt patches, dark tire-track oil sheen, curb-gutter AO & drifting cloud shadows
            float patchN = wNoise(vWeatherWorldPos.xz * 0.032);
            float fineN = wNoise(vWeatherWorldPos.xz * 0.22);
            float wearTint = mix(0.84, 1.08, patchN * 0.65 + fineN * 0.35);
+           float curbEdge = smoothstep(0.41, 0.50, abs(fract(vRoadUv.x) - 0.5));
+           float curbAO = mix(1.0, 0.64, curbEdge);
            float cShadow = wNoise(vWeatherWorldPos.xz * 0.0085 + vec2(uWeatherTime * 0.035, -uWeatherTime * 0.018));
            float cloudDim = 1.0 - smoothstep(0.45, 0.78, cShadow) * uCloudShadowStrength;
-           diffuseColor.rgb *= wearTint * mix(1.0, 0.62, uWetness * 0.75) * cloudDim;`
+           diffuseColor.rgb *= wearTint * curbAO * mix(1.0, 0.62, uWetness * 0.75) * cloudDim;`
         );
   };
   mat.needsUpdate = true;

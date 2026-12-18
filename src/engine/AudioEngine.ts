@@ -32,6 +32,8 @@ export class AudioEngine {
   private sirenOsc: OscillatorNode | null = null;
   private sirenGain: GainNode | null = null;
   private sirenPanner: PannerNode | null = null;
+  private realSirenSrc: AudioBufferSourceNode | null = null;
+  private realSirenGain: GainNode | null = null;
 
   // Adaptive Chase Music step sequencer
   private musicTimer = 0;
@@ -196,10 +198,11 @@ export class AudioEngine {
       }
     };
 
-    const [crashBuf, shortBuf, skidBuf] = await Promise.all([
+    const [crashBuf, shortBuf, skidBuf, sirenBuf] = await Promise.all([
       loadBuf('car-crash.mp3'),
       loadBuf('crash-short.mp3'),
       loadBuf('handbrake-skid.mp3'),
+      loadBuf('police-siren.mp3'),
     ]);
     this.realCrashBuf = crashBuf;
     this.realCrashShortBuf = shortBuf;
@@ -215,6 +218,19 @@ export class AudioEngine {
       skidGain.connect(revSend);
       skidSrc.start();
       this.realSkidGain = skidGain;
+    }
+
+    if (sirenBuf && this.sirenPanner) {
+      const sirenSrc = ctx.createBufferSource();
+      sirenSrc.buffer = sirenBuf;
+      sirenSrc.loop = true;
+      const rSirenGain = ctx.createGain();
+      rSirenGain.gain.value = 0;
+      sirenSrc.connect(rSirenGain);
+      rSirenGain.connect(this.sirenPanner);
+      sirenSrc.start();
+      this.realSirenSrc = sirenSrc;
+      this.realSirenGain = rSirenGain;
     }
   }
 
@@ -261,19 +277,25 @@ export class AudioEngine {
       listener.forwardZ.setTargetAtTime(Math.cos(playerYaw), now, 0.03);
     }
 
-    // 3D HRTF Doppler Police Siren
+    // 3D HRTF Doppler Police Siren (prefers real CC0 recorded siren sample when loaded!)
     if (this.sirenOsc && this.sirenGain && this.sirenPanner) {
       if (activeGameplay && sirenSourcePos) {
-        const wail = 690 + Math.sin(now * 5.2) * 230;
-        // Doppler pitch shift: closing speed shifts pitch higher!
         const doppler = THREE.MathUtils.clamp(1 + sirenRelVel / 343, 0.85, 1.18);
-        this.sirenOsc.frequency.setTargetAtTime(wail * doppler, now, 0.03);
         this.sirenPanner.positionX.setTargetAtTime(sirenSourcePos.x, now, 0.03);
         this.sirenPanner.positionY.setTargetAtTime(sirenSourcePos.y + 1.6, now, 0.03);
         this.sirenPanner.positionZ.setTargetAtTime(sirenSourcePos.z, now, 0.03);
-        this.sirenGain.gain.setTargetAtTime(0.14, now, 0.08);
+        if (this.realSirenSrc && this.realSirenGain) {
+          this.realSirenSrc.playbackRate.setTargetAtTime(doppler, now, 0.04);
+          this.realSirenGain.gain.setTargetAtTime(0.32, now, 0.08);
+          this.sirenGain.gain.setTargetAtTime(0, now, 0.08);
+        } else {
+          const wail = 690 + Math.sin(now * 5.2) * 230;
+          this.sirenOsc.frequency.setTargetAtTime(wail * doppler, now, 0.03);
+          this.sirenGain.gain.setTargetAtTime(0.14, now, 0.08);
+        }
       } else {
         this.sirenGain.gain.setTargetAtTime(0, now, 0.08);
+        this.realSirenGain?.gain.setTargetAtTime(0, now, 0.08);
       }
     }
 

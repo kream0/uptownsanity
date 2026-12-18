@@ -14,7 +14,12 @@ import {
   STUNT_RAMPS,
   getTerrainHeight,
 } from './Terrain';
-import { extractBakedFloat32Geometry, loadRealPBRSet, loadSculptedGLB } from '../engine/RealAssetLoader';
+import {
+  extractBakedFloat32Geometry,
+  extractMergedPropGeometry,
+  loadRealPBRSet,
+  loadSculptedGLB,
+} from '../engine/RealAssetLoader';
 import { enhanceBuildingWithParallaxInteriorAndAO } from '../engine/WeatherMaterials';
 import {
   batchGroupByMaterial,
@@ -1223,19 +1228,19 @@ function buildStreetLamps(
   group: THREE.Group,
   lampMaterials: THREE.MeshStandardMaterial[]
 ): void {
-  const positions: Array<{ x: number; y: number; z: number }> = [];
+  const positions: Array<{ x: number; y: number; z: number; yaw: number }> = [];
   for (let ix = GRID_MIN; ix <= GRID_MAX; ix++) {
     for (let iz = GRID_MIN; iz <= GRID_MAX; iz++) {
       const cx = ix * BLOCK_STRIDE;
       const cz = iz * BLOCK_STRIDE;
-      // Place two diagonal corner lamps per intersection
-      const corners = [
-        [cx + HALF_ROAD + 1.4, cz + HALF_ROAD + 1.4],
-        [cx - HALF_ROAD - 1.4, cz - HALF_ROAD - 1.4],
+      // Place two diagonal corner lamps per intersection, angled toward the avenue
+      const corners: Array<[number, number, number]> = [
+        [cx + HALF_ROAD + 1.4, cz + HALF_ROAD + 1.4, -Math.PI * 0.5],
+        [cx - HALF_ROAD - 1.4, cz - HALF_ROAD - 1.4, Math.PI * 0.5],
       ];
-      for (const [lx, lz] of corners) {
+      for (const [lx, lz, yaw] of corners) {
         if (lx < BAY_SHORELINE_X - 2) {
-          positions.push({ x: lx, y: getTerrainHeight(lx, lz), z: lz });
+          positions.push({ x: lx, y: getTerrainHeight(lx, lz), z: lz, yaw });
         }
       }
     }
@@ -1262,12 +1267,92 @@ function buildStreetLamps(
   const dummy = new THREE.Object3D();
   positions.forEach((p, i) => {
     dummy.position.set(p.x, p.y, p.z);
+    dummy.rotation.set(0, p.yaw, 0);
+    dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();
     poles.setMatrixAt(i, dummy.matrix);
     globes.setMatrixAt(i, dummy.matrix);
   });
 
   group.add(poles, globes);
+
+  // Async upgrade all SF streetlamps to sculpted NVIDIA USDCraft-10K street-lamp.glb (2 draw calls total!)
+  loadSculptedGLB('street-lamp.glb')
+    .then((gltf) => {
+      const bodyGeo = extractMergedPropGeometry(gltf.scene, 8.2, {
+        skipMatSubstr: ['polycarbonate', 'photocell'],
+        rotateY: Math.PI,
+      });
+      const lensGeo = extractMergedPropGeometry(gltf.scene, 8.2, {
+        onlyMatSubstr: ['polycarbonate'],
+        rotateY: Math.PI,
+      });
+      if (!bodyGeo) return;
+
+      const bodyMat = new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        color: 0xc2cad2,
+        roughness: 0.42,
+        metalness: 0.72,
+        envMapIntensity: 1.25,
+      });
+      const bodyInst = new THREE.InstancedMesh(bodyGeo, bodyMat, positions.length);
+      bodyInst.castShadow = true;
+      const lensInst = lensGeo ? new THREE.InstancedMesh(lensGeo, globeMat, positions.length) : null;
+
+      positions.forEach((p, i) => {
+        dummy.position.set(p.x, p.y, p.z);
+        dummy.rotation.set(0, p.yaw, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        bodyInst.setMatrixAt(i, dummy.matrix);
+        lensInst?.setMatrixAt(i, dummy.matrix);
+      });
+
+      group.remove(poles, globes);
+      poleGeo.dispose();
+      globeGeo.dispose();
+      group.add(bodyInst);
+      if (lensInst) group.add(lensInst);
+    })
+    .catch(() => {});
+
+  // Add authentic downtown San Francisco sculpted parking meters lining central avenues (NVIDIA USDCraft-10K, 1 draw call!)
+  const meterSpots: Array<{ x: number; y: number; z: number; yaw: number }> = [];
+  for (let ix = 0; ix <= 2; ix++) {
+    for (let iz = -2; iz <= 1; iz++) {
+      for (const side of [-1, 1]) {
+        const mx = ix * BLOCK_STRIDE + side * (HALF_ROAD + 0.85);
+        if (mx > BAY_SHORELINE_X - 4) continue;
+        const mz = (iz + 0.5) * BLOCK_STRIDE + 12;
+        meterSpots.push({ x: mx, y: getTerrainHeight(mx, mz), z: mz, yaw: side > 0 ? -Math.PI * 0.5 : Math.PI * 0.5 });
+      }
+    }
+  }
+  if (meterSpots.length > 0) {
+    loadSculptedGLB('parking-meter.glb')
+      .then((gltf) => {
+        const geo = extractMergedPropGeometry(gltf.scene, 1.38);
+        if (!geo) return;
+        const mat = new THREE.MeshStandardMaterial({
+          vertexColors: true,
+          roughness: 0.45,
+          metalness: 0.65,
+          envMapIntensity: 1.15,
+        });
+        const inst = new THREE.InstancedMesh(geo, mat, meterSpots.length);
+        inst.castShadow = true;
+        meterSpots.forEach((m, i) => {
+          dummy.position.set(m.x, m.y, m.z);
+          dummy.rotation.set(0, m.yaw, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          inst.setMatrixAt(i, dummy.matrix);
+        });
+        group.add(inst);
+      })
+      .catch(() => {});
+  }
 }
 
 function buildPerimeterWalls(group: THREE.Group, colliders: BuildingCollider[]): void {

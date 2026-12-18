@@ -7,6 +7,7 @@ import {
   HALF_ROAD,
   getTerrainHeight,
 } from './Terrain';
+import { extractMergedPropGeometry, loadSculptedGLB } from '../engine/RealAssetLoader';
 
 export type PropKind = 'hydrant' | 'crate' | 'cone' | 'mailbox';
 
@@ -172,6 +173,63 @@ export class DestructiblePropsManager {
     this.crateInst.castShadow = true;
 
     this.reset();
+    this.upgradeWithSculptedProps();
+  }
+
+  private upgradeWithSculptedProps(): void {
+    // 1. Sculpted NVIDIA USDCraft-10K Traffic Cones (replaces 3 primitive meshes with 1 sculpted draw call!)
+    loadSculptedGLB('traffic-cone.glb')
+      .then((gltf) => {
+        const geo = extractMergedPropGeometry(gltf.scene, 0.78);
+        if (!geo) return;
+        const mat = new THREE.MeshStandardMaterial({
+          vertexColors: true,
+          roughness: 0.42,
+          metalness: 0.08,
+          envMapIntensity: 0.9,
+        });
+        this.coneBodyInst.geometry.dispose();
+        this.coneBodyInst.geometry = geo;
+        this.coneBodyInst.material = mat;
+        this.coneBaseInst.visible = false;
+        this.coneStripeInst.visible = false;
+      })
+      .catch(() => {});
+
+    // 2. Sculpted Cast-Iron San Francisco Fire Hydrants (replaces 2 primitive meshes with 1 sculpted draw call!)
+    loadSculptedGLB('fire-hydrant.glb')
+      .then((gltf) => {
+        const geo = extractMergedPropGeometry(gltf.scene, 0.96);
+        if (!geo) return;
+        const mat = new THREE.MeshStandardMaterial({
+          vertexColors: true,
+          roughness: 0.36,
+          metalness: 0.55,
+          envMapIntensity: 1.25,
+        });
+        this.hydrantBodyInst.geometry.dispose();
+        this.hydrantBodyInst.geometry = geo;
+        this.hydrantBodyInst.material = mat;
+        this.hydrantCapInst.visible = false;
+      })
+      .catch(() => {});
+
+    // 3. Sculpted USPS Blue Street Mailboxes
+    loadSculptedGLB('street-mailbox.glb')
+      .then((gltf) => {
+        const geo = extractMergedPropGeometry(gltf.scene, 1.22);
+        if (!geo) return;
+        const mat = new THREE.MeshStandardMaterial({
+          vertexColors: true,
+          roughness: 0.4,
+          metalness: 0.48,
+          envMapIntensity: 1.2,
+        });
+        this.mailboxInst.geometry.dispose();
+        this.mailboxInst.geometry = geo;
+        this.mailboxInst.material = mat;
+      })
+      .catch(() => {});
   }
 
   private writePropMatrix(p: DestructibleProp): void {

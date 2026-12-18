@@ -985,26 +985,26 @@ export function buildVehicleMesh(
   const paintMaterial: THREE.MeshStandardMaterial = isHero
     ? new THREE.MeshPhysicalMaterial({
         color: primaryColor,
-        metalness: preset === 'bus' ? 0.24 : preset === 'panoz' ? 0.78 : 0.54,
-        roughness: preset === 'bus' ? 0.28 : preset === 'panoz' ? 0.12 : 0.16,
+        metalness: preset === 'bus' ? 0.24 : preset === 'panoz' ? 0.8 : 0.6,
+        roughness: preset === 'bus' ? 0.28 : preset === 'panoz' ? 0.1 : 0.14,
         clearcoat: 1.0,
-        clearcoatRoughness: 0.04,
+        clearcoatRoughness: 0.035,
         iridescence: preset === 'panoz' ? 0.55 : 0,
         iridescenceIOR: 1.35,
-        envMapIntensity: 1.25,
+        envMapIntensity: 1.55,
       })
     : new THREE.MeshStandardMaterial({
         color: primaryColor,
         metalness: 0.48,
         roughness: 0.24,
-        envMapIntensity: 1.15,
+        envMapIntensity: 1.25,
       });
 
   const chromeMat = new THREE.MeshStandardMaterial({
-    color: 0xd8dfe6,
+    color: 0xaeb8c4,
     metalness: 0.96,
-    roughness: 0.08,
-    envMapIntensity: 1.6,
+    roughness: 0.06,
+    envMapIntensity: 1.85,
   });
 
   const darkTrimMat = new THREE.MeshStandardMaterial({
@@ -1545,6 +1545,51 @@ function upgradeVehicleWithSculptedGLB(
 
       // Mount the sculpted GLB inside bodyGroup so pitch/roll suspension physics animate it naturally!
       built.bodyGroup.add(wrapper);
+
+      // Authentic hero rear details on the Bullitt '68 Fastback GT (California JJZ 109 plate, twin chrome pipes, ruby taillight glow!)
+      if (preset === 'mustang' || preset === 'target') {
+        const rearZ = -spec.length * 0.495;
+        const plateText = preset === 'mustang' ? 'JJZ 109' : 'R/T 440';
+        const plate = new THREE.Mesh(
+          new THREE.PlaneGeometry(0.34, 0.16),
+          new THREE.MeshBasicMaterial({ map: createLicensePlateTexture(plateText) })
+        );
+        plate.position.set(0, 0.48, rearZ + 0.03);
+        plate.rotation.y = Math.PI;
+        wrapper.add(plate);
+
+        for (const sx of [-0.46, 0.46]) {
+          const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.04, 0.18, 10), chromeMat);
+          pipe.rotation.x = Math.PI / 2;
+          pipe.position.set(sx, 0.28, rearZ + 0.12);
+          wrapper.add(pipe);
+        }
+
+        // Soft glowing ruby taillight halo sprites (authentic automotive glow even when post-FX bloom is off!)
+        const glowCanvas = document.createElement('canvas');
+        glowCanvas.width = 64;
+        glowCanvas.height = 64;
+        const gctx = glowCanvas.getContext('2d')!;
+        const rg = gctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+        rg.addColorStop(0, 'rgba(255, 50, 35, 0.72)');
+        rg.addColorStop(0.42, 'rgba(220, 20, 15, 0.26)');
+        rg.addColorStop(1, 'rgba(180, 0, 0, 0)');
+        gctx.fillStyle = rg;
+        gctx.fillRect(0, 0, 64, 64);
+        const glowTex = new THREE.CanvasTexture(glowCanvas);
+        const haloMat = new THREE.SpriteMaterial({
+          map: glowTex,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          transparent: true,
+        });
+        for (const sx of [-0.66, 0.66]) {
+          const halo = new THREE.Sprite(haloMat);
+          halo.position.set(sx, 0.66, rearZ - 0.04);
+          halo.scale.set(0.68, 0.42, 1);
+          wrapper.add(halo);
+        }
+      }
 
       // Hook real sculpted GLB wheel nodes into VehiclePhysics spin/steer/handbrake-lockup!
       bindSculptedGLBWheels(built, wrapper, model, filename);

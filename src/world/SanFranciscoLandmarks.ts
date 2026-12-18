@@ -306,27 +306,59 @@ export class SanFranciscoLandmarks {
   }
 
   private buildStorefrontAwningsAndNeon(): void {
-    const neonColors = [0xff4d4d, 0xf59e0b, 0x38bdf8, 0x34d399];
-    const awningGeo = new THREE.BoxGeometry(6.5, 0.35, 2.2);
-    const signGeo = new THREE.BoxGeometry(4.2, 1.05, 0.25);
+    // Crisp high-contrast San Francisco street-level illuminated storefront signage texture
+    const sc = document.createElement('canvas');
+    sc.width = 512;
+    sc.height = 128;
+    const sctx = sc.getContext('2d')!;
+    sctx.fillStyle = '#0f172a';
+    sctx.fillRect(0, 0, 512, 128);
+    sctx.strokeStyle = '#f59e0b';
+    sctx.lineWidth = 6;
+    sctx.strokeRect(8, 8, 496, 112);
+    sctx.fillStyle = '#fef3c7';
+    sctx.font = 'bold 46px system-ui, sans-serif';
+    sctx.textAlign = 'center';
+    sctx.textBaseline = 'middle';
+    sctx.fillText('MARKET ST · CAFE', 256, 52);
+    sctx.fillStyle = '#38bdf8';
+    sctx.font = 'bold 24px monospace';
+    sctx.fillText('SAN FRANCISCO  •  OPEN 24H', 256, 95);
+    const signTex = new THREE.CanvasTexture(sc);
+    signTex.colorSpace = THREE.SRGBColorSpace;
 
-    const coords: Array<{ x: number; y: number; z: number }> = [];
+    // Sloped architectural storefront awning geometry
+    const awningGeo = new THREE.BoxGeometry(7.2, 0.32, 2.3);
+    awningGeo.rotateX(0.24);
+    const signGeo = new THREE.BoxGeometry(4.8, 1.15, 0.24);
+
+    const coords: Array<{ x: number; y: number; z: number; yaw: number }> = [];
     for (let ix = GRID_MIN + 1; ix <= GRID_MAX - 1; ix++) {
       for (let iz = GRID_MIN + 1; iz <= GRID_MAX - 1; iz++) {
         if ((ix + iz) % 2 !== 0) continue;
         const sx = ix * BLOCK_STRIDE + HALF_ROAD + 2.8;
         const sz = iz * BLOCK_STRIDE + 24;
-        coords.push({ x: sx, y: getTerrainHeight(sx, sz), z: sz });
+        if (sx < BAY_SHORELINE_X - 4) {
+          coords.push({ x: sx, y: getTerrainHeight(sx, sz), z: sz, yaw: -Math.PI / 2 });
+        }
+        const sxL = ix * BLOCK_STRIDE - HALF_ROAD - 2.8;
+        const szL = iz * BLOCK_STRIDE - 22;
+        if (sxL < BAY_SHORELINE_X - 4) {
+          coords.push({ x: sxL, y: getTerrainHeight(sxL, szL), z: szL, yaw: Math.PI / 2 });
+        }
       }
     }
     if (coords.length === 0) return;
 
-    const awningMat = new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.85 });
+    const awningColors = [0x7f1d1d, 0x1e3a5f, 0x14532d, 0x78350f];
+    const awningMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88 });
     const signMat = new THREE.MeshStandardMaterial({
+      map: signTex,
+      emissiveMap: signTex,
       color: 0xffffff,
-      emissive: new THREE.Color(0xffb86b),
-      emissiveIntensity: 1.5,
-      roughness: 0.25,
+      emissive: new THREE.Color(0xfff4d6),
+      emissiveIntensity: 0.85,
+      roughness: 0.28,
     });
     this.emissiveMaterials.push(signMat);
 
@@ -336,16 +368,18 @@ export class SanFranciscoLandmarks {
     const col = new THREE.Color();
 
     coords.forEach((c, i) => {
-      dummy.position.set(c.x, c.y + 3.4, c.z);
-      dummy.rotation.set(0, Math.PI / 2, 0);
+      dummy.position.set(c.x, c.y + 3.55, c.z);
+      dummy.rotation.set(0, c.yaw, 0);
+      dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
       awnings.setMatrixAt(i, dummy.matrix);
+      col.setHex(awningColors[i % awningColors.length]);
+      awnings.setColorAt(i, col);
 
-      dummy.position.set(c.x - 0.9, c.y + 4.8, c.z);
+      const signOff = c.yaw < 0 ? -0.6 : 0.6;
+      dummy.position.set(c.x + signOff, c.y + 4.85, c.z);
       dummy.updateMatrix();
       signs.setMatrixAt(i, dummy.matrix);
-      col.setHex(neonColors[i % neonColors.length]);
-      signs.setColorAt(i, col);
     });
     this.group.add(awnings, signs);
   }
