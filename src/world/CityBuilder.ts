@@ -1480,6 +1480,55 @@ function buildMuniSheltersAndParkedCars(group: THREE.Group): void {
       kInst.setMatrixAt(i, dummy.matrix);
     });
     group.add(fInst, gInst, kInst);
+
+    // Sculpted NVIDIA USDCraft-10K Bus Stop Signs standing beside each Muni shelter (1 draw call!)
+    loadSculptedGLB('bus-stop-sign.glb')
+      .then((gltf) => {
+        const geo = extractMergedPropGeometry(gltf.scene, 2.85);
+        if (!geo) return;
+        const mat = new THREE.MeshStandardMaterial({
+          vertexColors: true,
+          roughness: 0.42,
+          metalness: 0.55,
+          envMapIntensity: 1.15,
+        });
+        const signInst = new THREE.InstancedMesh(geo, mat, shelterSpots.length);
+        signInst.castShadow = true;
+        shelterSpots.forEach((s, i) => {
+          dummy.position.set(s.x - 0.55, s.y, s.z - 2.65);
+          dummy.rotation.set(0, s.yaw, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          signInst.setMatrixAt(i, dummy.matrix);
+        });
+        group.add(signInst);
+      })
+      .catch(() => {});
+
+    // Sculpted NVIDIA USDCraft-10K Public Sidewalk Trash Bins at downtown corners (1 draw call!)
+    const binSpots = shelterSpots.slice(0, 14);
+    loadSculptedGLB('public-trash-can.glb')
+      .then((gltf) => {
+        const geo = extractMergedPropGeometry(gltf.scene, 1.12);
+        if (!geo) return;
+        const mat = new THREE.MeshStandardMaterial({
+          vertexColors: true,
+          roughness: 0.52,
+          metalness: 0.48,
+          envMapIntensity: 1.1,
+        });
+        const binInst = new THREE.InstancedMesh(geo, mat, binSpots.length);
+        binInst.castShadow = true;
+        binSpots.forEach((s, i) => {
+          dummy.position.set(s.x - 0.45, s.y, s.z + 2.75);
+          dummy.rotation.set(0, s.yaw, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          binInst.setMatrixAt(i, dummy.matrix);
+        });
+        group.add(binInst);
+      })
+      .catch(() => {});
   }
 
   // 2. GPU-Instanced Curbside Parked Sculpted Cars (1 draw call total — lived-in SF avenues!)

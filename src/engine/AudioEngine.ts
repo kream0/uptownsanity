@@ -27,6 +27,8 @@ export class AudioEngine {
   private realSkidGain: GainNode | null = null;
   private realCrashBuf: AudioBuffer | null = null;
   private realCrashShortBuf: AudioBuffer | null = null;
+  private realPassByBuf: AudioBuffer | null = null;
+  private lastPassByTime = 0;
 
   // Spatial HRTF Siren / Rival Audio
   private sirenOsc: OscillatorNode | null = null;
@@ -198,14 +200,16 @@ export class AudioEngine {
       }
     };
 
-    const [crashBuf, shortBuf, skidBuf, sirenBuf] = await Promise.all([
+    const [crashBuf, shortBuf, skidBuf, sirenBuf, passByBuf] = await Promise.all([
       loadBuf('car-crash.mp3'),
       loadBuf('crash-short.mp3'),
       loadBuf('handbrake-skid.mp3'),
       loadBuf('police-siren.mp3'),
+      loadBuf('passing-car.mp3'),
     ]);
     this.realCrashBuf = crashBuf;
     this.realCrashShortBuf = shortBuf;
+    this.realPassByBuf = passByBuf;
 
     if (skidBuf) {
       const skidSrc = ctx.createBufferSource();
@@ -532,6 +536,34 @@ export class AudioEngine {
       osc.start(now);
       osc.stop(now + 0.45);
     });
+  }
+
+  public playPassByWhoosh(pan: number, speedRatio: number): void {
+    if (!this.ctx || !this.masterGain || this.muted || !this.realPassByBuf) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastPassByTime < 0.72) return;
+    this.lastPassByTime = now;
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.realPassByBuf;
+    src.playbackRate.value = THREE.MathUtils.clamp(0.95 + speedRatio * 0.55, 0.9, 1.65);
+
+    const g = this.ctx.createGain();
+    const peak = THREE.MathUtils.clamp(0.22 + speedRatio * 0.28, 0.18, 0.52);
+    g.gain.setValueAtTime(peak, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.85);
+
+    if (this.ctx.createStereoPanner) {
+      const panner = this.ctx.createStereoPanner();
+      panner.pan.value = THREE.MathUtils.clamp(pan, -0.9, 0.9);
+      src.connect(g);
+      g.connect(panner);
+      panner.connect(this.masterGain);
+    } else {
+      src.connect(g);
+      g.connect(this.masterGain);
+    }
+    src.start(now, 0.15, 0.9);
   }
 
   private triggerGamepadRumble(strength: number, durationMs: number): void {

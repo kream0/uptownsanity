@@ -655,7 +655,9 @@ class UptownSanityGame {
       }
     }
 
-    // Civilian Traffic & Cable Car Collisions
+    // Civilian Traffic & Cable Car Collisions + High-Speed Stereo Pass-By Whoosh!
+    const pRightX = Math.cos(this.player.yaw);
+    const pRightZ = -Math.sin(this.player.yaw);
     for (const t of this.traffic) {
       const pEvt = resolveVehicleCollision(this.player, t.vehicle);
       if (pEvt) {
@@ -663,6 +665,14 @@ class UptownSanityGame {
         this.particles.emitSparks(pEvt.point, 16, 0.9);
         this.audio.playCrash(pEvt.closingSpeed / 28, false);
         this.gameFeel.triggerImpact(Math.min(0.45, pEvt.closingSpeed / 30), false);
+      } else if (isPlaying && this.player.speedMps > 20) {
+        const dx = t.vehicle.pos.x - this.player.pos.x;
+        const dz = t.vehicle.pos.z - this.player.pos.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < 46 && dSq > 4) {
+          const sidePan = (dx * pRightX + dz * pRightZ) / Math.sqrt(dSq);
+          this.audio.playPassByWhoosh(sidePan, (this.player.speedMps - 18) / 36);
+        }
       }
       if (this.target.visual.root.visible) {
         const tEvt = resolveVehicleCollision(this.target, t.vehicle);
@@ -702,7 +712,7 @@ class UptownSanityGame {
       this.gameFeel.triggerImpact(0.16, false);
     }
 
-    // VFX: Dual-Tire Drift Smoke, Velocity-Aligned Skid Marks, Nitro Exhaust, Oil Slicks & Engine Smoke
+    // VFX: Dual-Tire Drift Smoke, Velocity-Aligned Skid Marks, Twin Exhaust Nitro Flames, Oil Slicks & Engine Smoke
     this.smokeAccum += dt;
     this.skidAccum += dt;
     const smokeInterval = this.player.isDrifting ? 0.028 : 0.045;
@@ -728,9 +738,17 @@ class UptownSanityGame {
       }
       if (playerInput.nitro && this.player.nitro > 2 && playerInput.throttle > 0.1) {
         const backDir = new THREE.Vector3(-Math.sin(this.player.yaw), 0, -Math.cos(this.player.yaw));
-        const exhaust = this.player.pos.clone().addScaledVector(backDir, this.player.spec.length * 0.52);
-        exhaust.y += 0.45;
-        this.particles.emitNitroFlame(exhaust, backDir);
+        const rX = Math.cos(this.player.yaw);
+        const rZ = -Math.sin(this.player.yaw);
+        for (const side of [-0.46, 0.46]) {
+          const exhaust = this.player.pos
+            .clone()
+            .addScaledVector(backDir, this.player.spec.length * 0.51);
+          exhaust.x += rX * side;
+          exhaust.z += rZ * side;
+          exhaust.y += 0.3;
+          this.particles.emitNitroFlame(exhaust, backDir);
+        }
       }
       for (const car of activeRamCars) {
         const hpRatio = car.hp / car.spec.maxHp;

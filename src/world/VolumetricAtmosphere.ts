@@ -150,17 +150,17 @@ export class VolumetricAtmosphere {
       `,
     });
 
-    const shaftGeo = new THREE.PlaneGeometry(24, 130);
+    const shaftGeo = new THREE.PlaneGeometry(28, 128);
     const shaftCoords: Array<[number, number]> = [
-      [1 * BLOCK_STRIDE, 0],
+      [2 * BLOCK_STRIDE, 0],
       [2 * BLOCK_STRIDE, -1 * BLOCK_STRIDE],
-      [2 * BLOCK_STRIDE, 1 * BLOCK_STRIDE],
+      [1 * BLOCK_STRIDE, 0],
       [0, -1 * BLOCK_STRIDE],
       [3 * BLOCK_STRIDE, 0],
     ];
     for (const [sx, sz] of shaftCoords) {
       const m = new THREE.Mesh(shaftGeo, this.shaftMat);
-      m.position.set(sx, 54, sz);
+      m.position.set(sx, 50, sz);
       this.shaftsGroup.add(m);
     }
     this.group.add(this.shaftsGroup);

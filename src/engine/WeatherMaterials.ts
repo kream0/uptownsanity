@@ -182,8 +182,17 @@ export function enhanceBuildingWithParallaxInteriorAndAO(
 
              // Only blend inside darker reflective window glass areas (preserving mullions & masonry!)
              float lum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
-             float glassMask = smoothstep(0.46, 0.18, lum) * uGlassStrength;
-             diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.45 + interiorCol * 0.62, glassMask * 0.52);
+             float glassMask = smoothstep(0.48, 0.16, lum) * uGlassStrength;
+
+             // Grazing Fresnel architectural glass reflection of warm sunset horizon & cool Pacific sky
+             float ndv = clamp(abs(dot(normalize(vBldgWorldNorm), -viewW)), 0.0, 1.0);
+             float fresnel = pow(1.0 - ndv, 2.8);
+             float heightGrad = clamp((vBldgWorldPos.y - 4.0) / 52.0, 0.0, 1.0);
+             vec3 skyRefl = mix(vec3(0.95, 0.68, 0.44), vec3(0.56, 0.72, 0.92), heightGrad);
+             float glassTint = glassMask * (0.28 + fresnel * 0.58);
+
+             vec3 glassCol = diffuseColor.rgb * 0.42 + interiorCol * 0.58 + skyRefl * (0.18 + fresnel * 0.52);
+             diffuseColor.rgb = mix(diffuseColor.rgb, glassCol, clamp(glassTint, 0.0, 0.82));
            }`
         );
   };
