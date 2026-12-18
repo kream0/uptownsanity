@@ -213,14 +213,17 @@ export function enhanceBuildingWithParallaxInteriorAndAO(
              float glassMask = smoothstep(0.48, 0.16, lum) * uGlassStrength;
 
              // Grazing Fresnel architectural glass reflection of warm sunset horizon & cool Pacific sky
-             float ndv = clamp(abs(dot(normalize(vBldgWorldNorm), -viewW)), 0.0, 1.0);
-             float fresnel = pow(1.0 - ndv, 2.8);
+             // + subtle per-pane glass pillowing (real skyscraper curtain-wall panes vary by ±0.6° thermal tilt!)
+             float paneTilt = (bHash(roomId * 2.3 + vec2(4.7, 9.2)) - 0.5) * 0.24;
+             float ndv = clamp(abs(dot(normalize(vBldgWorldNorm), -viewW)) + paneTilt, 0.0, 1.0);
+             float fresnel = pow(1.0 - ndv, 2.7);
              float heightGrad = clamp((vBldgWorldPos.y - 4.0) / 52.0, 0.0, 1.0);
-             vec3 skyRefl = mix(vec3(0.95, 0.68, 0.44), vec3(0.56, 0.72, 0.92), heightGrad);
-             float glassTint = glassMask * (0.30 + fresnel * 0.58);
+             float paneSparkle = 0.86 + 0.28 * bHash(roomId * 3.1 + floor(vBldgWorldPos.xz * 0.04));
+             vec3 skyRefl = mix(vec3(0.98, 0.69, 0.44), vec3(0.54, 0.72, 0.94), heightGrad) * paneSparkle;
+             float glassTint = glassMask * (0.30 + fresnel * 0.60);
 
-             vec3 glassCol = diffuseColor.rgb * 0.40 + interiorCol * 0.60 + skyRefl * (0.18 + fresnel * 0.52);
-             diffuseColor.rgb = mix(diffuseColor.rgb, glassCol, clamp(glassTint, 0.0, 0.84));
+             vec3 glassCol = diffuseColor.rgb * 0.38 + interiorCol * 0.62 + skyRefl * (0.18 + fresnel * 0.56);
+             diffuseColor.rgb = mix(diffuseColor.rgb, glassCol, clamp(glassTint, 0.0, 0.86));
            }`
         );
   };

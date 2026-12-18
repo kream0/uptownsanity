@@ -383,6 +383,7 @@ export function buildSanFranciscoCity(): CityBuildResult {
   });
 
   const treePositions: Array<{ x: number; y: number; z: number; scale: number }> = [];
+  const beaconCoords: Array<{ x: number; y: number; z: number }> = [];
   const buildingBatches = new Map<THREE.MeshStandardMaterial, THREE.BufferGeometry[]>();
   const roofGeos: THREE.BufferGeometry[] = [];
   const capGeos: THREE.BufferGeometry[] = [];
@@ -595,6 +596,11 @@ export function buildSanFranciscoCity(): CityBuildResult {
             const crownCap = new THREE.BoxGeometry(bw + 0.8, 0.9, bd + 0.8);
             crownCap.translate(x, baseY + bh + 0.45, z);
             capGeos.push(crownCap);
+            // Subtle skyscraper rooftop spire + glowing red FAA aviation warning beacon!
+            const spire = new THREE.BoxGeometry(0.32, 7.5, 0.32);
+            spire.translate(x, baseY + bh + topH + 3.75, z);
+            capGeos.push(spire);
+            beaconCoords.push({ x, y: baseY + bh + topH + 7.6, z });
           } else {
             const capGeo = new THREE.BoxGeometry(bw + 0.75, 1.05, bd + 0.75);
             capGeo.translate(x, baseY + bh + 0.52, z);
@@ -698,6 +704,24 @@ export function buildSanFranciscoCity(): CityBuildResult {
       group.add(m);
     }
     capGeos.forEach((g) => g.dispose());
+  }
+  if (beaconCoords.length > 0) {
+    const beaconGeo = new THREE.SphereGeometry(0.45, 8, 6);
+    const beaconMat = new THREE.MeshStandardMaterial({
+      color: 0xff2222,
+      emissive: new THREE.Color(0xff1e1e),
+      emissiveIntensity: 3.4,
+      roughness: 0.2,
+    });
+    streetLampMaterials.push(beaconMat);
+    const beaconInst = new THREE.InstancedMesh(beaconGeo, beaconMat, beaconCoords.length);
+    const bDummy = new THREE.Object3D();
+    beaconCoords.forEach((b, i) => {
+      bDummy.position.set(b.x, b.y, b.z);
+      bDummy.updateMatrix();
+      beaconInst.setMatrixAt(i, bDummy.matrix);
+    });
+    group.add(beaconInst);
   }
 
   // 5. Embarcadero Seawall, Waterfront Pier & Ferry Clocktower Silhouette

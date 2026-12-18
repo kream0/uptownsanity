@@ -18,9 +18,14 @@ export class AudioEngine {
   private reverbSend: GainNode | null = null;
 
   private engineOsc1: OscillatorNode | null = null;
+  private engineOsc1B: OscillatorNode | null = null;
   private engineOsc2: OscillatorNode | null = null;
+  private engineLfo: OscillatorNode | null = null;
+  private engineLfoGain: GainNode | null = null;
   private engineFilter: BiquadFilterNode | null = null;
   private engineGain: GainNode | null = null;
+  private prevThrottle = 0;
+  private lastPopTime = 0;
 
   private screechGain: GainNode | null = null;
   private screechFilter: BiquadFilterNode | null = null;
@@ -95,34 +100,69 @@ export class AudioEngine {
     this.reverbNode = convolver;
     this.reverbSend = revSend;
 
-    // Engine synth (sawtooth + sub triangle through resonant lowpass)
+    // AAA Multi-Layer 1968 390ci Big-Block V8 Exhaust Synth:
+    // Dual detuned cross-plane exhaust banks + sub-crankshaft fundamental -> asymmetric tube WaveShaper -> resonant muffler filter -> cam-lope AM!
     const osc1 = ctx.createOscillator();
     osc1.type = 'sawtooth';
-    osc1.frequency.value = 55;
+    osc1.frequency.value = 52;
+
+    const osc1B = ctx.createOscillator();
+    osc1B.type = 'sawtooth';
+    osc1B.frequency.value = 52 * 1.016;
 
     const osc2 = ctx.createOscillator();
     osc2.type = 'triangle';
-    osc2.frequency.value = 27.5;
+    osc2.frequency.value = 26;
+
+    // Asymmetric warm exhaust header saturation curve (gives real throatiness & mechanical harmonics!)
+    const shaper = ctx.createWaveShaper();
+    const curve = new Float32Array(256);
+    for (let i = 0; i < 256; i++) {
+      const x = (i * 2) / 255 - 1;
+      curve[i] = Math.tanh(x * 2.6 + x * x * 0.45);
+    }
+    shaper.curve = curve;
+    shaper.oversample = '2x';
+
+    const bankGain = ctx.createGain();
+    bankGain.gain.value = 0.42;
+
+    // V8 cam-lope idle throb AM modulator
+    const lfo = ctx.createOscillator();
+    lfo.type = 'sine';
+    lfo.frequency.value = 11;
+    const lfoGain = ctx.createGain();
+    lfoGain.gain.value = 0.08;
 
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.frequency.value = 280;
-    filter.Q.value = 3.2;
+    filter.frequency.value = 260;
+    filter.Q.value = 3.6;
 
     const engGain = ctx.createGain();
     engGain.gain.value = 0.0;
 
-    osc1.connect(filter);
-    osc2.connect(filter);
+    osc1.connect(bankGain);
+    osc1B.connect(bankGain);
+    osc2.connect(bankGain);
+    bankGain.connect(shaper);
+    shaper.connect(filter);
     filter.connect(engGain);
+    lfo.connect(lfoGain);
+    lfoGain.connect(engGain.gain);
     engGain.connect(master);
     engGain.connect(revSend);
 
     osc1.start();
+    osc1B.start();
     osc2.start();
+    lfo.start();
 
     this.engineOsc1 = osc1;
+    this.engineOsc1B = osc1B;
     this.engineOsc2 = osc2;
+    this.engineLfo = lfo;
+    this.engineLfoGain = lfoGain;
     this.engineFilter = filter;
     this.engineGain = engGain;
 
@@ -383,22 +423,47 @@ export class AudioEngine {
       return;
     }
 
-    const baseHz = this.vehicleProfile === 'bus' ? 36 : this.vehicleProfile === 'supercar' ? 78 : 52;
-    const spanHz = this.vehicleProfile === 'bus' ? 95 : this.vehicleProfile === 'supercar' ? 280 : 175;
+    const baseHz = this.vehicleProfile === 'bus' ? 36 : this.vehicleProfile === 'supercar' ? 78 : 48;
+    const spanHz = this.vehicleProfile === 'bus' ? 95 : this.vehicleProfile === 'supercar' ? 280 : 182;
     const freq = baseHz + rpm * spanHz;
 
-    this.engineOsc1.frequency.setTargetAtTime(freq, now, 0.04);
+    this.engineOsc1.frequency.setTargetAtTime(freq, now, 0.035);
+    this.engineOsc1B?.frequency.setTargetAtTime(
+      freq * (this.vehicleProfile === 'muscle' ? 1.016 : 1.007),
+      now,
+      0.035
+    );
     this.engineOsc2.frequency.setTargetAtTime(
-      freq * (this.vehicleProfile === 'supercar' ? 1.498 : 0.503),
+      freq * (this.vehicleProfile === 'supercar' ? 1.498 : 0.502),
       now,
-      0.04
+      0.035
     );
+    // Authentic big-block V8 cam-lope burble at low RPM that smooths out at full roar
+    if (this.engineLfo && this.engineLfoGain) {
+      const lopeHz = this.vehicleProfile === 'muscle' ? 9.5 + rpm * 18 : 14 + rpm * 22;
+      const lopeDepth = this.vehicleProfile === 'muscle' ? Math.max(0.012, (1 - rpm * 0.85) * 0.065) : 0.015;
+      this.engineLfo.frequency.setTargetAtTime(lopeHz, now, 0.05);
+      this.engineLfoGain.gain.setTargetAtTime(lopeDepth, now, 0.06);
+    }
     this.engineFilter.frequency.setTargetAtTime(
-      220 + rpm * 1250 + Math.abs(throttle) * 420,
+      210 + rpm * 1380 + Math.abs(throttle) * 480,
       now,
-      0.05
+      0.045
     );
-    this.engineGain.gain.setTargetAtTime(0.14 + Math.abs(throttle) * 0.1 + rpm * 0.08, now, 0.05);
+    this.engineGain.gain.setTargetAtTime(0.15 + Math.abs(throttle) * 0.11 + rpm * 0.09, now, 0.045);
+
+    // Exhaust decel pop / backfire crackle when snapping off throttle at high RPM!
+    if (
+      this.vehicleProfile !== 'bus' &&
+      this.prevThrottle > 0.55 &&
+      throttle <= 0.12 &&
+      rpm > 0.55 &&
+      now - this.lastPopTime > 0.45
+    ) {
+      this.lastPopTime = now;
+      this.playExhaustPop();
+    }
+    this.prevThrottle = throttle;
 
     if (this.screechGain && this.screechFilter) {
       const sVol = slip > 0.28 ? Math.min(0.16, (slip - 0.25) * 0.22) : 0;
@@ -408,6 +473,35 @@ export class AudioEngine {
     if (this.realSkidGain) {
       const realVol = slip > 0.3 ? Math.min(0.45, (slip - 0.28) * 0.55) : 0;
       this.realSkidGain.gain.setTargetAtTime(realVol, now, 0.06);
+    }
+  }
+
+  private playExhaustPop(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const bursts = 2 + Math.floor(Math.random() * 2);
+    for (let b = 0; b < bursts; b++) {
+      const t0 = now + b * (0.055 + Math.random() * 0.04);
+      const len = Math.floor(this.ctx.sampleRate * 0.065);
+      const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const ch = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        ch[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.18));
+      }
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      const flt = this.ctx.createBiquadFilter();
+      flt.type = 'bandpass';
+      flt.frequency.value = 180 + Math.random() * 140;
+      flt.Q.value = 1.8;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.28, t0);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.065);
+      src.connect(flt);
+      flt.connect(g);
+      g.connect(this.masterGain);
+      if (this.reverbSend) g.connect(this.reverbSend);
+      src.start(t0);
     }
   }
 
