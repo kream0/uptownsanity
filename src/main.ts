@@ -142,7 +142,13 @@ class UptownSanityGame {
         m.emissiveIntensity = Math.min(1.15, emissiveMult);
       }
       for (const m of this.city.streetLampMaterials) {
-        m.emissiveIntensity = Math.min(1.65, Math.max(0.35, emissiveMult * 1.15));
+        if (m.userData.nightOnlyPool) {
+          const nightAmt = THREE.MathUtils.clamp((emissiveMult - 0.55) / 0.6, 0, 1);
+          m.opacity = nightAmt * 0.45;
+          m.emissiveIntensity = nightAmt * 0.75;
+        } else {
+          m.emissiveIntensity = Math.min(1.65, Math.max(0.35, emissiveMult * 1.15));
+        }
       }
       for (const m of this.landmarks.emissiveMaterials) {
         m.emissiveIntensity = Math.min(1.25, Math.max(0.45, emissiveMult * 0.9));

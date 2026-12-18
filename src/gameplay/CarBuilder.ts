@@ -208,20 +208,20 @@ export function getContactShadowTexture(): THREE.CanvasTexture {
 
 function createLicensePlateTexture(text: string): THREE.CanvasTexture {
   const c = document.createElement('canvas');
-  c.width = 128;
-  c.height = 64;
+  c.width = 256;
+  c.height = 128;
   const ctx = c.getContext('2d')!;
-  ctx.fillStyle = '#111317';
-  ctx.fillRect(0, 0, 128, 64);
-  ctx.strokeStyle = '#eab308';
-  ctx.lineWidth = 4;
-  ctx.strokeRect(4, 4, 120, 56);
-  ctx.fillStyle = '#eab308';
-  ctx.font = 'bold 11px sans-serif';
+  ctx.fillStyle = '#0e1014';
+  ctx.fillRect(0, 0, 256, 128);
+  ctx.strokeStyle = '#e5b318';
+  ctx.lineWidth = 7;
+  ctx.strokeRect(7, 7, 242, 114);
+  ctx.fillStyle = '#e5b318';
+  ctx.font = 'bold 22px system-ui, sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText('CALIFORNIA', 64, 18);
-  ctx.font = 'bold 26px monospace';
-  ctx.fillText(text, 64, 49);
+  ctx.fillText('CALIFORNIA', 128, 34);
+  ctx.font = 'bold 54px monospace';
+  ctx.fillText(text, 128, 96);
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
@@ -1697,6 +1697,21 @@ function upgradeVehicleWithSculptedGLB(
             tip.position.set(sx, 0.255, rearZ + 0.08);
             wrapper.add(tip);
           }
+          // Movie-accurate 1968 Bullitt Mustang California black-and-gold "JJZ 109" plate with chrome bezel
+          const plateFrame = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.175, 0.016), chromeMat);
+          plateFrame.position.set(0, 0.435, rearZ + 0.032);
+          wrapper.add(plateFrame);
+          const plate = new THREE.Mesh(
+            new THREE.PlaneGeometry(0.32, 0.15),
+            new THREE.MeshStandardMaterial({
+              map: createLicensePlateTexture('JJZ 109'),
+              roughness: 0.36,
+              metalness: 0.25,
+            })
+          );
+          plate.position.set(0, 0.435, rearZ + 0.022);
+          plate.rotation.y = Math.PI;
+          wrapper.add(plate);
           // Iconic 1968 Mustang recessed twin round glass headlights tucked flush inside the headlamp buckets
           const frontZ = spec.length * 0.464;
           const bezelGeo = new THREE.TorusGeometry(0.072, 0.011, 8, 18);

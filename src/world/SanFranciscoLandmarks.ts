@@ -475,7 +475,7 @@ export class SanFranciscoLandmarks {
     });
     this.emissiveMaterials.push(signMat, shopWinMat);
 
-    const shopWinGeo = new THREE.BoxGeometry(6.8, 2.75, 0.16);
+    const shopWinGeo = new THREE.BoxGeometry(6.8, 2.75, 0.42);
     const awnings = new THREE.InstancedMesh(awningGeo, awningMat, coords.length);
     const signs = new THREE.InstancedMesh(signGeo, signMat, coords.length);
     const shopWins = new THREE.InstancedMesh(shopWinGeo, shopWinMat, coords.length);
@@ -484,7 +484,7 @@ export class SanFranciscoLandmarks {
 
     coords.forEach((c, i) => {
       const outDir = c.yaw < 0 ? -1 : 1; // points toward street center
-      dummy.position.set(c.x + outDir * 0.95, c.y + 3.45, c.z);
+      dummy.position.set(c.x + outDir * 1.05, c.y + 3.45, c.z);
       dummy.rotation.set(0, c.yaw, 0);
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
@@ -492,11 +492,11 @@ export class SanFranciscoLandmarks {
       col.setHex(awningColors[i % awningColors.length]);
       awnings.setColorAt(i, col);
 
-      dummy.position.set(c.x + outDir * 0.25, c.y + 4.45, c.z);
+      dummy.position.set(c.x + outDir * 0.36, c.y + 4.45, c.z);
       dummy.updateMatrix();
       signs.setMatrixAt(i, dummy.matrix);
 
-      dummy.position.set(c.x + outDir * 0.08, c.y + 1.85, c.z);
+      dummy.position.set(c.x + outDir * 0.24, c.y + 1.85, c.z);
       dummy.updateMatrix();
       shopWins.setMatrixAt(i, dummy.matrix);
     });

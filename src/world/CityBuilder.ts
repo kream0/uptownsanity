@@ -1441,30 +1441,63 @@ function buildSFStreetInfrastructure(
 
   group.add(mastInst, bladeInst, greenInst, redInst);
 
-  // Sculpted NVIDIA USDCraft-10K Corner Secondary Traffic Signals & Street Sign Posts along downtown intersections!
+  // Authentic California MUTCD "SPEED LIMIT 35" Reflective Steel Street Signs along downtown intersections!
   const centralSignals = signalCoords.filter((s) => s.x >= -20 && s.x <= 210 && Math.abs(s.z) <= 170);
   if (centralSignals.length > 0) {
-    loadSculptedGLB('street-sign-post.glb')
-      .then((gltf) => {
-        const geo = extractMergedPropGeometry(gltf.scene, 3.2);
-        if (!geo) return;
-        const mat = new THREE.MeshStandardMaterial({
-          vertexColors: true,
-          roughness: 0.44,
-          metalness: 0.55,
-          envMapIntensity: 1.1,
-        });
-        const postInst = new THREE.InstancedMesh(geo, mat, centralSignals.length);
-        centralSignals.forEach((s, i) => {
-          dummy.position.set(s.x + (s.yaw === 0 ? -1.1 : 1.1), s.y, s.z + (s.yaw === 0 ? 1.4 : -1.4));
-          dummy.rotation.set(0, s.yaw, 0);
-          dummy.scale.set(1, 1, 1);
-          dummy.updateMatrix();
-          postInst.setMatrixAt(i, dummy.matrix);
-        });
-        group.add(postInst);
-      })
-      .catch(() => {});
+    const sc = document.createElement('canvas');
+    sc.width = 256;
+    sc.height = 320;
+    const sctx = sc.getContext('2d')!;
+    sctx.fillStyle = '#e8ecf0';
+    sctx.fillRect(0, 0, 256, 320);
+    sctx.strokeStyle = '#111827';
+    sctx.lineWidth = 10;
+    sctx.strokeRect(12, 12, 232, 296);
+    sctx.fillStyle = '#111827';
+    sctx.font = 'bold 42px system-ui, sans-serif';
+    sctx.textAlign = 'center';
+    sctx.fillText('SPEED', 128, 76);
+    sctx.fillText('LIMIT', 128, 126);
+    sctx.font = 'bold 124px system-ui, sans-serif';
+    sctx.fillText('35', 128, 256);
+    // Subtle corner bolt rivets & weathered micro-speckle
+    sctx.fillStyle = '#64748b';
+    sctx.beginPath();
+    sctx.arc(128, 26, 4.5, 0, Math.PI * 2);
+    sctx.arc(128, 294, 4.5, 0, Math.PI * 2);
+    sctx.fill();
+    const signTex = new THREE.CanvasTexture(sc);
+    signTex.colorSpace = THREE.SRGBColorSpace;
+    signTex.anisotropy = 4;
+
+    const uPostGeo = new THREE.CylinderGeometry(0.045, 0.055, 3.1, 6);
+    uPostGeo.translate(0, 1.55, 0);
+    const uPostMat = new THREE.MeshStandardMaterial({ color: 0x6b7280, roughness: 0.45, metalness: 0.78 });
+
+    const signBoardGeo = new THREE.BoxGeometry(0.68, 0.86, 0.035);
+    signBoardGeo.translate(0, 2.55, 0.03);
+    const signBackMat = new THREE.MeshStandardMaterial({ color: 0x4b5563, roughness: 0.55, metalness: 0.65 });
+    const signFaceMat = new THREE.MeshStandardMaterial({
+      map: signTex,
+      roughness: 0.34,
+      metalness: 0.12,
+      envMapIntensity: 0.9,
+    });
+    const signMats = [signBackMat, signBackMat, signBackMat, signBackMat, signFaceMat, signFaceMat];
+
+    const uPostInst = new THREE.InstancedMesh(uPostGeo, uPostMat, centralSignals.length);
+    const signInst = new THREE.InstancedMesh(signBoardGeo, signMats, centralSignals.length);
+    uPostInst.castShadow = true;
+    signInst.castShadow = true;
+    centralSignals.forEach((s, i) => {
+      dummy.position.set(s.x + (s.yaw === 0 ? -1.1 : 1.1), s.y, s.z + (s.yaw === 0 ? 1.4 : -1.4));
+      dummy.rotation.set(0, s.yaw, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      uPostInst.setMatrixAt(i, dummy.matrix);
+      signInst.setMatrixAt(i, dummy.matrix);
+    });
+    group.add(uPostInst, signInst);
   }
 }
 
@@ -1504,8 +1537,40 @@ function buildStreetLamps(
   });
   lampMaterials.push(globeMat);
 
+  // Soft warm sodium-vapor ground light-pool decals under every SF cobra-head streetlamp (dusk/night only — 0 daytime washout!)
+  const poolCanvas = document.createElement('canvas');
+  poolCanvas.width = 128;
+  poolCanvas.height = 128;
+  const pctx = poolCanvas.getContext('2d')!;
+  const pg = pctx.createRadialGradient(64, 64, 2, 64, 64, 62);
+  pg.addColorStop(0, 'rgba(255, 198, 120, 0.24)');
+  pg.addColorStop(0.38, 'rgba(255, 174, 88, 0.09)');
+  pg.addColorStop(0.72, 'rgba(255, 150, 60, 0.02)');
+  pg.addColorStop(1, 'rgba(255, 140, 50, 0)');
+  pctx.fillStyle = pg;
+  pctx.fillRect(0, 0, 128, 128);
+  const poolTex = new THREE.CanvasTexture(poolCanvas);
+  poolTex.colorSpace = THREE.SRGBColorSpace;
+  const poolGeo = new THREE.PlaneGeometry(10.5, 10.5);
+  poolGeo.rotateX(-Math.PI / 2);
+  const poolMat = new THREE.MeshStandardMaterial({
+    color: 0x000000,
+    emissiveMap: poolTex,
+    emissive: new THREE.Color(0xffbe72),
+    emissiveIntensity: 0.0,
+    transparent: true,
+    opacity: 0.0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+  });
+  poolMat.userData.nightOnlyPool = true;
+  lampMaterials.push(poolMat);
+
   const poles = new THREE.InstancedMesh(poleGeo, poleMat, positions.length);
   const globes = new THREE.InstancedMesh(globeGeo, globeMat, positions.length);
+  const pools = new THREE.InstancedMesh(poolGeo, poolMat, positions.length);
   poles.castShadow = true;
 
   const dummy = new THREE.Object3D();
@@ -1516,9 +1581,19 @@ function buildStreetLamps(
     dummy.updateMatrix();
     poles.setMatrixAt(i, dummy.matrix);
     globes.setMatrixAt(i, dummy.matrix);
+
+    // Offset pool slightly into the roadway beneath the overhanging cobra-head arm
+    const armDirX = Math.sin(p.yaw);
+    const armDirZ = Math.cos(p.yaw);
+    const px = p.x + armDirX * 2.2;
+    const pz = p.z + armDirZ * 2.2;
+    dummy.position.set(px, getTerrainHeight(px, pz) + 0.045, pz);
+    dummy.rotation.set(0, 0, 0);
+    dummy.updateMatrix();
+    pools.setMatrixAt(i, dummy.matrix);
   });
 
-  group.add(poles, globes);
+  group.add(poles, globes, pools);
 
   // Async upgrade all SF streetlamps to sculpted NVIDIA USDCraft-10K street-lamp.glb (2 draw calls total!)
   loadSculptedGLB('street-lamp.glb')

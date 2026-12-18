@@ -107,7 +107,16 @@ export function enhanceRoadMaterialWithWeather(
             float streak = wNoise(vec2(vWeatherWorldPos.x * 0.38, vWeatherWorldPos.z * 0.07 + uWeatherTime * 0.12));
             vec3 puddleBounce = mix(vec3(0.48, 0.62, 0.84), vec3(1.15, 0.80, 0.42), smoothstep(0.42, 0.76, streak));
             diffuseColor.rgb += puddleBounce * wetMask * roadGrazing * 0.55;
-            diffuseColor.rgb += vec3(0.28, 0.22, 0.15) * roadGrazing * (1.0 - curbEdge) * 0.16;`
+            diffuseColor.rgb += vec3(0.24, 0.19, 0.13) * roadGrazing * (1.0 - curbEdge) * 0.14;
+            // Fine asphalt silica mineral micro-sparkle & reflective California Botts' dots lane studs!
+            float distCam = length(cameraPosition - vWeatherWorldPos);
+            float nearFade = smoothstep(42.0, 8.0, distCam);
+            float silica = smoothstep(0.91, 0.99, wHash(floor(vWeatherWorldPos.xz * 26.0)));
+            diffuseColor.rgb += vec3(0.22, 0.20, 0.17) * silica * nearFade * (0.4 + roadGrazing * 0.9);
+            float laneDist = abs(abs(fract(vRoadUv.x) - 0.5) - 0.25);
+            float dotSpacing = abs(fract(vRoadUv.y * 2.0) - 0.5);
+            float bottsDot = smoothstep(0.008, 0.002, laneDist) * smoothstep(0.032, 0.008, dotSpacing) * nearFade;
+            diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.95, 0.88, 0.68), bottsDot * 0.78);`
          );
    };
    mat.needsUpdate = true;
