@@ -238,3 +238,68 @@ export function enhanceBuildingWithParallaxInteriorAndAO(
   };
   mat.needsUpdate = true;
 }
+
+/**
+ * Enhances San Francisco granite pilasters, curbs, plinths, and brick masonry via onBeforeCompile with:
+ * - Subtle stone-course / mortar-joint crevice micro-AO & architectural block weathering
+ * - Street-level contact grime gradient anchoring vertical masonry cleanly into sidewalks
+ */
+export function enhanceMasonryWithMicroRelief(
+  mat: THREE.MeshStandardMaterial,
+  courseHeight = 0.65
+): void {
+  const prevCompile = mat.onBeforeCompile;
+  mat.onBeforeCompile = (shader, renderer) => {
+    prevCompile?.(shader, renderer);
+    shader.uniforms.uCourseHeight = { value: courseHeight };
+
+    shader.vertexShader =
+      `varying vec3 vMasWorldPos;
+       varying vec3 vMasWorldNorm;\n` +
+      shader.vertexShader.replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+         vMasWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+         vMasWorldNorm = normalize(mat3(modelMatrix) * objectNormal);`
+      );
+
+    shader.fragmentShader =
+      `uniform float uCourseHeight;
+       varying vec3 vMasWorldPos;
+       varying vec3 vMasWorldNorm;
+       float mHash(vec2 p) {
+         return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+       }
+       float mNoise(vec2 p) {
+         vec2 i = floor(p);
+         vec2 f = fract(p);
+         vec2 u = f * f * (3.0 - 2.0 * f);
+         return mix(
+           mix(mHash(i), mHash(i + vec2(1.0, 0.0)), u.x),
+           mix(mHash(i + vec2(0.0, 1.0)), mHash(i + vec2(1.0, 1.0)), u.x),
+           u.y
+         );
+       }\n` +
+      shader.fragmentShader.replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+         vec3 mn = abs(normalize(vMasWorldNorm));
+         float isVert = 1.0 - step(0.65, mn.y);
+         // Architectural ashlar stone-block horizontal & staggered vertical joint relief AO
+         float rowF = vMasWorldPos.y / max(0.15, uCourseHeight);
+         float rowIdx = floor(rowF);
+         float rowFrac = fract(rowF);
+         float horizCoord = (mn.x > mn.z ? vMasWorldPos.z : vMasWorldPos.x) / (uCourseHeight * 2.2) + mod(rowIdx, 2.0) * 0.5;
+         float colFrac = fract(horizCoord);
+         float hSeam = smoothstep(0.055, 0.0, min(rowFrac, 1.0 - rowFrac));
+         float vSeam = smoothstep(0.035, 0.0, min(colFrac, 1.0 - colFrac));
+         float jointAO = 1.0 - max(hSeam, vSeam) * 0.24 * isVert;
+         // Subtle per-block tonal stone variation + street-level sidewalk contact grime
+         float blockVar = 0.92 + 0.14 * mHash(vec2(floor(horizCoord), rowIdx));
+         float grime = mix(0.76, 1.0, smoothstep(0.0, 2.4, max(0.0, vMasWorldPos.y)));
+         float weather = mix(0.90, 1.08, mNoise(vMasWorldPos.xz * 0.09 + vMasWorldPos.y * 0.06));
+         diffuseColor.rgb *= jointAO * mix(1.0, blockVar, isVert) * grime * weather;`
+      );
+  };
+  mat.needsUpdate = true;
+}

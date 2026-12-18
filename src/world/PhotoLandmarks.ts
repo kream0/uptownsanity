@@ -255,6 +255,31 @@ export function createFullGoldenGateBridge(
   });
   bridgeGroup.add(ropeInst);
 
+  // Iconic San Francisco Golden Gate Bridge warm amber suspension-cable necklace bulbs & deck lamps (1 InstancedMesh!)
+  const bulbCoords: Array<[number, number, number]> = [];
+  for (let x = -spanLen * 0.44; x <= spanLen * 0.44; x += 28) {
+    if (Math.abs(Math.abs(x) - towerX) < 10) continue;
+    const cy = getCableY(x);
+    bulbCoords.push([x, cy + 1.5, 11]);
+    bulbCoords.push([x, deckY + 4.8, 10.6]);
+  }
+  const bulbGeo = new THREE.SphereGeometry(0.95, 6, 5);
+  const bulbMat = new THREE.MeshStandardMaterial({
+    color: 0xffd28a,
+    emissive: new THREE.Color(0xffb454),
+    emissiveIntensity: 0.45,
+    roughness: 0.25,
+  });
+  lampMaterials.push(bulbMat);
+  const bulbInst = new THREE.InstancedMesh(bulbGeo, bulbMat, bulbCoords.length);
+  bulbCoords.forEach(([bx, by, bz], i) => {
+    dummy.position.set(bx, by, bz);
+    dummy.scale.set(1, 1, 1);
+    dummy.updateMatrix();
+    bulbInst.setMatrixAt(i, dummy.matrix);
+  });
+  bridgeGroup.add(bulbInst);
+
   return batchGroupByMaterial(bridgeGroup);
 }
 

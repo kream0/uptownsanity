@@ -20,7 +20,7 @@ import {
   loadRealPBRSet,
   loadSculptedGLB,
 } from '../engine/RealAssetLoader';
-import { enhanceBuildingWithParallaxInteriorAndAO } from '../engine/WeatherMaterials';
+import { enhanceBuildingWithParallaxInteriorAndAO, enhanceMasonryWithMicroRelief } from '../engine/WeatherMaterials';
 import {
   batchGroupByMaterial,
   createFullGoldenGateBridge,
@@ -381,6 +381,8 @@ export function buildSanFranciscoCity(): CityBuildResult {
     roughness: 0.78,
     metalness: 0.08,
   });
+  enhanceMasonryWithMicroRelief(curbMat, 0.72);
+  enhanceMasonryWithMicroRelief(brickMats[1], 0.42);
 
   const treePositions: Array<{ x: number; y: number; z: number; scale: number }> = [];
   const beaconCoords: Array<{ x: number; y: number; z: number }> = [];
@@ -577,13 +579,27 @@ export function buildSanFranciscoCity(): CityBuildResult {
             }
           }
 
-          // Projecting vertical granite/steel architectural corner pilasters breaking flat box silhouettes!
+          // Projecting vertical granite/steel architectural corner pilasters & mid-facade skyscraper piers (0 extra draw calls!)
           const pilW = isFinancial ? 1.15 : 0.72;
           for (const pxS of [-1, 1]) {
             for (const pzS of [-1, 1]) {
               const pil = new THREE.BoxGeometry(pilW, bh + 0.6, pilW);
               pil.translate(x + pxS * (bw * 0.5 - pilW * 0.25), baseY + bh * 0.5, z + pzS * (bd * 0.5 - pilW * 0.25));
               capGeos.push(pil);
+            }
+          }
+          if (isFinancial && bh > 28) {
+            // Center vertical curtain-wall stone piers breaking flat tower facades into deep architectural bays
+            const pierW = 0.68;
+            for (const sX of [-1, 1]) {
+              const pierX = new THREE.BoxGeometry(0.45, bh - 4.2, pierW);
+              pierX.translate(x + sX * (bw * 0.5 + 0.08), baseY + bh * 0.5 + 2.1, z);
+              capGeos.push(pierX);
+            }
+            for (const sZ of [-1, 1]) {
+              const pierZ = new THREE.BoxGeometry(pierW, bh - 4.2, 0.45);
+              pierZ.translate(x, baseY + bh * 0.5 + 2.1, z + sZ * (bd * 0.5 + 0.08));
+              capGeos.push(pierZ);
             }
           }
 
