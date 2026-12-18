@@ -190,9 +190,9 @@ interface TodConfig {
 
 const TOD_PRESETS: Record<TimeOfDay, TodConfig> = {
   golden: {
-    elevation: 15,
-    azimuth: -132,
-    turbidity: 6.2,
+    elevation: 20.5,
+    azimuth: -124,
+    turbidity: 6.0,
     rayleigh: 2.4,
     mieCoefficient: 0.0065,
     mieDirectionalG: 0.86,

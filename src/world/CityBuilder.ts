@@ -99,33 +99,36 @@ export function buildSanFranciscoCity(): CityBuildResult {
   const interTex = loadRealPBRSet('asphalt', { repeatX: 1, repeatY: 1 });
 
   const roadMatNS = new THREE.MeshStandardMaterial({
+    color: 0xb6bdc6,
     map: roadNS.map,
     normalMap: roadNS.normalMap,
-    normalScale: new THREE.Vector2(1.3, 1.3),
+    normalScale: new THREE.Vector2(1.55, 1.55),
     roughnessMap: roadNS.roughnessMap,
-    roughness: 0.88,
-    metalness: 0.04,
-    envMapIntensity: 0.65,
+    roughness: 0.84,
+    metalness: 0.06,
+    envMapIntensity: 0.92,
   });
 
   const roadMatEW = new THREE.MeshStandardMaterial({
+    color: 0xb6bdc6,
     map: roadEW.map,
     normalMap: roadEW.normalMap,
-    normalScale: new THREE.Vector2(1.3, 1.3),
+    normalScale: new THREE.Vector2(1.55, 1.55),
     roughnessMap: roadEW.roughnessMap,
-    roughness: 0.88,
-    metalness: 0.04,
-    envMapIntensity: 0.65,
+    roughness: 0.84,
+    metalness: 0.06,
+    envMapIntensity: 0.92,
   });
 
   const interMat = new THREE.MeshStandardMaterial({
+    color: 0xb2b9c2,
     map: interTex.map,
     normalMap: interTex.normalMap,
-    normalScale: new THREE.Vector2(1.2, 1.2),
+    normalScale: new THREE.Vector2(1.4, 1.4),
     roughnessMap: interTex.roughnessMap,
-    roughness: 0.88,
-    metalness: 0.04,
-    envMapIntensity: 0.65,
+    roughness: 0.84,
+    metalness: 0.06,
+    envMapIntensity: 0.92,
   });
   roadMaterials.push(roadMatNS, roadMatEW, interMat);
 

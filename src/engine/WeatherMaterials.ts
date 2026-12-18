@@ -67,14 +67,17 @@ export function enhanceRoadMaterialWithWeather(
         .replace(
           '#include <roughnessmap_fragment>',
           `#include <roughnessmap_fragment>
-           // Natural world-space asphalt roughness variation + polished tire-track specular paths along lanes!
+           // Natural world-space asphalt roughness variation + polished tire-track specular paths + glossy bitumen tar seams!
            float macroWear = wNoise(vWeatherWorldPos.xz * 0.045) * 0.6 + wNoise(vWeatherWorldPos.xz * 0.14) * 0.4;
            float laneU = abs(fract(vRoadUv.x) - 0.5) * 2.0;
            // Twin tire-wear tracks in both right and left driving lanes catch low-angle sunset sky reflections!
            float trackA = exp(-pow((laneU - 0.36) * 8.5, 2.0));
            float trackB = exp(-pow((laneU - 0.68) * 8.5, 2.0));
            float tirePolish = clamp(trackA + trackB, 0.0, 1.0) * 0.34;
-           roughnessFactor = clamp(roughnessFactor * mix(0.76, 1.10, macroWear) - tirePolish, 0.16, 0.96);
+           // Authentic SF bitumen tar-sealant cracks (smooth glossy dark seams across weathered asphalt!)
+           float crackN = wNoise(vWeatherWorldPos.xz * 0.36 + vec2(wNoise(vWeatherWorldPos.xz * 0.14) * 1.8));
+           float tarCrack = smoothstep(0.026, 0.005, abs(crackN - 0.5)) * smoothstep(0.42, 0.68, macroWear);
+           roughnessFactor = clamp(roughnessFactor * mix(0.76, 1.10, macroWear) - tirePolish - tarCrack * 0.42, 0.14, 0.96);
 
            float puddleNoise = wNoise(vWeatherWorldPos.xz * 0.065) * 0.65 + wNoise(vWeatherWorldPos.xz * 0.19) * 0.35;
            float puddleMask = smoothstep(0.56 - uWetness * 0.22, 0.72 - uWetness * 0.16, puddleNoise) * uWetness;
@@ -85,15 +88,17 @@ export function enhanceRoadMaterialWithWeather(
         .replace(
           '#include <color_fragment>',
           `#include <color_fragment>
-           // Subtle resurfaced asphalt patches, dark tire-track oil sheen, curb-gutter AO & drifting cloud shadows
+           // Subtle resurfaced asphalt patches, bitumen tar seams, curb-gutter AO & drifting cloud shadows
            float patchN = wNoise(vWeatherWorldPos.xz * 0.032);
            float fineN = wNoise(vWeatherWorldPos.xz * 0.22);
            float wearTint = mix(0.84, 1.08, patchN * 0.65 + fineN * 0.35);
+           float crackN2 = wNoise(vWeatherWorldPos.xz * 0.36 + vec2(wNoise(vWeatherWorldPos.xz * 0.14) * 1.8));
+           float tarDark = 1.0 - smoothstep(0.026, 0.005, abs(crackN2 - 0.5)) * 0.42;
            float curbEdge = smoothstep(0.41, 0.50, abs(fract(vRoadUv.x) - 0.5));
-           float curbAO = mix(1.0, 0.64, curbEdge);
+           float curbAO = mix(1.0, 0.62, curbEdge);
            float cShadow = wNoise(vWeatherWorldPos.xz * 0.0085 + vec2(uWeatherTime * 0.035, -uWeatherTime * 0.018));
            float cloudDim = 1.0 - smoothstep(0.45, 0.78, cShadow) * uCloudShadowStrength;
-           diffuseColor.rgb *= wearTint * curbAO * mix(1.0, 0.62, uWetness * 0.75) * cloudDim;`
+           diffuseColor.rgb *= wearTint * tarDark * curbAO * mix(1.0, 0.62, uWetness * 0.75) * cloudDim;`
         );
   };
   mat.needsUpdate = true;
@@ -101,7 +106,7 @@ export function enhanceRoadMaterialWithWeather(
 
 /**
  * Enhances San Francisco skyscraper & mid-rise PBR materials via onBeforeCompile with:
- * - Real-time 3D Parallax Interior Mapping behind reflective window glass (true shifting 3D office depth!)
+ * - Real-time 3D Parallax Interior Mapping behind reflective window glass (office depth, per-room Venetian blinds, warm desk-lamp pools & recessed mullion AO!)
  * - Urban canyon ground-level Ambient Occlusion & grime gradient (anchors buildings solidly to sidewalks!)
  * - World-space macro weathering & subtle per-building tone variation (breaks up tiled facade repetition!)
  */
@@ -173,12 +178,26 @@ export function enhanceBuildingWithParallaxInteriorAndAO(
              vec2 hitUv = clamp(roomUv + vTangent * tMin, 0.0, 1.0);
 
              float roomSeed = bHash(roomId + floor(vBldgWorldPos.xz * 0.05));
+             float blindSeed = bHash(roomId * 1.7 + vec2(13.4, 7.1));
              float isCeiling = step(0.86, hitUv.y);
              float isFloor = step(hitUv.y, 0.14);
-             float hasLights = step(0.42, roomSeed);
+             float hasLights = step(0.44, roomSeed);
 
-             vec3 warmRoom = mix(vec3(0.24, 0.27, 0.32), vec3(0.68, 0.56, 0.38), hasLights);
-             vec3 interiorCol = warmRoom * (isCeiling > 0.5 ? 1.35 : isFloor > 0.5 ? 0.55 : (0.72 + 0.28 * hitUv.y));
+             // Warm architectural office interior + desk-lamp pools + subtle recessed mullion frame AO
+             vec3 warmRoom = mix(vec3(0.20, 0.24, 0.31), vec3(0.76, 0.60, 0.38), hasLights);
+             float lampGlow = exp(-pow((hitUv.x - 0.5) * 2.8, 2.0)) * hasLights * 0.32;
+             vec3 interiorCol = warmRoom * (isCeiling > 0.5 ? 1.42 : isFloor > 0.5 ? 0.52 : (0.68 + 0.32 * hitUv.y)) + vec3(0.85, 0.64, 0.36) * lampGlow;
+
+             // Per-window drawn Venetian blinds (realistic horizontal slats near top of ~45% of office bays!)
+             float blindDrop = mix(0.98, 0.42, step(0.55, blindSeed) * fract(blindSeed * 7.3));
+             float inBlind = step(blindDrop, roomUv.y);
+             float slat = 0.84 + 0.16 * sin(roomUv.y * 95.0);
+             vec3 blindCol = mix(vec3(0.46, 0.48, 0.52), vec3(0.74, 0.71, 0.64), hasLights * 0.5) * slat;
+             interiorCol = mix(interiorCol, blindCol, inBlind * 0.82);
+
+             // Subtle recessed mullion corner AO around each window bay
+             float edgeAO = smoothstep(0.0, 0.08, roomUv.x) * smoothstep(1.0, 0.92, roomUv.x) * smoothstep(0.0, 0.08, roomUv.y);
+             interiorCol *= mix(0.62, 1.0, edgeAO);
 
              // Only blend inside darker reflective window glass areas (preserving mullions & masonry!)
              float lum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
@@ -189,10 +208,10 @@ export function enhanceBuildingWithParallaxInteriorAndAO(
              float fresnel = pow(1.0 - ndv, 2.8);
              float heightGrad = clamp((vBldgWorldPos.y - 4.0) / 52.0, 0.0, 1.0);
              vec3 skyRefl = mix(vec3(0.95, 0.68, 0.44), vec3(0.56, 0.72, 0.92), heightGrad);
-             float glassTint = glassMask * (0.28 + fresnel * 0.58);
+             float glassTint = glassMask * (0.30 + fresnel * 0.58);
 
-             vec3 glassCol = diffuseColor.rgb * 0.42 + interiorCol * 0.58 + skyRefl * (0.18 + fresnel * 0.52);
-             diffuseColor.rgb = mix(diffuseColor.rgb, glassCol, clamp(glassTint, 0.0, 0.82));
+             vec3 glassCol = diffuseColor.rgb * 0.40 + interiorCol * 0.60 + skyRefl * (0.18 + fresnel * 0.52);
+             diffuseColor.rgb = mix(diffuseColor.rgb, glassCol, clamp(glassTint, 0.0, 0.84));
            }`
         );
   };

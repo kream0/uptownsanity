@@ -1466,26 +1466,27 @@ function upgradeVehicleWithSculptedGLB(
           const m = rawMat as THREE.MeshStandardMaterial;
           const mName = (m.name || '').toLowerCase();
 
-          // Photo-to-3D TRELLIS multi-view Bullitt Mustang: wrap 1024px photo texture in glossy automotive clearcoat!
+          // Photo-to-3D TRELLIS multi-view Bullitt Mustang: deep Highland Green metallic + high-gloss automotive clearcoat!
           if (filename === 'mustang_trellis.glb' && m.map) {
             m.map.colorSpace = THREE.SRGBColorSpace;
             m.map.needsUpdate = true;
             return new THREE.MeshPhysicalMaterial({
               map: m.map,
               emissiveMap: m.map,
-              emissive: new THREE.Color(0xffffff),
-              emissiveIntensity: 0.1,
-              color: 0xffffff,
-              roughness: 0.28,
-              metalness: 0.14,
-              clearcoat: 0.9,
-              clearcoatRoughness: 0.07,
-              envMapIntensity: 1.65,
+              emissive: new THREE.Color(0x9ac0a6),
+              emissiveIntensity: 0.038,
+              color: 0xa4c4ae,
+              roughness: 0.23,
+              metalness: 0.24,
+              clearcoat: 1.0,
+              clearcoatRoughness: 0.055,
+              envMapIntensity: 1.48,
             });
           }
 
           // Textured vehicles (SFPD, Taxi, Muni Bus, Fancy Sedan, Muscle Coupe): preserve baked livery + boost clearcoat sheen
           if (m.map) {
+            m.map.colorSpace = THREE.SRGBColorSpace;
             const cloned = m.clone();
             cloned.envMapIntensity = 1.65;
             if (preserveLivery) {
@@ -1569,10 +1570,27 @@ function upgradeVehicleWithSculptedGLB(
       // Mount the sculpted GLB inside bodyGroup so pitch/roll suspension physics animate it naturally!
       built.bodyGroup.add(wrapper);
 
-      // Authentic hero rear details: TRELLIS Mustang already has photo-accurate exhausts/valance; add reactive taillight bloom halos!
+      // Authentic hero rear details: flush 3D tri-bar reactive brake lenses, chrome twin exhausts & glowing taillight halos!
       if (preset === 'mustang' || preset === 'target') {
         const rearZ = -spec.length * 0.495;
-        if (filename !== 'mustang_trellis.glb') {
+        if (filename === 'mustang_trellis.glb') {
+          // Iconic 1968 Mustang recessed triple-bar crimson taillight lenses (flare bright red on brake/handbrake!)
+          const barGeo = new THREE.BoxGeometry(0.055, 0.145, 0.04);
+          for (const side of [-1, 1]) {
+            for (const barIdx of [-1, 0, 1]) {
+              const bar = new THREE.Mesh(barGeo, brakeLightMat);
+              bar.position.set(side * (0.58 + barIdx * 0.115), 0.655, rearZ + 0.025);
+              wrapper.add(bar);
+            }
+          }
+          // Twin polished chrome exhaust tips tucked beneath the rear valance
+          for (const sx of [-0.47, 0.47]) {
+            const tip = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.04, 0.16, 12), chromeMat);
+            tip.rotation.x = Math.PI / 2;
+            tip.position.set(sx, 0.255, rearZ + 0.08);
+            wrapper.add(tip);
+          }
+        } else {
           const plateText = preset === 'mustang' ? 'JJZ 109' : 'R/T 440';
           const plate = new THREE.Mesh(
             new THREE.PlaneGeometry(0.34, 0.16),
@@ -1596,8 +1614,8 @@ function upgradeVehicleWithSculptedGLB(
         glowCanvas.height = 64;
         const gctx = glowCanvas.getContext('2d')!;
         const rg = gctx.createRadialGradient(32, 32, 2, 32, 32, 30);
-        rg.addColorStop(0, 'rgba(255, 50, 35, 0.72)');
-        rg.addColorStop(0.42, 'rgba(220, 20, 15, 0.26)');
+        rg.addColorStop(0, 'rgba(255, 50, 35, 0.78)');
+        rg.addColorStop(0.42, 'rgba(220, 20, 15, 0.30)');
         rg.addColorStop(1, 'rgba(180, 0, 0, 0)');
         gctx.fillStyle = rg;
         gctx.fillRect(0, 0, 64, 64);
@@ -1608,10 +1626,10 @@ function upgradeVehicleWithSculptedGLB(
           depthWrite: false,
           transparent: true,
         });
-        for (const sx of [-0.62, 0.62]) {
+        for (const sx of [-0.60, 0.60]) {
           const halo = new THREE.Sprite(haloMat);
-          halo.position.set(sx, 0.64, rearZ - 0.03);
-          halo.scale.set(0.62, 0.36, 1);
+          halo.position.set(sx, 0.655, rearZ - 0.025);
+          halo.scale.set(0.68, 0.34, 1);
           wrapper.add(halo);
         }
       }
