@@ -507,12 +507,12 @@ export class Vehicle {
 
     // Brake light glow + dynamic taillight halo flare
     const brakeHot = braking || this.handbrakeActive;
-    this.visual.brakeLightMat.emissiveIntensity = brakeHot ? 4.4 : 0.95;
+    this.visual.brakeLightMat.emissiveIntensity = brakeHot ? 2.4 : 0.72;
     if (this.visual.brakeHalos) {
       for (const h of this.visual.brakeHalos) {
         const mat = h.material as THREE.SpriteMaterial;
-        mat.opacity = brakeHot ? 0.96 : 0.42;
-        h.scale.set(brakeHot ? 0.88 : 0.58, brakeHot ? 0.44 : 0.28, 1);
+        mat.opacity = brakeHot ? 0.78 : 0.34;
+        h.scale.set(brakeHot ? 0.76 : 0.52, brakeHot ? 0.38 : 0.26, 1);
       }
     }
 
@@ -520,8 +520,8 @@ export class Vehicle {
     if (this.visual.sirenRed && this.visual.sirenBlue) {
       this.sirenClock += dt * 11;
       const alt = Math.sin(this.sirenClock) > 0;
-      this.visual.sirenRed.emissiveIntensity = alt ? 4.5 : 0.3;
-      this.visual.sirenBlue.emissiveIntensity = alt ? 0.3 : 4.5;
+      this.visual.sirenRed.emissiveIntensity = alt ? 2.2 : 0.2;
+      this.visual.sirenBlue.emissiveIntensity = alt ? 0.2 : 2.2;
     }
 
     // Floating Target Beacon animation

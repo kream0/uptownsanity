@@ -35,6 +35,7 @@ export class VolumetricAtmosphere {
         uCloudLit: { value: new THREE.Color(0xfff1dc) },
         uCoverage: { value: 0.48 },
         uLightning: { value: 0.0 },
+        uMieStrength: { value: 0.28 },
       },
       vertexShader: /* glsl */ `
         varying vec3 vWorldDir;
@@ -52,6 +53,7 @@ export class VolumetricAtmosphere {
         uniform vec3 uCloudLit;
         uniform float uCoverage;
         uniform float uLightning;
+        uniform float uMieStrength;
         varying vec3 vWorldDir;
 
         float hash(vec2 p) {
@@ -95,19 +97,19 @@ export class VolumetricAtmosphere {
 
           // Fade cleanly near horizon for seamless aerial perspective
           float horizonFade = smoothstep(0.04, 0.24, dir.y);
-          float alpha = density * horizonFade * 0.84;
+          float alpha = density * horizonFade * 0.62;
           if (alpha < 0.01) discard;
 
-          // Forward Mie silver-lining scattering + Beer-Lambert self-shadowing
+          // Restrained natural Mie silver-lining scattering (never blinds around sun or moon!)
           vec2 sunStep = uSunDir.xz * 0.18;
           float shadowSample = noise(uv * 2.0 + drift * 2.0 + sunStep * 2.0);
           float selfShadow = clamp(1.0 - (shadowSample - d1) * 1.4, 0.32, 1.0);
           float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
-          float mieHalo = pow(sunDot, 7.0) * 0.85 + pow(sunDot, 32.0) * 0.65;
+          float mieHalo = (pow(sunDot, 9.0) * 0.22 + pow(sunDot, 36.0) * 0.16) * uMieStrength;
 
-          vec3 col = mix(uCloudBase, uCloudLit, selfShadow * 0.78 + 0.15);
-          col += uSunColor * mieHalo * (1.15 - density * 0.55);
-          col += vec3(0.75, 0.88, 1.0) * uLightning * 1.6;
+          vec3 col = mix(uCloudBase, uCloudLit, selfShadow * 0.74 + 0.16);
+          col += uSunColor * mieHalo * (1.0 - density * 0.55);
+          col += vec3(0.55, 0.68, 0.85) * uLightning * 0.65;
 
           gl_FragColor = vec4(col, alpha);
         }
@@ -117,7 +119,7 @@ export class VolumetricAtmosphere {
     cloudDome.frustumCulled = false;
     this.group.add(cloudDome);
 
-    // 2. Volumetric Crepuscular God-Ray Light Shafts between SF Skyscrapers
+    // 2. Subtle Volumetric Crepuscular God-Ray Light Shafts between SF Skyscrapers
     this.shaftMat = new THREE.ShaderMaterial({
       transparent: true,
       depthWrite: false,
@@ -125,7 +127,7 @@ export class VolumetricAtmosphere {
       blending: THREE.AdditiveBlending,
       uniforms: {
         uColor: { value: new THREE.Color(0xffd294) },
-        uOpacity: { value: 0.12 },
+        uOpacity: { value: 0.032 },
         uTime: { value: 0 },
       },
       vertexShader: /* glsl */ `
@@ -225,37 +227,41 @@ export class VolumetricAtmosphere {
 
     if (tod === 'night') {
       this.cloudMat.uniforms['uCloudBase'].value.setHex(0x131c2b);
-      this.cloudMat.uniforms['uCloudLit'].value.setHex(0x2c4268);
+      this.cloudMat.uniforms['uCloudLit'].value.setHex(0x283a58);
+      this.cloudMat.uniforms['uMieStrength'].value = 0.06;
     } else if (tod === 'dusk') {
       this.cloudMat.uniforms['uCloudBase'].value.setHex(0x4b425c);
-      this.cloudMat.uniforms['uCloudLit'].value.setHex(0xff9b6a);
+      this.cloudMat.uniforms['uCloudLit'].value.setHex(0xd68964);
+      this.cloudMat.uniforms['uMieStrength'].value = 0.30;
     } else if (tod === 'golden') {
       this.cloudMat.uniforms['uCloudBase'].value.setHex(0x7c8696);
-      this.cloudMat.uniforms['uCloudLit'].value.setHex(0xffe2ba);
+      this.cloudMat.uniforms['uCloudLit'].value.setHex(0xebd2b0);
+      this.cloudMat.uniforms['uMieStrength'].value = 0.28;
     } else {
       this.cloudMat.uniforms['uCloudBase'].value.setHex(0x9fb2c7);
-      this.cloudMat.uniforms['uCloudLit'].value.setHex(0xffffff);
+      this.cloudMat.uniforms['uCloudLit'].value.setHex(0xedf2f7);
+      this.cloudMat.uniforms['uMieStrength'].value = 0.22;
     }
 
     // Storm sheet lightning flash in rain
     if (weather === 'rain') {
       this.lightningCooldown -= dt;
       if (this.lightningCooldown <= 0) {
-        this.lightningFlash = 1.0;
+        this.lightningFlash = 0.65;
         this.lightningCooldown = 6 + Math.random() * 10;
       }
     }
     this.lightningFlash = Math.max(0, this.lightningFlash - dt * 4.2);
     this.cloudMat.uniforms['uLightning'].value = this.lightningFlash;
 
-    // Orient Volumetric Crepuscular God-Ray Shafts toward sun
+    // Orient subtle Volumetric Crepuscular God-Ray Shafts toward sun
     const showShafts = godRaysEnabled && tod !== 'night' && weather !== 'rain';
     this.shaftsGroup.visible = showShafts;
     if (showShafts) {
       this.shaftMat.uniforms['uTime'].value = time;
       this.shaftMat.uniforms['uColor'].value.copy(sunColor);
       this.shaftMat.uniforms['uOpacity'].value =
-        tod === 'golden' ? 0.13 : tod === 'dusk' ? 0.16 : 0.06;
+        tod === 'golden' ? 0.032 : tod === 'dusk' ? 0.042 : 0.018;
       const tiltZ = -Math.atan2(sunDir.x, Math.max(0.25, sunDir.y)) * 0.45;
       const yaw = Math.atan2(cameraPos.x - 84, cameraPos.z);
       for (const child of this.shaftsGroup.children) {

@@ -144,11 +144,11 @@ const CinematicLensShader = {
         col.b = mix(col.b, b, 0.65);
       }
 
-      // Subtle horizontal anamorphic streak on super-bright HDR highlights (sun / headlights / sparks)
-      vec2 pxStep = vec2(5.0 / uResolution.x, 0.0);
-      vec3 hL = max(texture2D(tDiffuse, vUv - pxStep * 2.5).rgb - vec3(1.15), vec3(0.0));
-      vec3 hR = max(texture2D(tDiffuse, vUv + pxStep * 2.5).rgb - vec3(1.15), vec3(0.0));
-      col += (hL + hR) * vec3(0.18, 0.22, 0.34);
+      // Subtle clamped horizontal anamorphic sheen on bright highlights (never blinding white bars!)
+      vec2 pxStep = vec2(4.0 / uResolution.x, 0.0);
+      vec3 hL = clamp(texture2D(tDiffuse, vUv - pxStep * 2.0).rgb - vec3(1.45), vec3(0.0), vec3(0.45));
+      vec3 hR = clamp(texture2D(tDiffuse, vUv + pxStep * 2.0).rgb - vec3(1.45), vec3(0.0), vec3(0.45));
+      col += (hL + hR) * vec3(0.04, 0.05, 0.08);
 
       // White balance + selectable Color Grading LUT
       col *= uTint;
@@ -193,19 +193,19 @@ const TOD_PRESETS: Record<TimeOfDay, TodConfig> = {
     elevation: 20.5,
     azimuth: -124,
     turbidity: 6.0,
-    rayleigh: 2.4,
-    mieCoefficient: 0.0065,
-    mieDirectionalG: 0.86,
-    kelvin: 3650,
-    lux: 58000,
-    sunIntensity: 4.15,
+    rayleigh: 2.2,
+    mieCoefficient: 0.0045,
+    mieDirectionalG: 0.82,
+    kelvin: 3800,
+    lux: 52000,
+    sunIntensity: 2.35,
     hemiSky: 0x5e90c9,
-    hemiGround: 0x10141a,
-    hemiIntensity: 0.14,
-    fogColor: 0xc99c72,
+    hemiGround: 0x141820,
+    hemiIntensity: 0.24,
+    fogColor: 0xc49a74,
     fogBaseDensity: 0.00085,
-    tint: [1.05, 1.0, 0.93],
-    emissiveIntensity: 0.38,
+    tint: [1.03, 1.0, 0.95],
+    emissiveIntensity: 0.24,
     starsOpacity: 0.0,
     sunVisible: true,
   },
@@ -213,60 +213,60 @@ const TOD_PRESETS: Record<TimeOfDay, TodConfig> = {
     elevation: 52,
     azimuth: -148,
     turbidity: 3.0,
-    rayleigh: 1.25,
-    mieCoefficient: 0.004,
-    mieDirectionalG: 0.78,
+    rayleigh: 1.2,
+    mieCoefficient: 0.003,
+    mieDirectionalG: 0.74,
     kelvin: 5800,
-    lux: 105000,
-    sunIntensity: 2.75,
+    lux: 95000,
+    sunIntensity: 2.1,
     hemiSky: 0x9bc8f5,
     hemiGround: 0x20252c,
-    hemiIntensity: 0.28,
+    hemiIntensity: 0.3,
     fogColor: 0xb8cfe6,
     fogBaseDensity: 0.001,
     tint: [1.0, 1.0, 1.01],
-    emissiveIntensity: 0.06,
+    emissiveIntensity: 0.05,
     starsOpacity: 0.0,
     sunVisible: true,
   },
   dusk: {
-    elevation: 3.2,
+    elevation: 4.5,
     azimuth: -115,
-    turbidity: 9.5,
-    rayleigh: 3.4,
-    mieCoefficient: 0.011,
-    mieDirectionalG: 0.88,
-    kelvin: 3100,
-    lux: 9500,
-    sunIntensity: 2.0,
+    turbidity: 8.5,
+    rayleigh: 3.0,
+    mieCoefficient: 0.006,
+    mieDirectionalG: 0.82,
+    kelvin: 3300,
+    lux: 8500,
+    sunIntensity: 1.35,
     hemiSky: 0x4b5c8a,
-    hemiGround: 0x2c242b,
-    hemiIntensity: 0.56,
-    fogColor: 0x7c6878,
-    fogBaseDensity: 0.0026,
-    tint: [1.03, 0.97, 1.02],
-    emissiveIntensity: 1.45,
+    hemiGround: 0x241e26,
+    hemiIntensity: 0.42,
+    fogColor: 0x705e6e,
+    fogBaseDensity: 0.0024,
+    tint: [1.02, 0.98, 1.01],
+    emissiveIntensity: 0.85,
     starsOpacity: 0.45,
     sunVisible: true,
   },
   night: {
     elevation: -2.0,
     azimuth: -110,
-    turbidity: 10,
-    rayleigh: 0.5,
-    mieCoefficient: 0.005,
-    mieDirectionalG: 0.7,
-    kelvin: 7800,
-    lux: 180,
-    sunIntensity: 0.85,
+    turbidity: 8,
+    rayleigh: 0.4,
+    mieCoefficient: 0.003,
+    mieDirectionalG: 0.65,
+    kelvin: 7600,
+    lux: 140,
+    sunIntensity: 0.42,
     hemiSky: 0x223352,
-    hemiGround: 0x111419,
-    hemiIntensity: 0.44,
-    fogColor: 0x111927,
-    fogBaseDensity: 0.0028,
-    tint: [0.94, 0.98, 1.07],
-    emissiveIntensity: 2.4,
-    starsOpacity: 0.95,
+    hemiGround: 0x101318,
+    hemiIntensity: 0.34,
+    fogColor: 0x101724,
+    fogBaseDensity: 0.0026,
+    tint: [0.95, 0.98, 1.05],
+    emissiveIntensity: 1.15,
+    starsOpacity: 0.9,
     sunVisible: false,
   },
 };
@@ -446,9 +446,9 @@ export class RenderPipeline {
 
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(Math.max(1, Math.floor(width / 2)), Math.max(1, Math.floor(height / 2))),
-      0.24,
-      0.48,
-      1.12
+      0.11,
+      0.32,
+      1.45
     );
     this.bloomPass.enabled = this.settings.bloom;
     this.composer.addPass(this.bloomPass);
@@ -754,11 +754,11 @@ export class RenderPipeline {
     bgTex: THREE.DataTexture
   ): void {
     this.scene.environment = envRT.texture;
-    // Calibrated IBL fill: strong enough for vivid car clearcoat reflections and readable shadow detail!
-    this.scene.environmentIntensity = tod === 'night' ? 0.35 : tod === 'dusk' ? 0.52 : 0.62;
+    // Calibrated IBL fill: vivid car reflections without blowing out highlights or sky!
+    this.scene.environmentIntensity = tod === 'night' ? 0.28 : tod === 'dusk' ? 0.42 : 0.52;
     this.scene.background = bgTex;
     this.scene.backgroundBlurriness = 0.012;
-    this.scene.backgroundIntensity = tod === 'night' ? 0.45 : tod === 'dusk' ? 0.72 : 0.88;
+    this.scene.backgroundIntensity = tod === 'night' ? 0.34 : tod === 'dusk' ? 0.58 : 0.76;
     // Align dramatic sunset clouds & warm glow directly behind the Golden Gate Bridge horizon
     const rotY = tod === 'golden' ? 1.55 : 0.6;
     this.scene.backgroundRotation.set(0, rotY, 0);
@@ -811,7 +811,7 @@ export class RenderPipeline {
 
     // Physical Auto-Exposure / Eye Adaptation (EV100) driven by live BVH Sun-Ray Occlusion Query!
     if (this.settings.autoExposure) {
-      const targetExp = this.settings.exposure * (bvhInShadow ? 1.15 : 0.98);
+      const targetExp = this.settings.exposure * (bvhInShadow ? 1.05 : 0.94);
       this.adaptedExposure = THREE.MathUtils.lerp(
         this.adaptedExposure,
         targetExp,

@@ -139,13 +139,13 @@ class UptownSanityGame {
       this.weatherUniforms.uCloudShadowStrength.value =
         this.pipeline.settings.tod === 'night' ? 0.0 : wetness > 0.5 ? 0.24 : 0.14;
       for (const m of this.city.emissiveMaterials) {
-        m.emissiveIntensity = emissiveMult;
+        m.emissiveIntensity = Math.min(1.15, emissiveMult);
       }
       for (const m of this.city.streetLampMaterials) {
-        m.emissiveIntensity = Math.max(0.5, emissiveMult * 1.9);
+        m.emissiveIntensity = Math.min(1.65, Math.max(0.35, emissiveMult * 1.15));
       }
       for (const m of this.landmarks.emissiveMaterials) {
-        m.emissiveIntensity = Math.max(0.85, emissiveMult * 1.65);
+        m.emissiveIntensity = Math.min(1.25, Math.max(0.45, emissiveMult * 0.9));
       }
       for (const m of this.city.roadMaterials) {
         m.roughness = THREE.MathUtils.lerp(0.84, 0.2, wetness);
@@ -153,7 +153,7 @@ class UptownSanityGame {
       }
       const spot = this.player?.visual.headlightSpot;
       if (spot && this.player) {
-        const wantSpot = emissiveMult > 1.0 && !this.pipeline.isSoftwareGPU;
+        const wantSpot = emissiveMult > 0.75 && !this.pipeline.isSoftwareGPU;
         if (wantSpot && !spot.parent) {
           this.player.visual.bodyGroup.add(spot);
           this.player.visual.bodyGroup.add(spot.target);
@@ -161,7 +161,7 @@ class UptownSanityGame {
           this.player.visual.bodyGroup.remove(spot);
           this.player.visual.bodyGroup.remove(spot.target);
         }
-        spot.intensity = wantSpot ? 55 : 0;
+        spot.intensity = wantSpot ? 22 : 0;
       }
     });
 
@@ -233,7 +233,7 @@ class UptownSanityGame {
         visual.bodyGroup.remove(visual.headlightSpot);
         visual.bodyGroup.remove(visual.headlightSpot.target);
       }
-      visual.headlightSpot.intensity = wantSpot ? 55 : 0;
+      visual.headlightSpot.intensity = wantSpot ? 22 : 0;
     }
   }
 

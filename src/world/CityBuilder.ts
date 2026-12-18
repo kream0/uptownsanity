@@ -710,7 +710,7 @@ export function buildSanFranciscoCity(): CityBuildResult {
     const beaconMat = new THREE.MeshStandardMaterial({
       color: 0xff2222,
       emissive: new THREE.Color(0xff1e1e),
-      emissiveIntensity: 3.4,
+      emissiveIntensity: 1.6,
       roughness: 0.2,
     });
     streetLampMaterials.push(beaconMat);

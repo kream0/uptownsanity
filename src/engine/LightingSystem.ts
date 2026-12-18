@@ -102,12 +102,12 @@ export class LightingSystem {
       parent: scene,
       shadowMapSize: initialShadowSize,
       lightDirection: new THREE.Vector3(0.55, -0.35, 0.5).normalize(),
-      lightIntensity: 3.8,
+      lightIntensity: 2.35,
       shadowBias: -0.0004,
       camera,
     });
     this.csm.fade = true;
-    const initSunCol = kelvinToColor(3700);
+    const initSunCol = kelvinToColor(3800);
     for (const light of this.csm.lights) {
       light.color.copy(initSunCol);
       light.shadow.normalBias = 0.04;
@@ -115,32 +115,32 @@ export class LightingSystem {
     }
 
     // 2. Sky Light / Hemisphere SH ambient fill
-    this.hemiLight = new THREE.HemisphereLight(0x7ba8d6, 0x1d2128, 0.44);
+    this.hemiLight = new THREE.HemisphereLight(0x7ba8d6, 0x1d2128, 0.3);
     scene.add(this.hemiLight);
 
     // 3. Analytical Spherical Harmonics LightProbe (subtle fill paired with real 16-bit HDRI)
     this.shLightProbe = new THREE.LightProbe();
-    this.shLightProbe.intensity = 0.22;
+    this.shLightProbe.intensity = 0.18;
     scene.add(this.shLightProbe);
 
     // 4. Multi-Bounce Ground / Canyon Color Bleeding Fill Light
-    this.bounceFillLight = new THREE.DirectionalLight(0xffb478, 0.25);
+    this.bounceFillLight = new THREE.DirectionalLight(0xffb478, 0.16);
     this.bounceFillLight.position.set(80, 45, 95);
     scene.add(this.bounceFillLight);
 
-    // 5. Zero-readback Additive Anamorphic Sun Glare Sprite (0 GPU flushes, 0 PointLights!)
+    // 5. Subtle natural solar halo sprite (gentle atmospheric warmth, never blinding!)
     const glareMat = new THREE.SpriteMaterial({
       map: createSolarGlareTexture(128),
-      color: 0xffdfa8,
+      color: 0xffd6a0,
       transparent: true,
-      opacity: 0.78,
+      opacity: 0.16,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       depthTest: true,
       fog: false,
     });
     this.sunGlareSprite = new THREE.Sprite(glareMat);
-    this.sunGlareSprite.scale.set(220, 120, 1);
+    this.sunGlareSprite.scale.set(48, 28, 1);
     scene.add(this.sunGlareSprite);
 
     // 6. Precompute SF intersection streetlamp coordinates (attached ONLY at dusk/night!)
@@ -239,10 +239,10 @@ export class LightingSystem {
       -params.sunDir.z * 120
     );
     this.bounceFillLight.color.copy(sunCol).lerp(new THREE.Color(params.hemiGround), 0.45);
-    this.bounceFillLight.intensity = params.sunIntensity * 0.14;
+    this.bounceFillLight.intensity = params.sunIntensity * 0.09;
 
-    const wantLamps = this.practicalLightsEnabled && params.emissiveMult > 0.9;
-    this.syncLampAttachment(wantLamps, params.emissiveMult * 32);
+    const wantLamps = this.practicalLightsEnabled && params.emissiveMult > 0.75;
+    this.syncLampAttachment(wantLamps, params.emissiveMult * 12);
 
     this.sunGlareSprite.visible = this.lensflareEnabled && params.sunVisible;
   }
@@ -268,8 +268,8 @@ export class LightingSystem {
 
   public setPracticalLightsEnabled(enabled: boolean, emissiveMult: number): void {
     this.practicalLightsEnabled = enabled;
-    const wantLamps = enabled && emissiveMult > 0.9;
-    this.syncLampAttachment(wantLamps, emissiveMult * 32);
+    const wantLamps = enabled && emissiveMult > 0.75;
+    this.syncLampAttachment(wantLamps, emissiveMult * 12);
   }
 
   public setLensflareEnabled(enabled: boolean, sunVisible: boolean): void {

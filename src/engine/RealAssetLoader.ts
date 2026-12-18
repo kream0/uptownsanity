@@ -105,6 +105,32 @@ export function loadRealHDRITexture(tod: 'golden' | 'noon' | 'dusk' | 'night'): 
 
   const url = `${BASE}assets/hdri/${tod}.hdr`;
   const promise = rgbeLoader.loadAsync(url).then((tex) => {
+    // Soft-knee compress extreme raw sun/moon radiance spikes (50..400+ in raw .hdr)
+    // so photographic skies stay rich without blinding bloom/anamorphic whiteouts!
+    const raw = tex.image?.data as Uint16Array | Float32Array | undefined;
+    if (raw && raw.length > 0) {
+      const knee = tod === 'night' ? 1.15 : 1.75;
+      const head = tod === 'night' ? 0.65 : 1.15;
+      if (raw instanceof Uint16Array) {
+        for (let i = 0; i < raw.length; i++) {
+          if ((i & 3) === 3) continue; // skip alpha
+          const v = THREE.DataUtils.fromHalfFloat(raw[i]);
+          if (v > knee) {
+            const c = knee + Math.tanh((v - knee) * 0.35) * head;
+            raw[i] = THREE.DataUtils.toHalfFloat(c);
+          }
+        }
+      } else if (raw instanceof Float32Array) {
+        for (let i = 0; i < raw.length; i++) {
+          if ((i & 3) === 3) continue;
+          const v = raw[i];
+          if (v > knee) {
+            raw[i] = knee + Math.tanh((v - knee) * 0.35) * head;
+          }
+        }
+      }
+      tex.needsUpdate = true;
+    }
     tex.mapping = THREE.EquirectangularReflectionMapping;
     return tex;
   });
