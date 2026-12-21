@@ -1,23 +1,53 @@
-import * as THREE from 'three';
-import { Sky } from 'three/examples/jsm/objects/Sky.js';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
-import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js';
-import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import { BokehPass } from 'three/examples/jsm/postprocessing/BokehPass.js';
-import { FXAAShader } from 'three/examples/jsm/shaders/FXAAShader.js';
+import * as THREE from 'three/webgpu';
+import {
+  Fn,
+  If,
+  builtinAOContext,
+  clamp,
+  convertToTexture,
+  dot,
+  emissive,
+  float,
+  fract,
+  length,
+  max,
+  metalness,
+  mix,
+  mrt,
+  normalView,
+  output,
+  pass,
+  pow,
+  renderOutput,
+  roughness,
+  screenUV,
+  smoothstep,
+  step,
+  uniform,
+  uv,
+  vec2,
+  vec3,
+  vec4,
+  velocity,
+} from 'three/tsl';
+import { SkyMesh } from 'three/addons/objects/SkyMesh.js';
+import { bloom } from 'three/addons/tsl/display/BloomNode.js';
+import { ao } from 'three/addons/tsl/display/GTAONode.js';
+import { ssr } from 'three/addons/tsl/display/SSRNode.js';
+import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
+import { smaa } from 'three/addons/tsl/display/SMAANode.js';
+import { traa } from 'three/addons/tsl/display/TRAANode.js';
+import { dof } from 'three/addons/tsl/display/DepthOfFieldNode.js';
 import { LightingSystem, kelvinToColor } from './LightingSystem';
-import { loadRealHDRITexture } from './RealAssetLoader';
+import { initAssetLoaders, loadRealHDRITexture } from './RealAssetLoader';
 
 export type TimeOfDay = 'golden' | 'noon' | 'dusk' | 'night';
 export type WeatherMode = 'clear' | 'foggy' | 'rain';
 export type ToneMapMode = 'agx' | 'aces' | 'reinhard';
 export type ShadowQuality = 'high' | 'med' | 'off';
 export type ColorGradePreset = 'standard' | 'bullitt68' | 'caligold' | 'baynoir';
-export type AAMode = 'smaa' | 'fxaa' | 'off';
+export type AAMode = 'smaa' | 'fxaa' | 'traa' | 'off';
+export type RendererBackend = 'webgpu' | 'webgl2';
 
 export interface GraphicsSettings {
   tod: TimeOfDay;
@@ -29,6 +59,7 @@ export interface GraphicsSettings {
   colorGrade: ColorGradePreset;
   bloom: boolean;
   gtao: boolean;
+  ssr?: boolean;
   dof: boolean;
   focalLengthMm: number; // 24..85mm physical lens
   lensFx: boolean;
@@ -50,122 +81,10 @@ export interface FrameStats {
   ev100: number;
 }
 
-const CinematicLensShader = {
-  uniforms: {
-    tDiffuse: { value: null },
-    uResolution: { value: new THREE.Vector2(1280, 720) },
-    uSpeed: { value: 0.0 },
-    uImpact: { value: 0.0 },
-    uTime: { value: 0.0 },
-    uVignette: { value: 0.34 },
-    uGrain: { value: 0.028 },
-    uSharpen: { value: 0.22 },
-    uTint: { value: new THREE.Vector3(1.02, 1.0, 0.96) },
-    uGradeMode: { value: 0 }, // 0=standard, 1=bullitt68, 2=caligold, 3=baynoir
-  },
-  vertexShader: /* glsl */ `
-    varying vec2 vUv;
-    void main() {
-      vUv = uv;
-      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-    }
-  `,
-  fragmentShader: /* glsl */ `
-    uniform sampler2D tDiffuse;
-    uniform vec2 uResolution;
-    uniform float uSpeed;
-    uniform float uImpact;
-    uniform float uTime;
-    uniform float uVignette;
-    uniform float uGrain;
-    uniform float uSharpen;
-    uniform vec3 uTint;
-    uniform int uGradeMode;
-    varying vec2 vUv;
-
-    float hash12(vec2 p) {
-      vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-      p3 += dot(p3, p3.yzx + 33.33);
-      return fract((p3.x + p3.y) * p3.z);
-    }
-
-    vec3 applyColorGrade(vec3 c, int mode) {
-      float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
-      if (mode == 1) {
-        // Bullitt '68 Film LUT: cool cyan shadows, warm tungsten highlights, filmic contrast
-        vec3 shadows = vec3(0.92, 0.99, 1.04);
-        vec3 highs = vec3(1.08, 1.01, 0.91);
-        c *= mix(shadows, highs, smoothstep(0.15, 0.8, lum));
-        c = mix(vec3(lum), c, 1.08);
-      } else if (mode == 2) {
-        // California Gold LUT: rich amber warmth & lifted golden midtones
-        c *= vec3(1.08, 1.02, 0.88);
-        c = mix(vec3(lum), c, 1.18);
-      } else if (mode == 3) {
-        // Bay Noir LUT: moody desaturated steel-blue shadows + punchy crimson/amber highlights
-        vec3 mono = vec3(lum) * vec3(0.92, 0.96, 1.06);
-        float hotMask = smoothstep(0.35, 0.85, c.r - max(c.g, c.b) * 0.65);
-        c = mix(mono, c * 1.15, 0.25 + hotMask * 0.75);
-      }
-      return c;
-    }
-
-    void main() {
-      vec2 center = vec2(0.5, 0.48);
-      vec2 dir = vUv - center;
-      float dist = length(dir);
-
-      // Speed-reactive radial motion blur
-      float blurAmt = clamp(uSpeed * 0.011, 0.0, 0.015) * smoothstep(0.18, 0.85, dist);
-      vec3 col = texture2D(tDiffuse, vUv).rgb;
-      if (blurAmt > 0.0005) {
-        vec3 acc = col * 0.40;
-        acc += texture2D(tDiffuse, vUv - dir * blurAmt * 0.45).rgb * 0.25;
-        acc += texture2D(tDiffuse, vUv - dir * blurAmt * 0.90).rgb * 0.20;
-        acc += texture2D(tDiffuse, vUv - dir * blurAmt * 1.40).rgb * 0.15;
-        col = acc;
-      } else if (uSharpen > 0.01) {
-        // Contrast Adaptive Sharpening (CAS-style unsharp mask)
-        vec2 px = 1.0 / uResolution;
-        vec3 n = texture2D(tDiffuse, vUv + vec2(0.0, px.y)).rgb;
-        vec3 s = texture2D(tDiffuse, vUv - vec2(0.0, px.y)).rgb;
-        vec3 e = texture2D(tDiffuse, vUv + vec2(px.x, 0.0)).rgb;
-        vec3 w = texture2D(tDiffuse, vUv - vec2(px.x, 0.0)).rgb;
-        vec3 avg = (n + s + e + w) * 0.25;
-        col += (col - avg) * uSharpen;
-      }
-
-      // Subtle Chromatic Aberration (amplified on speed & collision impact)
-      float ca = (0.0008 + uSpeed * 0.0018 + uImpact * 0.009) * smoothstep(0.25, 0.9, dist);
-      if (ca > 0.0003) {
-        float r = texture2D(tDiffuse, vUv + dir * ca).r;
-        float b = texture2D(tDiffuse, vUv - dir * ca).b;
-        col.r = mix(col.r, r, 0.65);
-        col.b = mix(col.b, b, 0.65);
-      }
-
-      // Subtle clamped horizontal anamorphic sheen on bright highlights (never blinding white bars!)
-      vec2 pxStep = vec2(4.0 / uResolution.x, 0.0);
-      vec3 hL = clamp(texture2D(tDiffuse, vUv - pxStep * 2.0).rgb - vec3(1.45), vec3(0.0), vec3(0.45));
-      vec3 hR = clamp(texture2D(tDiffuse, vUv + pxStep * 2.0).rgb - vec3(1.45), vec3(0.0), vec3(0.45));
-      col += (hL + hR) * vec3(0.04, 0.05, 0.08);
-
-      // White balance + selectable Color Grading LUT
-      col *= uTint;
-      col = applyColorGrade(col, uGradeMode);
-
-      // Vignette
-      float vig = smoothstep(0.95, 0.34, dist);
-      col *= mix(1.0 - uVignette, 1.0, vig);
-
-      // Fine film grain
-      float grain = (hash12(vUv * 800.0 + fract(uTime) * 71.0) - 0.5) * uGrain;
-      col += grain;
-
-      gl_FragColor = vec4(max(col, vec3(0.0)), 1.0);
-    }
-  `,
-};
+export interface LuminanceMetrics {
+  meanLuminance: number;
+  pctClipped98: number;
+}
 
 interface TodConfig {
   elevation: number;
@@ -198,7 +117,7 @@ const TOD_PRESETS: Record<TimeOfDay, TodConfig> = {
     mieDirectionalG: 0.82,
     kelvin: 3800,
     lux: 52000,
-    sunIntensity: 2.35,
+    sunIntensity: 2.25,
     hemiSky: 0x5e90c9,
     hemiGround: 0x141820,
     hemiIntensity: 0.24,
@@ -218,10 +137,10 @@ const TOD_PRESETS: Record<TimeOfDay, TodConfig> = {
     mieDirectionalG: 0.74,
     kelvin: 5800,
     lux: 95000,
-    sunIntensity: 2.1,
+    sunIntensity: 2.0,
     hemiSky: 0x9bc8f5,
     hemiGround: 0x20252c,
-    hemiIntensity: 0.3,
+    hemiIntensity: 0.28,
     fogColor: 0xb8cfe6,
     fogBaseDensity: 0.001,
     tint: [1.0, 1.0, 1.01],
@@ -238,14 +157,14 @@ const TOD_PRESETS: Record<TimeOfDay, TodConfig> = {
     mieDirectionalG: 0.82,
     kelvin: 3300,
     lux: 8500,
-    sunIntensity: 1.35,
-    hemiSky: 0x4b5c8a,
-    hemiGround: 0x241e26,
-    hemiIntensity: 0.42,
-    fogColor: 0x705e6e,
-    fogBaseDensity: 0.0024,
-    tint: [1.02, 0.98, 1.01],
-    emissiveIntensity: 0.85,
+    sunIntensity: 0.95,
+    hemiSky: 0x3b4a76,
+    hemiGround: 0x16131c,
+    hemiIntensity: 0.26,
+    fogColor: 0x4b4254,
+    fogBaseDensity: 0.0019,
+    tint: [1.02, 0.98, 1.02],
+    emissiveIntensity: 1.05,
     starsOpacity: 0.45,
     sunVisible: true,
   },
@@ -271,37 +190,75 @@ const TOD_PRESETS: Record<TimeOfDay, TodConfig> = {
   },
 };
 
+const GRADE_MODE_MAP: Record<ColorGradePreset, number> = {
+  standard: 0,
+  bullitt68: 1,
+  caligold: 2,
+  baynoir: 3,
+};
+
+const LUM_SAMPLE_W = 64;
+const LUM_SAMPLE_H = 36;
+
+interface DisposableNode {
+  dispose?: () => void;
+}
+
 export class RenderPipeline {
-  public readonly renderer: THREE.WebGLRenderer;
+  public readonly renderer: THREE.WebGPURenderer;
   public readonly scene: THREE.Scene;
   public readonly camera: THREE.PerspectiveCamera;
-  public readonly sky: Sky;
+  public readonly sky: SkyMesh;
   public readonly lighting: LightingSystem;
   public readonly sunDirection = new THREE.Vector3();
   public readonly sunColor = new THREE.Color(0xffc88a);
   public readonly isSoftwareGPU: boolean;
 
-  private composer: EffectComposer | null = null;
-  private renderPass: RenderPass | null = null;
-  private gtaoPass: GTAOPass | null = null;
-  private bokehPass: BokehPass | null = null;
-  private bloomPass: UnrealBloomPass | null = null;
-  private lensPass: ShaderPass | null = null;
-  private outputPass: OutputPass | null = null;
-  private smaaPass: SMAAPass | null = null;
-  private fxaaPass: ShaderPass | null = null;
+  public backend: RendererBackend = 'webgl2';
+  public initialized = false;
 
-  private pmrem: THREE.PMREMGenerator;
-  private envRT: THREE.WebGLRenderTarget | null = null;
-  private vehicleCubeRT: THREE.WebGLCubeRenderTarget | null = null;
+  private postPipeline: THREE.RenderPipeline | null = null;
+  private usePostPipeline = false;
+  private postGraphKey = '';
+  private activePostNodes: DisposableNode[] = [];
+  private activeSsrNode: ReturnType<typeof ssr> | null = null;
+
+  // Reusable TSL post-processing uniforms (zero shader recompiles on runtime tweaks!)
+  private readonly uSpeed = uniform(0.0);
+  private readonly uImpact = uniform(0.0);
+  private readonly uTime = uniform(0.0);
+  private readonly uVignette = uniform(0.32);
+  private readonly uGrain = uniform(0.024);
+  private readonly uTint = uniform(new THREE.Vector3(1.03, 1.0, 0.95));
+  private readonly uGradeMode = uniform(0);
+  private readonly uLensActive = uniform(1.0);
+  private readonly uDofFocus = uniform(10.5);
+  private readonly uDofFocalLength = uniform(8.0);
+  private readonly uDofBokehScale = uniform(2.4);
+
+  private pmrem: THREE.PMREMGenerator | null = null;
+  private envRT: THREE.RenderTarget | null = null;
+  private vehicleCubeRT: THREE.CubeRenderTarget | null = null;
   private vehicleCubeCam: THREE.CubeCamera | null = null;
   private probeFrameCounter = 0;
   private lastProbePos = new THREE.Vector3(1e9, 1e9, 1e9);
+
   private stars: THREE.Points;
   private rainMesh: THREE.LineSegments;
   private rainPositions: Float32Array;
   private rainEnabled = false;
   private adaptedExposure = 0.9;
+
+  // Persistent tiny 64x36 2D canvas for zero-stall WebGPU/WebGL2 luminance QA telemetry
+  private readonly lumCanvas: HTMLCanvasElement;
+  private readonly lumCtx: CanvasRenderingContext2D | null;
+  private lastLuminance: LuminanceMetrics = { meanLuminance: 0, pctClipped98: 0 };
+
+  private realHdriCache = new Map<
+    TimeOfDay,
+    { envRT: THREE.RenderTarget; bgTex: THREE.DataTexture }
+  >();
+  private hdriRequestId = 0;
 
   public settings: GraphicsSettings = {
     tod: 'golden',
@@ -313,6 +270,7 @@ export class RenderPipeline {
     colorGrade: 'standard',
     bloom: false,
     gtao: false,
+    ssr: false,
     dof: false,
     focalLengthMm: 28,
     lensFx: false,
@@ -325,7 +283,8 @@ export class RenderPipeline {
   };
 
   private smoothedFrameMs = 16.6;
-  private onEnvironmentChangedCallbacks: Array<(emissiveMult: number, wetness: number) => void> = [];
+  private onEnvironmentChangedCallbacks: Array<(emissiveMult: number, wetness: number) => void> =
+    [];
 
   private static detectSoftwareGPU(): boolean {
     try {
@@ -349,26 +308,33 @@ export class RenderPipeline {
   constructor(canvas: HTMLCanvasElement) {
     this.isSoftwareGPU = RenderPipeline.detectSoftwareGPU();
 
-    this.renderer = new THREE.WebGLRenderer({
+    this.renderer = new THREE.WebGPURenderer({
       canvas,
       antialias: !this.isSoftwareGPU,
+      alpha: false,
       powerPreference: 'high-performance',
       stencil: false,
     });
     this.renderer.info.autoReset = false;
 
     if (this.isSoftwareGPU) {
+      // Safe fast path on software GPUs (headless Chrome SwiftShader) so frames never stall
       this.settings.shadows = 'off';
-      this.settings.renderScale = 0.55;
+      this.settings.renderScale = 0.65;
       this.settings.bloom = false;
+      this.settings.ssr = false;
       this.settings.lensFx = false;
       this.settings.gtao = false;
+      this.settings.dof = false;
+      this.settings.aaMode = 'off';
     } else {
-      // Real hardware GPU: 2048px High CSM shadows, HDR bloom, 4x WebGL2 MSAA, and cinematic lens FX (GTAO opt-in in [G] ENGINE)
+      // Hardware GPU: r187 SunLight 2-cascade CSM, MRT selective bloom, half-res SSR, TSL filmic grade & AgX
       this.settings.shadows = 'high';
       this.settings.gtao = false;
       this.settings.bloom = true;
+      this.settings.ssr = true;
       this.settings.lensFx = true;
+      this.settings.aaMode = 'smaa';
     }
 
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5) * this.settings.renderScale);
@@ -377,7 +343,7 @@ export class RenderPipeline {
     this.renderer.toneMapping = THREE.AgXToneMapping;
     this.renderer.toneMappingExposure = this.settings.exposure;
     this.renderer.shadowMap.enabled = !this.isSoftwareGPU;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     this.scene = new THREE.Scene();
     this.scene.fog = new THREE.FogExp2(0xd9b38c, 0.0014);
@@ -389,16 +355,19 @@ export class RenderPipeline {
       1400
     );
 
-    // Physical Sky Atmosphere (Rayleigh + Mie scattering)
-    this.sky = new Sky();
+    // Physical Sky Atmosphere (Three.js r187 WebGPU/TSL SkyMesh)
+    this.sky = new SkyMesh();
     this.sky.scale.setScalar(2200);
+    this.sky.showSunDisc.value = 0;
+    this.sky.cloudCoverage.value = 0.25;
+    this.sky.cloudDensity.value = 0.35;
     this.scene.add(this.sky);
 
     // Night Star Field Dome
     this.stars = this.createStarField();
     this.scene.add(this.stars);
 
-    // Fast AAA LightingSystem: 2-Split CSM + Analytical SH GI + Pooled Lamps + Sun Lensflare
+    // AAA r187 LightingSystem: SunLight 2-cascade CSM + Analytical SH GI + Pooled Lamps + Sun Glare
     const initShadowSize = this.settings.shadows === 'high' ? 2048 : 1024;
     this.lighting = new LightingSystem(this.scene, this.camera, initShadowSize, this.isSoftwareGPU);
 
@@ -409,12 +378,9 @@ export class RenderPipeline {
     this.rainMesh.visible = false;
     this.scene.add(this.rainMesh);
 
-    this.pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.pmrem.compileEquirectangularShader();
-
-    // Real-time dynamic San Francisco skyscraper/sky reflection probe for hero vehicle paint & smoked glass (hardware GPUs only!)
+    // Real-time dynamic SF skyscraper/sky reflection probe for hero vehicle paint & smoked glass (hardware GPUs only)
     if (!this.isSoftwareGPU) {
-      this.vehicleCubeRT = new THREE.WebGLCubeRenderTarget(128, {
+      this.vehicleCubeRT = new THREE.CubeRenderTarget(128, {
         generateMipmaps: true,
         minFilter: THREE.LinearMipmapLinearFilter,
         type: THREE.HalfFloatType,
@@ -423,72 +389,324 @@ export class RenderPipeline {
       this.scene.add(this.vehicleCubeCam);
     }
 
-    this.applySettings(this.settings);
+    // Persistent 64x36 offscreen 2D canvas for zero-stall luminance/clipping metrics
+    this.lumCanvas = document.createElement('canvas');
+    this.lumCanvas.width = LUM_SAMPLE_W;
+    this.lumCanvas.height = LUM_SAMPLE_H;
+    this.lumCtx = this.lumCanvas.getContext('2d', { willReadFrequently: true });
+
     window.addEventListener('resize', this.handleResize);
   }
 
   /**
-   * Lazily allocates EffectComposer & post-processing passes ONLY when the player enables
-   * Bloom, GTAO, Bokeh DoF, LUTs, Lens FX, or SMAA/FXAA in [G] — zero startup freeze!
+   * Initializes WebGPURenderer (with automatic WebGL2 fallback), wires KTX2/asset loaders,
+   * sets up PMREMGenerator + TSL RenderPipeline, and builds initial atmosphere/IBL.
+   * Must be awaited before starting the animation loop!
    */
-  private ensureComposer(): void {
-    if (this.composer) return;
-    const width = window.innerWidth;
-    const height = window.innerHeight;
-    const hdrTarget = new THREE.WebGLRenderTarget(width, height, {
-      type: THREE.HalfFloatType,
-      samples: this.isSoftwareGPU ? 0 : 4,
-    });
-    this.composer = new EffectComposer(this.renderer, hdrTarget);
+  public async init(): Promise<RendererBackend> {
+    if (this.initialized) return this.backend;
 
-    this.renderPass = new RenderPass(this.scene, this.camera);
-    this.composer.addPass(this.renderPass);
+    await this.renderer.init();
 
-    this.bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(Math.max(1, Math.floor(width / 2)), Math.max(1, Math.floor(height / 2))),
-      0.11,
-      0.32,
-      1.45
-    );
-    this.bloomPass.enabled = this.settings.bloom;
-    this.composer.addPass(this.bloomPass);
+    const backendObj = this.renderer.backend as {
+      isWebGPUBackend?: boolean;
+      isWebGLBackend?: boolean;
+    };
+    this.backend = backendObj?.isWebGPUBackend ? 'webgpu' : 'webgl2';
 
-    this.lensPass = new ShaderPass(CinematicLensShader);
-    this.lensPass.uniforms['uResolution'].value.set(width, height);
-    this.lensPass.enabled = this.settings.lensFx || this.settings.colorGrade !== 'standard';
-    this.composer.addPass(this.lensPass);
+    initAssetLoaders(this.renderer);
 
-    this.outputPass = new OutputPass();
-    this.composer.addPass(this.outputPass);
+    this.pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.pmrem.compileEquirectangularShader();
 
-    this.fxaaPass = new ShaderPass(FXAAShader);
-    const pr = Math.min(window.devicePixelRatio, 1.5) * this.settings.renderScale;
-    this.fxaaPass.uniforms['resolution'].value.set(1 / (width * pr), 1 / (height * pr));
-    this.fxaaPass.enabled = this.settings.aaMode === 'fxaa';
-    this.composer.addPass(this.fxaaPass);
+    this.postPipeline = new THREE.RenderPipeline(this.renderer);
+    this.initialized = true;
+
+    this.applySettings(this.settings);
+    return this.backend;
   }
 
-  private ensureOptionalHeavyPass(kind: 'gtao' | 'dof' | 'smaa'): void {
-    this.ensureComposer();
-    const width = window.innerWidth;
-    const height = window.innerHeight;
-    if (kind === 'gtao' && !this.gtaoPass) {
-      this.gtaoPass = new GTAOPass(this.scene, this.camera, width, height);
-      this.gtaoPass.output = GTAOPass.OUTPUT.Default;
-      this.gtaoPass.blendIntensity = 0.62;
-      this.gtaoPass.updateGtaoMaterial({ radius: 0.42, distanceExponent: 1.5, thickness: 1.1, samples: 12 });
-      this.composer!.insertPass(this.gtaoPass, 1);
-    } else if (kind === 'dof' && !this.bokehPass) {
-      this.bokehPass = new BokehPass(this.scene, this.camera, {
-        focus: 10.5,
-        aperture: 0.00018,
-        maxblur: 0.007,
-      });
-      this.composer!.insertPass(this.bokehPass, 1);
-    } else if (kind === 'smaa' && !this.smaaPass) {
-      this.smaaPass = new SMAAPass();
-      this.composer!.addPass(this.smaaPass);
+  private disposePostGraph(): void {
+    for (const n of this.activePostNodes) {
+      if (typeof n.dispose === 'function') {
+        n.dispose();
+      }
     }
+    this.activePostNodes.length = 0;
+    this.activeSsrNode = null;
+    this.postGraphKey = '';
+  }
+
+  /**
+   * Builds (or updates) the r187 TSL THREE.RenderPipeline post-processing node graph:
+   * - Single-pass MRT ({ output, emissive, normalView, metalrough [, velocity] })
+   * - Half-res GTAONode wired via builtinAOContext (darkens indirect lighting only)
+   * - Half-res SSRNode ({ reflectNonMetals: true }) for wet roads & glass
+   * - Selective half-res BloomNode on MRT `emissive` only (sky/sun NEVER whiteout)
+   * - Optional DepthOfFieldNode
+   * - TSL filmic color grading (standard / bullitt68 / caligold / baynoir), speed radial blur,
+   *   subtle chromatic aberration, vignette & fine film grain
+   * - TRAA / SMAA / FXAA + AgX tone mapping
+   */
+  private rebuildPostGraph(): void {
+    if (!this.initialized || !this.postPipeline) return;
+
+    const useBloom = this.settings.bloom;
+    const useGtao = this.settings.gtao;
+    const useSsr = Boolean(this.settings.ssr) && !this.isSoftwareGPU;
+    const useDof = this.settings.dof;
+    const useLens = this.settings.lensFx || this.settings.colorGrade !== 'standard';
+    const aaMode = this.settings.aaMode;
+
+    const needsPost =
+      useBloom || useGtao || useSsr || useDof || useLens || aaMode !== 'off';
+
+    if (!needsPost) {
+      this.usePostPipeline = false;
+      this.disposePostGraph();
+      return;
+    }
+
+    const key = `${useBloom}|${useGtao}|${useSsr}|${useDof}|${useLens}|${aaMode}`;
+    if (this.usePostPipeline && this.postGraphKey === key) {
+      return;
+    }
+
+    this.disposePostGraph();
+    this.postGraphKey = key;
+    this.usePostPipeline = true;
+
+    const scenePass = pass(this.scene, this.camera);
+    this.activePostNodes.push(scenePass);
+
+    // Single-pass MRT: output, emissive (selective bloom), normalView + metalrough (SSR)
+    const mrtTargets: Record<string, ReturnType<typeof vec2> | typeof output | typeof emissive | typeof normalView | typeof velocity> = {
+      output,
+      emissive,
+      normalView,
+      metalrough: vec2(metalness, roughness),
+    };
+    if (aaMode === 'traa') {
+      mrtTargets.velocity = velocity;
+    }
+    scenePass.setMRT(mrt(mrtTargets));
+
+    // Half-res GTAO wired via builtinAOContext so AO darkens indirect lighting only
+    if (useGtao) {
+      const prePass = pass(this.scene, this.camera);
+      prePass.setMRT(mrt({ output: normalView }));
+      const preNormal = prePass.getTextureNode('output');
+      const preDepth = prePass.getTextureNode('depth');
+
+      const aoPass = ao(preDepth, preNormal, this.camera);
+      aoPass.resolutionScale = 0.5;
+      aoPass.samples.value = 12;
+      aoPass.radius.value = 0.45;
+      aoPass.thickness.value = 1.1;
+      aoPass.scale.value = 1.05;
+
+      scenePass.contextNode = builtinAOContext(aoPass.getTextureNode().sample(screenUV).r);
+      this.activePostNodes.push(prePass, aoPass);
+    }
+
+    const scenePassColor = scenePass.getTextureNode('output');
+    let colorNode: THREE.Node<'vec4'> = scenePassColor;
+
+    // Half-res SSR for wet roads, puddles, car clearcoat & smoked glass
+    if (useSsr) {
+      const scenePassDepth = scenePass.getTextureNode('depth');
+      const scenePassNormal = scenePass.getTextureNode('normalView');
+      const scenePassMetalRough = scenePass.getTextureNode('metalrough');
+
+      // Non-PBR materials leave Roughness at 0.0 -> gate with step(0.001, r) so only real PBR surfaces reflect
+      const isPbr = step(0.001, scenePassMetalRough.g);
+      const dielectricGloss = smoothstep(0.42, 0.04, scenePassMetalRough.g);
+      const ssrReflectivity = max(
+        scenePassMetalRough.r,
+        dielectricGloss.mul(0.28)
+      ).mul(isPbr);
+
+      const ssrPass = ssr(
+        scenePassColor,
+        scenePassDepth,
+        scenePassNormal as unknown as THREE.Node<'vec3'>,
+        {
+          camera: this.camera,
+          metalnessNode: ssrReflectivity,
+          roughnessNode: scenePassMetalRough.g,
+          reflectNonMetals: true,
+          stochastic: false,
+        }
+      );
+      ssrPass.resolutionScale = 0.5;
+      ssrPass.maxDistance.value = 40;
+      ssrPass.thickness.value = 0.28;
+      ssrPass.quality.value = 0.45;
+      ssrPass.intensity.value = this.computeSsrIntensity();
+
+      this.activeSsrNode = ssrPass;
+      this.activePostNodes.push(ssrPass);
+
+      const ssrTex = ssrPass.getTextureNode();
+      colorNode = vec4(colorNode.rgb.add(ssrTex.rgb), colorNode.a);
+    }
+
+    // Selective Bloom on MRT `emissive` buffer ONLY — sky/sun/buildings never whiteout!
+    if (useBloom) {
+      const emissiveTex = scenePass.getTextureNode('emissive');
+      const bloomPass = bloom(emissiveTex, 0.28, 0.36, 0.2);
+      bloomPass.setResolutionScale(0.5);
+      this.activePostNodes.push(bloomPass);
+      colorNode = vec4(colorNode.rgb.add(bloomPass.rgb), colorNode.a);
+    }
+
+    // Physical Depth-of-Field
+    if (useDof) {
+      const viewZ = scenePass.getViewZNode();
+      const dofPass = dof(
+        colorNode,
+        viewZ,
+        this.uDofFocus,
+        this.uDofFocalLength,
+        this.uDofBokehScale
+      );
+      this.activePostNodes.push(dofPass);
+      colorNode = dofPass as unknown as THREE.Node<'vec4'>;
+    }
+
+    // TSL Filmic Color Grading, Speed Radial Motion Blur, Subtle CA, Vignette & Fine Film Grain
+    if (useLens) {
+      const sourceTex = convertToTexture(colorNode);
+      this.activePostNodes.push(sourceTex);
+      colorNode = this.createCinematicGradeNode(sourceTex);
+    }
+
+    // Anti-Aliasing + Output Color Transform (AgX / ACES / Reinhard + sRGB)
+    if (aaMode === 'traa') {
+      const scenePassDepth = scenePass.getTextureNode('depth');
+      const velTex = scenePass.getTextureNode('velocity');
+      const traaPass = traa(colorNode, scenePassDepth, velTex, this.camera);
+      this.activePostNodes.push(traaPass);
+      this.postPipeline.outputColorTransform = true;
+      this.postPipeline.outputNode = traaPass;
+    } else if (aaMode === 'smaa') {
+      // SMAA runs in linear space before sRGB/tone mapping transform
+      const smaaPass = smaa(colorNode);
+      this.activePostNodes.push(smaaPass);
+      this.postPipeline.outputColorTransform = true;
+      this.postPipeline.outputNode = smaaPass;
+    } else if (aaMode === 'fxaa') {
+      // FXAA expects tone-mapped sRGB input
+      const outputNode = renderOutput(colorNode);
+      const fxaaPass = fxaa(outputNode);
+      this.activePostNodes.push(fxaaPass);
+      this.postPipeline.outputColorTransform = false;
+      this.postPipeline.outputNode = fxaaPass;
+    } else {
+      this.postPipeline.outputColorTransform = true;
+      this.postPipeline.outputNode = colorNode;
+    }
+
+    this.postPipeline.needsUpdate = true;
+  }
+
+  private computeSsrIntensity(): number {
+    if (this.settings.weather === 'rain') return 0.68;
+    if (this.settings.weather === 'foggy') return 0.42;
+    return 0.28;
+  }
+
+  private createCinematicGradeNode(
+    sourceTex: ReturnType<typeof convertToTexture>
+  ): THREE.Node<'vec4'> {
+    const uSpeed = this.uSpeed;
+    const uImpact = this.uImpact;
+    const uTime = this.uTime;
+    const uVignette = this.uVignette;
+    const uGrain = this.uGrain;
+    const uTint = this.uTint;
+    const uGradeMode = this.uGradeMode;
+    const uLensActive = this.uLensActive;
+
+    const hash12 = Fn(([p]: [THREE.Node<'vec2'>]) => {
+      const p3 = fract(vec3(p.x, p.y, p.x).mul(0.1031)).toVar();
+      p3.addAssign(dot(p3, p3.yzx.add(33.33)));
+      return fract(p3.x.add(p3.y).mul(p3.z));
+    });
+
+    const cinematicPass = Fn(() => {
+      const baseUv = uv();
+      const center = vec2(0.5, 0.48);
+      const dir = baseUv.sub(center);
+      const dist = length(dir);
+
+      const col = sourceTex.sample(baseUv).rgb.toVar();
+
+      // Speed-reactive radial motion blur (active only when lensFx is enabled & car is fast)
+      const blurAmt = clamp(uSpeed.mul(0.011), 0.0, 0.015)
+        .mul(smoothstep(0.18, 0.85, dist))
+        .mul(uLensActive);
+
+      If(blurAmt.greaterThan(0.0005), () => {
+        const acc = col.mul(0.4).toVar();
+        acc.addAssign(sourceTex.sample(baseUv.sub(dir.mul(blurAmt.mul(0.45)))).rgb.mul(0.25));
+        acc.addAssign(sourceTex.sample(baseUv.sub(dir.mul(blurAmt.mul(0.9)))).rgb.mul(0.2));
+        acc.addAssign(sourceTex.sample(baseUv.sub(dir.mul(blurAmt.mul(1.4)))).rgb.mul(0.15));
+        col.assign(acc);
+      });
+
+      // Subtle Chromatic Aberration (amplified on high speed & collision impact)
+      const ca = float(0.0007)
+        .add(uSpeed.mul(0.0016))
+        .add(uImpact.mul(0.0085))
+        .mul(smoothstep(0.25, 0.9, dist))
+        .mul(uLensActive);
+
+      If(ca.greaterThan(0.0003), () => {
+        const rSample = sourceTex.sample(baseUv.add(dir.mul(ca))).r;
+        const bSample = sourceTex.sample(baseUv.sub(dir.mul(ca))).b;
+        col.r.assign(mix(col.r, rSample, 0.65));
+        col.b.assign(mix(col.b, bSample, 0.65));
+      });
+
+      // White balance tint
+      col.mulAssign(mix(vec3(1.0, 1.0, 1.0), uTint, uLensActive));
+
+      // Filmic Color Grading LUTs: 0=standard, 1=bullitt68, 2=caligold, 3=baynoir
+      const lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      If(uGradeMode.greaterThan(0.5).and(uGradeMode.lessThan(1.5)), () => {
+        // Bullitt '68 Film LUT: cool cyan shadows, warm tungsten highlights
+        const shadows = vec3(0.92, 0.99, 1.04);
+        const highs = vec3(1.08, 1.01, 0.91);
+        col.mulAssign(mix(shadows, highs, smoothstep(0.15, 0.8, lum)));
+        col.assign(mix(vec3(lum), col, 1.08));
+      })
+        .ElseIf(uGradeMode.greaterThan(1.5).and(uGradeMode.lessThan(2.5)), () => {
+          // California Gold LUT: warm amber sunlight & lifted golden midtones
+          col.mulAssign(vec3(1.08, 1.02, 0.88));
+          col.assign(mix(vec3(lum), col, 1.16));
+        })
+        .ElseIf(uGradeMode.greaterThan(2.5), () => {
+          // Bay Noir LUT: moody desaturated steel-blue shadows + crimson/amber accents
+          const mono = vec3(lum).mul(vec3(0.92, 0.96, 1.06));
+          const hotMask = smoothstep(0.35, 0.85, col.r.sub(max(col.g, col.b).mul(0.65)));
+          col.assign(mix(mono, col.mul(1.14), float(0.25).add(hotMask.mul(0.75))));
+        });
+
+      // Subtle cinema vignette
+      const vig = smoothstep(0.95, 0.34, dist);
+      const vigFactor = mix(float(1.0).sub(uVignette.mul(uLensActive)), float(1.0), vig);
+      col.mulAssign(vigFactor);
+
+      // Fine procedural film grain
+      const grainSeed = baseUv.mul(800.0).add(fract(uTime).mul(71.0));
+      const grain = hash12(grainSeed).sub(0.5).mul(uGrain).mul(uLensActive);
+      col.addAssign(grain);
+
+      return vec4(max(col, vec3(0.0)), 1.0);
+    });
+
+    return cinematicPass();
   }
 
   public get hemiLight(): THREE.HemisphereLight {
@@ -512,9 +730,9 @@ export class RenderPipeline {
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    const mat = new THREE.PointsMaterial({
+    const mat = new THREE.PointsNodeMaterial({
       color: 0xdbeafe,
-      size: 2.6,
+      size: 2.2,
       sizeAttenuation: true,
       transparent: true,
       opacity: 0,
@@ -540,7 +758,7 @@ export class RenderPipeline {
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    const mat = new THREE.LineBasicMaterial({
+    const mat = new THREE.LineBasicNodeMaterial({
       color: 0xb8d4f0,
       transparent: true,
       opacity: 0.36,
@@ -568,68 +786,57 @@ export class RenderPipeline {
     this.adaptedExposure = this.settings.exposure;
     this.renderer.toneMappingExposure = this.settings.exposure;
 
-    // Post-Processing Passes (lazily constructed ONLY when turned on!)
-    const needsPost =
-      this.settings.bloom ||
-      this.settings.gtao ||
-      this.settings.dof ||
-      this.settings.lensFx ||
-      this.settings.colorGrade !== 'standard' ||
-      this.settings.aaMode !== 'off';
+    // Update TSL post-processing uniforms
+    this.uGradeMode.value = GRADE_MODE_MAP[this.settings.colorGrade];
+    this.uLensActive.value = this.settings.lensFx ? 1.0 : 0.0;
+    this.uDofFocalLength.value = THREE.MathUtils.clamp(
+      (this.settings.focalLengthMm / 35) * 8.0,
+      4.0,
+      24.0
+    );
 
-    if (needsPost) {
-      this.ensureComposer();
-      if (this.settings.gtao) this.ensureOptionalHeavyPass('gtao');
-      if (this.settings.dof) this.ensureOptionalHeavyPass('dof');
-      if (this.settings.aaMode === 'smaa') this.ensureOptionalHeavyPass('smaa');
+    if (this.initialized) {
+      this.rebuildPostGraph();
+    }
+    if (this.activeSsrNode) {
+      this.activeSsrNode.intensity.value = this.computeSsrIntensity();
     }
 
-    if (this.bloomPass) this.bloomPass.enabled = this.settings.bloom;
-    if (this.gtaoPass) this.gtaoPass.enabled = this.settings.gtao;
-    if (this.bokehPass) this.bokehPass.enabled = this.settings.dof;
-    if (this.lensPass) {
-      this.lensPass.enabled = this.settings.lensFx || this.settings.colorGrade !== 'standard';
-      const gradeMap: Record<ColorGradePreset, number> = {
-        standard: 0,
-        bullitt68: 1,
-        caligold: 2,
-        baynoir: 3,
-      };
-      this.lensPass.uniforms['uGradeMode'].value = gradeMap[this.settings.colorGrade];
-    }
-    if (this.smaaPass) this.smaaPass.enabled = this.settings.aaMode === 'smaa';
-    if (this.fxaaPass) this.fxaaPass.enabled = this.settings.aaMode === 'fxaa';
-
-    // Shadows (CSM)
+    // Shadows (r187 SunLight 2-cascade CSM)
     if (partial.shadows !== undefined && partial.shadows !== prevShadows) {
-      this.renderer.shadowMap.enabled = this.settings.shadows !== 'off';
+      const enabled = this.settings.shadows !== 'off' && !this.isSoftwareGPU;
+      this.renderer.shadowMap.enabled = enabled;
       this.lighting.setShadowQuality(this.settings.shadows);
     }
 
-    // Atmosphere, Sky & IBL
+    // Atmosphere, SkyMesh & Lighting
     const preset = TOD_PRESETS[this.settings.tod];
-    const skyUniforms = this.sky.material.uniforms;
-    skyUniforms['turbidity'].value = preset.turbidity;
-    skyUniforms['rayleigh'].value = preset.rayleigh;
-    skyUniforms['mieCoefficient'].value = preset.mieCoefficient;
-    skyUniforms['mieDirectionalG'].value = preset.mieDirectionalG;
+    this.sky.turbidity.value = preset.turbidity;
+    this.sky.rayleigh.value = preset.rayleigh;
+    this.sky.mieCoefficient.value = preset.mieCoefficient;
+    this.sky.mieDirectionalG.value = preset.mieDirectionalG;
 
     const phi = THREE.MathUtils.degToRad(90 - preset.elevation);
     const theta = THREE.MathUtils.degToRad(preset.azimuth);
     this.sunDirection.setFromSphericalCoords(1, phi, theta);
-    skyUniforms['sunPosition'].value.copy(this.sunDirection);
+    this.sky.sunPosition.value.copy(this.sunDirection);
 
     if (this.settings.tod === 'night') {
       this.sunDirection.set(-0.4, 0.72, -0.56).normalize();
     }
 
-    this.sunColor.copy(kelvinToColor(preset.kelvin));
+    kelvinToColor(preset.kelvin, this.sunColor);
     const weatherSunMult =
       this.settings.weather === 'rain' ? 0.55 : this.settings.weather === 'foggy' ? 0.75 : 1.0;
+    const weatherHemiMult =
+      this.settings.weather === 'rain' ? 0.68 : this.settings.weather === 'foggy' ? 0.85 : 1.0;
 
     this.lighting.setGIEnabled(this.settings.giProbes);
     this.lighting.setPracticalLightsEnabled(this.settings.practicalLights, preset.emissiveIntensity);
-    this.lighting.setLensflareEnabled(this.settings.lensflare, preset.sunVisible && this.settings.weather === 'clear');
+    this.lighting.setLensflareEnabled(
+      this.settings.lensflare,
+      preset.sunVisible && this.settings.weather === 'clear'
+    );
     this.lighting.configureAtmosphere({
       sunDir: this.sunDirection,
       kelvin: preset.kelvin,
@@ -637,33 +844,42 @@ export class RenderPipeline {
       lux: Math.round(preset.lux * weatherSunMult),
       hemiSky: preset.hemiSky,
       hemiGround: preset.hemiGround,
-      hemiIntensity: preset.hemiIntensity,
+      hemiIntensity: preset.hemiIntensity * weatherHemiMult,
       emissiveMult: preset.emissiveIntensity,
       sunVisible: preset.sunVisible && this.settings.weather === 'clear',
     });
 
-    // Fog density combined with weather preset
+    // Fog density & TOD-aware rain storm fog color (never wash dusk/night out with daytime grey!)
     const fogMult =
-      this.settings.weather === 'foggy' ? 2.4 : this.settings.weather === 'rain' ? 1.65 : 1.0;
+      this.settings.weather === 'foggy' ? 2.2 : this.settings.weather === 'rain' ? 1.45 : 1.0;
     const sliderFactor = this.settings.fogDensity / 28;
     const fog = this.scene.fog as THREE.FogExp2;
-    fog.color.setHex(
-      this.settings.weather === 'rain' && this.settings.tod !== 'night'
-        ? 0x7b8896
-        : preset.fogColor
-    );
+    let fogHex = preset.fogColor;
+    if (this.settings.weather === 'rain') {
+      fogHex =
+        this.settings.tod === 'night'
+          ? 0x0d1320
+          : this.settings.tod === 'dusk'
+            ? 0x2a3144
+            : this.settings.tod === 'golden'
+              ? 0x5a626e
+              : 0x6b7785;
+    }
+    fog.color.setHex(fogHex);
     fog.density = preset.fogBaseDensity * fogMult * sliderFactor;
 
-    (this.stars.material as THREE.PointsMaterial).opacity = preset.starsOpacity;
-    if (this.lensPass) {
-      this.lensPass.uniforms['uTint'].value.set(...preset.tint);
-    }
+    (this.stars.material as THREE.PointsNodeMaterial).opacity = preset.starsOpacity;
+    this.uTint.value.set(preset.tint[0], preset.tint[1], preset.tint[2]);
 
     this.rainEnabled = this.settings.weather === 'rain';
     this.rainMesh.visible = this.rainEnabled;
 
-    if (!this.envRT || prevTod !== this.settings.tod) {
-      this.rebuildEnvironmentIBL();
+    if (this.initialized) {
+      if (!this.envRT || prevTod !== this.settings.tod) {
+        this.rebuildEnvironmentIBL();
+      } else {
+        this.syncEnvironmentIntensities();
+      }
     }
 
     if (partial.renderScale !== undefined && partial.renderScale !== prevScale) {
@@ -677,14 +893,39 @@ export class RenderPipeline {
     }
   }
 
-  private realHdriCache = new Map<TimeOfDay, { envRT: THREE.WebGLRenderTarget; bgTex: THREE.DataTexture }>();
-  private hdriRequestId = 0;
+  private syncEnvironmentIntensities(): void {
+    const tod = this.settings.tod;
+    const weatherEnvMult =
+      this.settings.weather === 'rain' ? 0.62 : this.settings.weather === 'foggy' ? 0.8 : 1.0;
+    const weatherBgMult =
+      this.settings.weather === 'rain' ? 0.56 : this.settings.weather === 'foggy' ? 0.78 : 1.0;
+
+    const usingRealHdri = this.scene.background instanceof THREE.Texture;
+    if (usingRealHdri) {
+      const baseEnv = tod === 'night' ? 0.24 : tod === 'dusk' ? 0.3 : 0.48;
+      const baseBg = tod === 'night' ? 0.3 : tod === 'dusk' ? 0.42 : 0.72;
+      this.scene.environmentIntensity = baseEnv * weatherEnvMult;
+      this.scene.backgroundIntensity = baseBg * weatherBgMult;
+    } else {
+      const baseEnv = tod === 'night' ? 0.32 : tod === 'dusk' ? 0.44 : 0.75;
+      this.scene.environmentIntensity = baseEnv * weatherEnvMult;
+      if (this.settings.weather === 'rain') {
+        const fog = this.scene.fog as THREE.FogExp2;
+        this.scene.background = fog.color;
+        this.sky.visible = false;
+      } else {
+        this.scene.background = null;
+        this.sky.visible = true;
+      }
+    }
+  }
 
   /**
    * Builds an instant 2ms fallback IBL on Frame 0, then asynchronously upgrades both
-   * scene.environment AND scene.background to a real 16-bit unclipped CC0 Poly Haven San Francisco HDRI!
+   * scene.environment AND scene.background to a real 16-bit unclipped CC0 Poly Haven San Francisco HDRI.
    */
   private rebuildEnvironmentIBL(): void {
+    if (!this.pmrem) return;
     const tod = this.settings.tod;
     const reqId = ++this.hdriRequestId;
 
@@ -708,8 +949,8 @@ export class RenderPipeline {
       skyGrad.addColorStop(0.5, '#1b2b44');
       skyGrad.addColorStop(1.0, '#07090d');
     } else if (tod === 'dusk') {
-      skyGrad.addColorStop(0.0, '#1e2c54');
-      skyGrad.addColorStop(0.49, '#f29f6d');
+      skyGrad.addColorStop(0.0, '#141d38');
+      skyGrad.addColorStop(0.49, '#8c5e56');
       skyGrad.addColorStop(1.0, '#0a0c10');
     } else if (tod === 'noon') {
       skyGrad.addColorStop(0.0, '#2e74c4');
@@ -731,12 +972,14 @@ export class RenderPipeline {
     }
     this.envRT = this.pmrem.fromEquirectangular(eqTex);
     this.scene.environment = this.envRT.texture;
-    this.scene.environmentIntensity = tod === 'night' ? 0.65 : 1.15;
+    this.scene.background = null;
+    this.syncEnvironmentIntensities();
     eqTex.dispose();
 
     // 3. Stream real 16-bit unclipped Poly Haven San Francisco HDRI asynchronously
     loadRealHDRITexture(tod)
       .then((hdrTex) => {
+        if (!this.pmrem) return;
         const compiledRT = this.pmrem.fromEquirectangular(hdrTex);
         this.realHdriCache.set(tod, { envRT: compiledRT, bgTex: hdrTex });
         if (this.hdriRequestId === reqId && this.settings.tod === tod) {
@@ -750,15 +993,13 @@ export class RenderPipeline {
 
   private applyRealHDRI(
     tod: TimeOfDay,
-    envRT: THREE.WebGLRenderTarget,
+    envRT: THREE.RenderTarget,
     bgTex: THREE.DataTexture
   ): void {
     this.scene.environment = envRT.texture;
-    // Calibrated IBL fill: vivid car reflections without blowing out highlights or sky!
-    this.scene.environmentIntensity = tod === 'night' ? 0.28 : tod === 'dusk' ? 0.42 : 0.52;
     this.scene.background = bgTex;
     this.scene.backgroundBlurriness = 0.012;
-    this.scene.backgroundIntensity = tod === 'night' ? 0.34 : tod === 'dusk' ? 0.58 : 0.76;
+    this.syncEnvironmentIntensities();
     // Align dramatic sunset clouds & warm glow directly behind the Golden Gate Bridge horizon
     const rotY = tod === 'golden' ? 1.55 : 0.6;
     this.scene.backgroundRotation.set(0, rotY, 0);
@@ -777,11 +1018,19 @@ export class RenderPipeline {
   ): void {
     this.lighting.update(dt, targetPos, this.sunDirection);
 
-    // Real-time dynamic CubeCamera reflection probe around hero vehicle (real San Francisco skyscrapers & sunset gliding across paint & glass!)
-    if (!this.isSoftwareGPU && this.vehicleCubeCam && this.vehicleCubeRT && heroCarRoot) {
+    // Real-time dynamic CubeCamera reflection probe around hero vehicle (hardware GPUs only)
+    if (
+      this.initialized &&
+      !this.isSoftwareGPU &&
+      this.vehicleCubeCam &&
+      this.vehicleCubeRT &&
+      heroCarRoot
+    ) {
       this.probeFrameCounter++;
       const movedFar = this.lastProbePos.distanceToSquared(targetPos) > 12;
-      const shouldCapture = this.probeFrameCounter <= 2 || (this.probeFrameCounter % 12 === 0 && (movedFar || speedNorm > 0.05));
+      const shouldCapture =
+        this.probeFrameCounter <= 2 ||
+        (this.probeFrameCounter % 12 === 0 && (movedFar || speedNorm > 0.05));
       if (shouldCapture) {
         const prevShadow = this.renderer.shadowMap.enabled;
         this.renderer.shadowMap.enabled = false;
@@ -792,26 +1041,31 @@ export class RenderPipeline {
         this.renderer.shadowMap.enabled = prevShadow;
         this.lastProbePos.copy(targetPos);
       }
-      // Bind live cubemap texture to hero car reflective materials (handles async GLB mount cleanly!)
+
+      // Bind live cubemap texture to hero car reflective materials (supports both MeshPhysicalMaterial & MeshPhysicalNodeMaterial)
       const cubeTex = this.vehicleCubeRT.texture;
       heroCarRoot.traverse((obj) => {
         if (!(obj instanceof THREE.Mesh)) return;
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
         for (const m of mats) {
+          const mat = m as THREE.Material & {
+            isMeshPhysicalMaterial?: boolean;
+            envMap?: THREE.Texture | null;
+          };
           if (
-            (m instanceof THREE.MeshPhysicalMaterial || m.userData?.useDynamicProbe) &&
-            m.envMap !== cubeTex
+            (mat.isMeshPhysicalMaterial || mat.userData?.useDynamicProbe) &&
+            mat.envMap !== cubeTex
           ) {
-            m.envMap = cubeTex;
-            m.needsUpdate = true;
+            mat.envMap = cubeTex;
+            mat.needsUpdate = true;
           }
         }
       });
     }
 
-    // Physical Auto-Exposure / Eye Adaptation (EV100) driven by live BVH Sun-Ray Occlusion Query!
+    // Physical Auto-Exposure / Eye Adaptation (EV100) driven by live BVH Sun-Ray Occlusion Query
     if (this.settings.autoExposure) {
-      const targetExp = this.settings.exposure * (bvhInShadow ? 1.05 : 0.94);
+      const targetExp = this.settings.exposure * (bvhInShadow ? 1.04 : 0.94);
       this.adaptedExposure = THREE.MathUtils.lerp(
         this.adaptedExposure,
         targetExp,
@@ -820,23 +1074,20 @@ export class RenderPipeline {
       this.renderer.toneMappingExposure = this.adaptedExposure;
     }
 
-    // Update Bokeh Depth-of-Field physical focus distance to hero vehicle
-    if (this.settings.dof && this.bokehPass) {
+    // Update Depth-of-Field physical focus distance to hero vehicle
+    if (this.settings.dof) {
       const dist = this.camera.position.distanceTo(targetPos);
-      const uniforms = this.bokehPass.uniforms as Record<string, { value: number }>;
-      uniforms['focus'].value = THREE.MathUtils.clamp(dist, 3, 60);
+      this.uDofFocus.value = THREE.MathUtils.clamp(dist, 3, 60);
     }
 
-    // Update lens shader uniforms if active
-    if (this.lensPass && this.lensPass.enabled) {
-      this.lensPass.uniforms['uSpeed'].value = THREE.MathUtils.lerp(
-        this.lensPass.uniforms['uSpeed'].value,
-        speedNorm,
-        Math.min(1, dt * 8)
-      );
-      this.lensPass.uniforms['uImpact'].value = impactAmount;
-      this.lensPass.uniforms['uTime'].value += dt;
-    }
+    // Update TSL cinematic lens uniforms
+    this.uSpeed.value = THREE.MathUtils.lerp(
+      this.uSpeed.value,
+      speedNorm,
+      Math.min(1, dt * 8)
+    );
+    this.uImpact.value = impactAmount;
+    this.uTime.value += dt;
 
     // Update rain streaks around player
     if (this.rainEnabled) {
@@ -862,31 +1113,75 @@ export class RenderPipeline {
     }
   }
 
+  /**
+   * Samples mean Rec. 709 luminance and % of clipped highlights (>= 0.98) using a tiny
+   * 64x36 2D canvas draw of the renderer canvas — zero WebGL readPixels stall, works on WebGPU & WebGL2!
+   */
+  public sampleLuminance(): LuminanceMetrics {
+    const ctx = this.lumCtx;
+    const src = this.renderer.domElement;
+    if (!ctx || !src || src.width === 0 || src.height === 0) {
+      return this.lastLuminance;
+    }
+    try {
+      ctx.drawImage(src, 0, 0, LUM_SAMPLE_W, LUM_SAMPLE_H);
+      const data = ctx.getImageData(0, 0, LUM_SAMPLE_W, LUM_SAMPLE_H).data;
+      const totalPixels = LUM_SAMPLE_W * LUM_SAMPLE_H;
+      let sumLum = 0;
+      let clipped = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        const r = data[i] / 255;
+        const g = data[i + 1] / 255;
+        const b = data[i + 2] / 255;
+        const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        sumLum += lum;
+        if (lum >= 0.98) {
+          clipped++;
+        }
+      }
+      this.lastLuminance = {
+        meanLuminance: Number((sumLum / totalPixels).toFixed(3)),
+        pctClipped98: Number(((clipped / totalPixels) * 100).toFixed(2)),
+      };
+    } catch {
+      // Preserve last valid sample if canvas is temporarily unavailable
+    }
+    return this.lastLuminance;
+  }
+
+  public getLastLuminance(): LuminanceMetrics {
+    return this.lastLuminance;
+  }
+
   public render(dtMs: number): FrameStats {
+    if (!this.initialized) {
+      return {
+        fps: 0,
+        frameMs: 0,
+        drawCalls: 0,
+        triangles: 0,
+        kelvin: this.lighting.currentKelvin,
+        lux: this.lighting.currentLux,
+        ev100: 0,
+      };
+    }
+
     this.smoothedFrameMs = this.smoothedFrameMs * 0.92 + dtMs * 0.08;
     this.renderer.info.reset();
 
-    const usePost =
-      this.composer !== null &&
-      (this.settings.bloom ||
-        this.settings.gtao ||
-        this.settings.dof ||
-        this.settings.lensFx ||
-        this.settings.colorGrade !== 'standard' ||
-        this.settings.aaMode !== 'off');
-
-    if (usePost) {
-      this.composer!.render();
+    if (this.usePostPipeline && this.postPipeline) {
+      this.postPipeline.render();
     } else {
       this.renderer.render(this.scene, this.camera);
     }
 
     const info = this.renderer.info.render;
+    const drawCalls = typeof info.drawCalls === 'number' ? info.drawCalls : info.calls;
     const ev100 = Math.log2(Math.max(1, this.lighting.currentLux) / 2.5);
     return {
       fps: Math.round(1000 / Math.max(1, this.smoothedFrameMs)),
       frameMs: Number(this.smoothedFrameMs.toFixed(1)),
-      drawCalls: info.calls,
+      drawCalls,
       triangles: info.triangles,
       kelvin: this.lighting.currentKelvin,
       lux: this.lighting.currentLux,
@@ -905,15 +1200,31 @@ export class RenderPipeline {
     const pr = Math.min(window.devicePixelRatio, 1.5) * scale;
     this.renderer.setPixelRatio(pr);
     this.renderer.setSize(w, h, false);
-    if (this.composer) {
-      this.composer.setPixelRatio(pr);
-      this.composer.setSize(w, h);
-    }
-    if (this.lensPass) {
-      this.lensPass.uniforms['uResolution'].value.set(w, h);
-    }
-    if (this.fxaaPass) {
-      this.fxaaPass.uniforms['resolution'].value.set(1 / (w * pr), 1 / (h * pr));
-    }
   };
+
+  public dispose(): void {
+    window.removeEventListener('resize', this.handleResize);
+    this.disposePostGraph();
+    this.postPipeline?.dispose();
+    this.postPipeline = null;
+    this.envRT?.dispose();
+    this.envRT = null;
+    for (const entry of this.realHdriCache.values()) {
+      entry.envRT.dispose();
+      entry.bgTex.dispose();
+    }
+    this.realHdriCache.clear();
+    this.vehicleCubeRT?.dispose();
+    this.vehicleCubeRT = null;
+    this.pmrem?.dispose();
+    this.pmrem = null;
+    this.sky.geometry.dispose();
+    this.sky.material.dispose();
+    this.stars.geometry.dispose();
+    (this.stars.material as THREE.Material).dispose();
+    this.rainMesh.geometry.dispose();
+    (this.rainMesh.material as THREE.Material).dispose();
+    this.lighting.dispose();
+    this.renderer.dispose();
+  }
 }

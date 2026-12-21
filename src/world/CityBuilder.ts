@@ -1,5 +1,21 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { MeshPhysicalNodeMaterial, MeshStandardNodeMaterial } from 'three/webgpu';
+import {
+  Fn,
+  clamp,
+  cos,
+  materialColor,
+  max,
+  mix,
+  positionGeometry,
+  positionLocal,
+  sin,
+  uniform,
+  varying,
+  vec3,
+  vec4,
+} from 'three/tsl';
 import {
   BAY_SHORELINE_X,
   BLOCK_STRIDE,
@@ -20,7 +36,11 @@ import {
   loadRealPBRSet,
   loadSculptedGLB,
 } from '../engine/RealAssetLoader';
-import { enhanceBuildingWithParallaxInteriorAndAO, enhanceMasonryWithMicroRelief } from '../engine/WeatherMaterials';
+import {
+  CityPBRMaterial,
+  enhanceBuildingWithParallaxInteriorAndAO,
+  enhanceMasonryWithMicroRelief,
+} from '../engine/WeatherMaterials';
 import {
   batchGroupByMaterial,
   createFullGoldenGateBridge,
@@ -31,9 +51,9 @@ import { getContactShadowTexture } from '../gameplay/CarBuilder';
 export interface CityBuildResult {
   group: THREE.Group;
   colliders: BuildingCollider[];
-  roadMaterials: THREE.MeshStandardMaterial[];
-  emissiveMaterials: THREE.MeshStandardMaterial[];
-  streetLampMaterials: THREE.MeshStandardMaterial[];
+  roadMaterials: MeshPhysicalNodeMaterial[];
+  emissiveMaterials: CityPBRMaterial[];
+  streetLampMaterials: CityPBRMaterial[];
   foliageUniforms: Array<{ uTime: { value: number } }>;
 }
 
@@ -68,9 +88,9 @@ function conformPlaneToTerrain(
 export function buildSanFranciscoCity(): CityBuildResult {
   const group = new THREE.Group();
   const colliders: BuildingCollider[] = [];
-  const roadMaterials: THREE.MeshStandardMaterial[] = [];
-  const emissiveMaterials: THREE.MeshStandardMaterial[] = [];
-  const streetLampMaterials: THREE.MeshStandardMaterial[] = [];
+  const roadMaterials: MeshPhysicalNodeMaterial[] = [];
+  const emissiveMaterials: CityPBRMaterial[] = [];
+  const streetLampMaterials: CityPBRMaterial[] = [];
   const foliageUniforms: Array<{ uTime: { value: number } }> = [];
   const rng = seededRng(1968);
 
@@ -98,7 +118,7 @@ export function buildSanFranciscoCity(): CityBuildResult {
   const roadEW = loadRealPBRSet('road', { rotation: Math.PI / 2 });
   const interTex = loadRealPBRSet('asphalt', { repeatX: 1, repeatY: 1 });
 
-  const roadMatNS = new THREE.MeshStandardMaterial({
+  const roadMatNS = new MeshPhysicalNodeMaterial({
     color: 0xb6bdc6,
     map: roadNS.map,
     normalMap: roadNS.normalMap,
@@ -106,10 +126,11 @@ export function buildSanFranciscoCity(): CityBuildResult {
     roughnessMap: roadNS.roughnessMap,
     roughness: 0.84,
     metalness: 0.06,
+    diffuseRoughness: 0.78,
     envMapIntensity: 0.92,
   });
 
-  const roadMatEW = new THREE.MeshStandardMaterial({
+  const roadMatEW = new MeshPhysicalNodeMaterial({
     color: 0xb6bdc6,
     map: roadEW.map,
     normalMap: roadEW.normalMap,
@@ -117,10 +138,11 @@ export function buildSanFranciscoCity(): CityBuildResult {
     roughnessMap: roadEW.roughnessMap,
     roughness: 0.84,
     metalness: 0.06,
+    diffuseRoughness: 0.78,
     envMapIntensity: 0.92,
   });
 
-  const interMat = new THREE.MeshStandardMaterial({
+  const interMat = new MeshPhysicalNodeMaterial({
     color: 0xb2b9c2,
     map: interTex.map,
     normalMap: interTex.normalMap,
@@ -128,6 +150,7 @@ export function buildSanFranciscoCity(): CityBuildResult {
     roughnessMap: interTex.roughnessMap,
     roughness: 0.84,
     metalness: 0.06,
+    diffuseRoughness: 0.78,
     envMapIntensity: 0.92,
   });
   roadMaterials.push(roadMatNS, roadMatEW, interMat);
@@ -254,8 +277,8 @@ export function buildSanFranciscoCity(): CityBuildResult {
   const brickTex = loadRealPBRSet('brick', { repeatX: 2, repeatY: 2 });
   const plasterTex = loadRealPBRSet('plaster', { repeatX: 2, repeatY: 2 });
 
-  const financialMats: THREE.MeshStandardMaterial[] = [
-    new THREE.MeshStandardMaterial({
+  const financialMats: MeshStandardNodeMaterial[] = [
+    new MeshStandardNodeMaterial({
       map: fg1.map,
       normalMap: fg1.normalMap,
       roughnessMap: fg1.roughnessMap,
@@ -267,7 +290,7 @@ export function buildSanFranciscoCity(): CityBuildResult {
       metalness: 0.65,
       envMapIntensity: 1.9,
     }),
-    new THREE.MeshStandardMaterial({
+    new MeshStandardNodeMaterial({
       map: fg3.map,
       normalMap: fg3.normalMap,
       roughnessMap: fg3.roughnessMap,
@@ -276,7 +299,7 @@ export function buildSanFranciscoCity(): CityBuildResult {
       metalness: 0.55,
       envMapIntensity: 1.8,
     }),
-    new THREE.MeshStandardMaterial({
+    new MeshStandardNodeMaterial({
       map: fg2.map,
       normalMap: fg2.normalMap,
       roughnessMap: fg2.roughnessMap,
@@ -289,7 +312,7 @@ export function buildSanFranciscoCity(): CityBuildResult {
       metalness: 0.78,
       envMapIntensity: 2.1,
     }),
-    new THREE.MeshStandardMaterial({
+    new MeshStandardNodeMaterial({
       map: ft2.map,
       normalMap: ft2.normalMap,
       roughnessMap: ft2.roughnessMap,
@@ -302,15 +325,15 @@ export function buildSanFranciscoCity(): CityBuildResult {
   emissiveMaterials.push(financialMats[0], financialMats[2]);
 
   const victorianTints = [0xffffff, 0xf2e4ce, 0xead6c8, 0xdce6ee];
-  const victorianMats: THREE.MeshStandardMaterial[] = victorianTints.map((tint, i) => {
+  const victorianMats: MeshStandardNodeMaterial[] = victorianTints.map((tint, i) => {
     const src = i % 2 === 0 ? ft1 : ft2;
-    const mat = new THREE.MeshStandardMaterial({
+    const mat = new MeshStandardNodeMaterial({
       color: tint,
       map: src.map,
       normalMap: src.normalMap,
       roughnessMap: src.roughnessMap,
       metalnessMap: src.metalnessMap,
-      emissiveMap: src.emissiveMap,
+      ...(src.emissiveMap ? { emissiveMap: src.emissiveMap } : {}),
       emissive: new THREE.Color(0xffe0a8),
       emissiveIntensity: src.emissiveMap ? 0.3 : 0.0,
       roughness: 0.72,
@@ -321,8 +344,8 @@ export function buildSanFranciscoCity(): CityBuildResult {
     return mat;
   });
 
-  const brickMats: THREE.MeshStandardMaterial[] = [
-    new THREE.MeshStandardMaterial({
+  const brickMats: MeshPhysicalNodeMaterial[] = [
+    new MeshPhysicalNodeMaterial({
       map: ft1.map,
       normalMap: ft1.normalMap,
       roughnessMap: ft1.roughnessMap,
@@ -332,22 +355,25 @@ export function buildSanFranciscoCity(): CityBuildResult {
       emissiveIntensity: 0.3,
       roughness: 0.78,
       metalness: 0.14,
+      diffuseRoughness: 0.72,
       envMapIntensity: 1.25,
     }),
-    new THREE.MeshStandardMaterial({
+    new MeshPhysicalNodeMaterial({
       map: brickTex.map,
       normalMap: brickTex.normalMap,
       roughnessMap: brickTex.roughnessMap,
       roughness: 0.88,
       metalness: 0.05,
+      diffuseRoughness: 0.82,
     }),
-    new THREE.MeshStandardMaterial({
+    new MeshPhysicalNodeMaterial({
       map: plasterTex.map,
       normalMap: plasterTex.normalMap,
       roughnessMap: plasterTex.roughnessMap,
       color: 0xd9cbb8,
       roughness: 0.84,
       metalness: 0.05,
+      diffuseRoughness: 0.78,
     }),
   ];
   emissiveMaterials.push(brickMats[0]);
@@ -373,26 +399,27 @@ export function buildSanFranciscoCity(): CityBuildResult {
   });
 
   const graniteTex = loadRealPBRSet('granite', { repeatX: 2, repeatY: 1 });
-  const curbMat = new THREE.MeshStandardMaterial({
+  const curbMat = new MeshPhysicalNodeMaterial({
     map: graniteTex.map,
     normalMap: graniteTex.normalMap,
     roughnessMap: graniteTex.roughnessMap,
     color: 0xd0d4d8,
     roughness: 0.78,
     metalness: 0.08,
+    diffuseRoughness: 0.82,
   });
   enhanceMasonryWithMicroRelief(curbMat, 0.72);
   enhanceMasonryWithMicroRelief(brickMats[1], 0.42);
 
   const treePositions: Array<{ x: number; y: number; z: number; scale: number }> = [];
   const beaconCoords: Array<{ x: number; y: number; z: number }> = [];
-  const buildingBatches = new Map<THREE.MeshStandardMaterial, THREE.BufferGeometry[]>();
+  const buildingBatches = new Map<CityPBRMaterial, THREE.BufferGeometry[]>();
   const roofGeos: THREE.BufferGeometry[] = [];
   const capGeos: THREE.BufferGeometry[] = [];
   const plinthGeos: THREE.BufferGeometry[] = [];
 
   const pushBoxBatch = (
-    mat: THREE.MeshStandardMaterial,
+    mat: CityPBRMaterial,
     w: number,
     h: number,
     d: number,
@@ -501,7 +528,7 @@ export function buildSanFranciscoCity(): CityBuildResult {
 
           const baseY = getTerrainHeight(x, z);
           let bh: number;
-          let mat: THREE.MeshStandardMaterial;
+          let mat: CityPBRMaterial;
 
           if (isFinancial) {
             bh = 36 + rng() * 60;
@@ -827,7 +854,7 @@ function buildTransamericaPyramid(
   cz: number,
   span: number,
   colliders: BuildingCollider[],
-  emissiveMaterials: THREE.MeshStandardMaterial[]
+  emissiveMaterials: CityPBRMaterial[]
 ): void {
   const baseY = getTerrainHeight(cx, cz);
   const pyramidTex = loadRealPBRSet('facade_glass_3', { hasMetal: true, repeatX: 2, repeatY: 6 });
@@ -843,25 +870,22 @@ function buildTransamericaPyramid(
   });
   emissiveMaterials.push(mat);
 
+  const pyramidGroup = new THREE.Group();
   // Tapered 4-sided pyramid shaft
   const shaft = new THREE.Mesh(new THREE.ConeGeometry(span * 0.46, 155, 4), mat);
   shaft.rotation.y = Math.PI / 4;
   shaft.position.set(cx, baseY + 77.5 - 4, cz);
-  shaft.castShadow = true;
-  shaft.receiveShadow = true;
-  group.add(shaft);
+  pyramidGroup.add(shaft);
 
   // Signature twin elevator wings
   const wingGeo = new THREE.BoxGeometry(8, 86, 10);
   const wingL = new THREE.Mesh(wingGeo, mat);
   wingL.position.set(cx - 15, baseY + 43, cz);
-  wingL.castShadow = true;
-  group.add(wingL);
+  pyramidGroup.add(wingL);
 
   const wingR = new THREE.Mesh(wingGeo, mat);
   wingR.position.set(cx + 15, baseY + 43, cz);
-  wingR.castShadow = true;
-  group.add(wingR);
+  pyramidGroup.add(wingR);
 
   // Spire beacon
   const beaconMat = new THREE.MeshStandardMaterial({
@@ -871,7 +895,8 @@ function buildTransamericaPyramid(
   });
   const beacon = new THREE.Mesh(new THREE.SphereGeometry(1.6, 12, 12), beaconMat);
   beacon.position.set(cx, baseY + 153, cz);
-  group.add(beacon);
+  pyramidGroup.add(beacon);
+  group.add(batchGroupByMaterial(pyramidGroup));
 
   const half = span * 0.34;
   colliders.push({
@@ -902,15 +927,15 @@ function buildCoitTowerBlock(
     roughness: 0.78,
     metalness: 0.05,
   });
+  const coitGroup = new THREE.Group();
   const tower = new THREE.Mesh(new THREE.CylinderGeometry(7.2, 8.6, 56, 16), concrete);
   tower.position.set(cx, baseY + 26, cz);
-  tower.castShadow = true;
-  tower.receiveShadow = true;
-  group.add(tower);
+  coitGroup.add(tower);
 
   const lantern = new THREE.Mesh(new THREE.CylinderGeometry(5.2, 6.4, 8, 16), concrete);
   lantern.position.set(cx, baseY + 58, cz);
-  group.add(lantern);
+  coitGroup.add(lantern);
+  group.add(batchGroupByMaterial(coitGroup));
 
   colliders.push({
     minX: cx - 9,
@@ -931,24 +956,23 @@ function buildCoitTowerBlock(
 function buildEmbarcaderoWaterfront(
   group: THREE.Group,
   colliders: BuildingCollider[],
-  emissiveMaterials: THREE.MeshStandardMaterial[]
+  emissiveMaterials: CityPBRMaterial[]
 ): void {
   const seawallMat = new THREE.MeshStandardMaterial({ color: 0x7d8288, roughness: 0.88 });
   const length = CITY_MAX - CITY_MIN + 80;
+  const waterfrontGroup = new THREE.Group();
 
   // Concrete seawall edge along Embarcadero (low enough to jump into the Bay!)
   const seawall = new THREE.Mesh(new THREE.BoxGeometry(2.6, 3.6, length), seawallMat);
   seawall.position.set(BAY_SHORELINE_X - 1.2, -1.4, 0);
-  seawall.receiveShadow = true;
-  group.add(seawall);
+  waterfrontGroup.add(seawall);
 
   // Wooden Piers jutting into SF Bay
   const woodMat = new THREE.MeshStandardMaterial({ color: 0x6b5340, roughness: 0.9 });
   for (const pz of [-170, 0, 170]) {
     const pier = new THREE.Mesh(new THREE.BoxGeometry(44, 1.2, 24), woodMat);
     pier.position.set(BAY_SHORELINE_X + 21, -0.35, pz);
-    pier.receiveShadow = true;
-    group.add(pier);
+    waterfrontGroup.add(pier);
   }
 
   // Ferry Building Clocktower on central pier using real photoscanned sandstone facade
@@ -967,13 +991,11 @@ function buildEmbarcaderoWaterfront(
 
   const terminal = new THREE.Mesh(new THREE.BoxGeometry(16, 16, 72), ferryMat);
   terminal.position.set(BAY_SHORELINE_X + 18, 7.6, 0);
-  terminal.castShadow = true;
-  group.add(terminal);
+  waterfrontGroup.add(terminal);
 
   const clockTower = new THREE.Mesh(new THREE.BoxGeometry(10, 56, 10), ferryMat);
   clockTower.position.set(BAY_SHORELINE_X + 18, 28, 0);
-  clockTower.castShadow = true;
-  group.add(clockTower);
+  waterfrontGroup.add(clockTower);
 
   // Clockface glowing disc
   const clockFace = new THREE.Mesh(
@@ -986,7 +1008,8 @@ function buildEmbarcaderoWaterfront(
   );
   clockFace.position.set(BAY_SHORELINE_X + 12.9, 44, 0);
   clockFace.rotation.y = -Math.PI / 2;
-  group.add(clockFace);
+  waterfrontGroup.add(clockFace);
+  group.add(batchGroupByMaterial(waterfrontGroup));
 
   colliders.push({
     minX: BAY_SHORELINE_X + 10,
@@ -1003,7 +1026,7 @@ function buildPaintedLadiesBlock(
   cz: number,
   span: number,
   colliders: BuildingCollider[],
-  emissiveMaterials: THREE.MeshStandardMaterial[]
+  emissiveMaterials: CityPBRMaterial[]
 ): void {
   // Authentic Alamo Square "Postcard Row" pastel palette (Sage, Dusty Rose, Butterscotch, Powder Blue, Warm Apricot, Soft Lavender)
   const palette: Array<[number, number, number]> = [
@@ -1046,7 +1069,7 @@ function buildPaintedLadiesBlock(
 
 function buildGoldenGateLandmark(
   group: THREE.Group,
-  lampMaterials: THREE.MeshStandardMaterial[]
+  lampMaterials: CityPBRMaterial[]
 ): void {
   const bridgeGroup = createFullGoldenGateBridge(lampMaterials);
   // Framed across the Northern Bay cleanly below the top TARGET INTEGRITY HUD bar!
@@ -1069,6 +1092,7 @@ function buildStuntRamps(group: THREE.Group): void {
     roughness: 0.5,
   });
 
+  const rampGroup = new THREE.Group();
   for (const r of STUNT_RAMPS) {
     // Wedge geometry
     const shape = new THREE.Shape();
@@ -1087,15 +1111,14 @@ function buildStuntRamps(group: THREE.Group): void {
     const baseY = getTerrainHeight(r.x, r.z);
     rampMesh.position.set(r.x, baseY, r.z);
     rampMesh.rotation.y = Math.atan2(-r.dirZ, r.dirX);
-    rampMesh.castShadow = true;
-    rampMesh.receiveShadow = true;
-    group.add(rampMesh);
+    rampGroup.add(rampMesh);
 
     // Bright hazard lip bar at jump edge
     const lip = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.35, r.width + 0.1), stripeMat);
     lip.position.set(r.length * 0.5 - 0.2, r.height - 0.1, 0);
     rampMesh.add(lip);
   }
+  group.add(batchGroupByMaterial(rampGroup));
 }
 
 function buildInstancedTrees(
@@ -1180,11 +1203,11 @@ function buildInstancedTrees(
     cNorm.setXYZ(i, tmpN.x, tmpN.y, tmpN.z);
   }
 
-  const windUniform = { uTime: { value: 0 } };
-  foliageUniforms.push(windUniform);
+  const uWindTime = uniform(0);
+  foliageUniforms.push({ uTime: uWindTime });
 
   const foliageTex = loadRealPBRSet('foliage');
-  const crownMat = new THREE.MeshStandardMaterial({
+  const crownMat = new MeshStandardNodeMaterial({
     map: foliageTex.map,
     normalMap: foliageTex.normalMap,
     normalScale: new THREE.Vector2(0.45, 0.45),
@@ -1196,31 +1219,27 @@ function buildInstancedTrees(
     envMapIntensity: 0.16,
   });
 
-  // GPU Coastal Wind Sway + Canopy Interior AO Gradient (physically accurate PBR leaf albedo under AgX!)
-  crownMat.onBeforeCompile = (shader) => {
-    shader.uniforms.uTime = windUniform.uTime;
-    shader.vertexShader =
-      `uniform float uTime;
-       varying float vCanopyHeight;\n` +
-      shader.vertexShader.replace(
-        '#include <begin_vertex>',
-        `#include <begin_vertex>
-         vCanopyHeight = clamp((position.y - 3.6) / 3.6, 0.0, 1.0);
-         float sway = max(0.0, (position.y - 2.8) * 0.085);
-         float phase = instanceMatrix[3][0] * 0.2 + instanceMatrix[3][2] * 0.17;
-         transformed.x += sin(uTime * 1.85 + phase) * sway;
-         transformed.z += cos(uTime * 1.45 + phase * 1.3) * sway * 0.7;`
-      );
-    shader.fragmentShader =
-      `varying float vCanopyHeight;\n` +
-      shader.fragmentShader.replace(
-        '#include <color_fragment>',
-        `#include <color_fragment>
-         // Physically-based leaf reflectance: deep shaded core -> rich sunlit olive-emerald crown
-         vec3 canopyShade = mix(vec3(0.32, 0.40, 0.26), vec3(0.68, 0.78, 0.50), vCanopyHeight);
-         diffuseColor.rgb *= canopyShade;`
-      );
-  };
+  // GPU Coastal Wind Sway + Canopy Interior AO Gradient via r187 TSL (physically accurate PBR leaf albedo under AgX!)
+  const vCanopyHeight = varying(
+    clamp(positionGeometry.y.sub(3.6).div(3.6), 0.0, 1.0),
+    'vCanopyHeight'
+  );
+
+  crownMat.positionNode = Fn(() => {
+    const sway = max(0.0, positionGeometry.y.sub(2.8).mul(0.085));
+    // positionLocal already includes instanceMatrix translation in r187 TSL InstancedMesh
+    const phase = positionLocal.x.mul(0.2).add(positionLocal.z.mul(0.17));
+    const dx = sin(uWindTime.mul(1.85).add(phase)).mul(sway);
+    const dz = cos(uWindTime.mul(1.45).add(phase.mul(1.3))).mul(sway).mul(0.7);
+    return positionLocal.add(vec3(dx, 0.0, dz));
+  })();
+
+  crownMat.colorNode = Fn(() => {
+    const baseCol = vec4(materialColor as any);
+    // Physically-based leaf reflectance: deep shaded core -> rich sunlit olive-emerald crown
+    const canopyShade = mix(vec3(0.32, 0.4, 0.26), vec3(0.68, 0.78, 0.5), vCanopyHeight);
+    return vec4(baseCol.rgb.mul(canopyShade), baseCol.a);
+  })();
 
   const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, trees.length);
   const crownInst = new THREE.InstancedMesh(crownGeo, crownMat, trees.length);
@@ -1296,7 +1315,7 @@ function buildInstancedTrees(
  */
 function buildSFStreetInfrastructure(
   group: THREE.Group,
-  lampMaterials: THREE.MeshStandardMaterial[]
+  lampMaterials: CityPBRMaterial[]
 ): void {
   const signalCoords: Array<{ x: number; y: number; z: number; yaw: number }> = [];
   const wireVerts: number[] = [];
@@ -1559,7 +1578,7 @@ function buildSFStreetInfrastructure(
 
 function buildStreetLamps(
   group: THREE.Group,
-  lampMaterials: THREE.MeshStandardMaterial[]
+  lampMaterials: CityPBRMaterial[]
 ): void {
   const positions: Array<{ x: number; y: number; z: number; yaw: number }> = [];
   for (let ix = GRID_MIN; ix <= GRID_MAX; ix++) {

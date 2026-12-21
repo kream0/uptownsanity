@@ -1,6 +1,11 @@
 import './styles/main.css';
 import * as THREE from 'three';
-import { RenderPipeline } from './engine/RenderPipeline';
+import {
+  FrameStats,
+  GraphicsSettings,
+  RenderPipeline,
+  RendererBackend,
+} from './engine/RenderPipeline';
 import { AudioEngine } from './engine/AudioEngine';
 import { WeatherShaderUniforms, enhanceRoadMaterialWithWeather } from './engine/WeatherMaterials';
 import { BVHPathTracer } from './engine/BVHPathTracer';
@@ -10,7 +15,7 @@ import { VolumetricAtmosphere } from './world/VolumetricAtmosphere';
 import { SanFranciscoLandmarks } from './world/SanFranciscoLandmarks';
 import { DestructiblePropsManager } from './world/Props';
 import { PedestrianManager } from './world/Pedestrians';
-import { BLOCK_STRIDE, getDistrictName } from './world/Terrain';
+import { BLOCK_STRIDE, getDistrictName, getSurfaceHeight } from './world/Terrain';
 import { VehiclePresetId, buildVehicleMesh } from './gameplay/CarBuilder';
 import { Vehicle, VehicleInput, resolveVehicleCollision } from './gameplay/VehiclePhysics';
 import { TargetChaseAI, TrafficCarAI } from './gameplay/TrafficAndTargetAI';
@@ -27,6 +32,27 @@ import { Minimap } from './ui/Minimap';
 import { HUDController, MissionConfig } from './ui/HUDController';
 
 type GameState = 'menu' | 'countdown' | 'playing' | 'cruise' | 'paused' | 'ended';
+type QAShotId = 'showroom' | 'chase' | 'intersection' | 'dusk_rain';
+
+interface QAStats {
+  backend: RendererBackend;
+  fps: number;
+  frameMs: number;
+  drawCalls: number;
+  triangles: number;
+  geometries: number;
+  textures: number;
+  meanLuminance: number;
+  pctClipped98: number;
+}
+
+interface UptownQABridge {
+  isReady: () => boolean;
+  getStats: () => QAStats;
+  setShot: (shot: QAShotId) => QAStats;
+  clearShot: () => void;
+  applySettings: (partial: Partial<GraphicsSettings>) => void;
+}
 
 class UptownSanityGame {
   private pipeline: RenderPipeline;
@@ -87,14 +113,37 @@ class UptownSanityGame {
   private airTime = 0;
 
   private keys = new Set<string>();
-  private lastFrameTime = performance.now();
+  private timer = new THREE.Timer();
   private simClock = 0;
   private smokeAccum = 0;
   private skidAccum = 0;
   private frameCount = 0;
   private slowFrameStreak = 0;
 
+  // Reusable scratch vectors (zero per-frame allocations)
+  private readonly tmpSunQuery = new THREE.Vector3();
+  private readonly tmpObjPos = new THREE.Vector3();
+
+  // Deterministic QA camera lock & telemetry state
+  private qaCameraLock: {
+    pos: THREE.Vector3;
+    lookAt: THREE.Vector3;
+    fov: number;
+  } | null = null;
+  private pendingQAShot: QAShotId | null = null;
+  private lastStats: FrameStats = {
+    fps: 0,
+    frameMs: 0,
+    drawCalls: 0,
+    triangles: 0,
+    kelvin: 3800,
+    lux: 52000,
+    ev100: 14.3,
+  };
+
   constructor() {
+    this.timer.connect(document);
+
     const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
     this.pipeline = new RenderPipeline(canvas);
     this.minimap = new Minimap(document.getElementById('minimap-canvas') as HTMLCanvasElement);
@@ -112,22 +161,7 @@ class UptownSanityGame {
     this.pipeline.scene.add(this.beacon.group);
     this.pipeline.scene.add(this.gameFeel.compassArrow);
 
-    // Register core shadow-receiving city materials for 2-cascade CSM (deduplicated to minimize shader compiles!)
-    const csmSeen = new Set<THREE.Material>();
-    this.city.group.traverse((obj) => {
-      if (obj instanceof THREE.Mesh && obj.receiveShadow) {
-        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-        for (const m of mats) {
-          if (
-            !csmSeen.has(m) &&
-            (m instanceof THREE.MeshStandardMaterial || m instanceof THREE.MeshPhysicalMaterial)
-          ) {
-            csmSeen.add(m);
-            this.pipeline.lighting.setupMaterialForCSM(m);
-          }
-        }
-      }
-    });
+    // Wire dynamic weather TSL uniforms onto city road materials
     for (const roadMat of this.city.roadMaterials) {
       enhanceRoadMaterialWithWeather(roadMat, this.weatherUniforms);
     }
@@ -154,8 +188,10 @@ class UptownSanityGame {
         m.emissiveIntensity = Math.min(1.25, Math.max(0.45, emissiveMult * 0.9));
       }
       for (const m of this.city.roadMaterials) {
-        m.roughness = THREE.MathUtils.lerp(0.84, 0.2, wetness);
-        m.metalness = THREE.MathUtils.lerp(0.08, 0.38, wetness);
+        // Asphalt and rainwater are dielectrics — never turn wet roads metallic!
+        // Keep base roughness matte-satin while WeatherMaterials puddle TSL drops puddle roughness to mirror gloss.
+        m.roughness = THREE.MathUtils.lerp(0.86, 0.48, wetness);
+        m.metalness = THREE.MathUtils.lerp(0.04, 0.05, wetness);
       }
       const spot = this.player?.visual.headlightSpot;
       if (spot && this.player) {
@@ -208,15 +244,43 @@ class UptownSanityGame {
     this.hud.syncGraphicsControls(this.pipeline.settings);
     this.bindKeyboard();
     this.returnToMenu();
-    (window as unknown as { __UPTOWN_PERF__: Record<string, number | boolean> }).__UPTOWN_PERF__ = {
+    this.installQABridge();
+
+    (window as unknown as { __UPTOWN_PERF__: Record<string, number | boolean | string> }).__UPTOWN_PERF__ = {
       isSoftwareGPU: this.pipeline.isSoftwareGPU,
+      backend: this.pipeline.backend,
       lastRenderMs: 0,
       drawCalls: 0,
       triangles: 0,
       startMissionMs: 0,
     };
+
+    window.addEventListener('beforeunload', this.handleUnload);
+  }
+
+  public async start(): Promise<void> {
+    await this.pipeline.init();
+    const perfObj = (window as unknown as { __UPTOWN_PERF__?: Record<string, number | boolean | string> }).__UPTOWN_PERF__;
+    if (perfObj) {
+      perfObj.backend = this.pipeline.backend;
+    }
+    this.hud.syncGraphicsControls(this.pipeline.settings);
+
+    if (this.pendingQAShot) {
+      const shot = this.pendingQAShot;
+      this.pendingQAShot = null;
+      this.setQAShot(shot);
+    }
+
+    this.timer.reset();
     this.loop();
   }
+
+  private handleUnload = (): void => {
+    window.removeEventListener('beforeunload', this.handleUnload);
+    this.timer.dispose();
+    this.pipeline.dispose();
+  };
 
   private spawnPlayer(preset: VehiclePresetId): void {
     if (this.player) {
@@ -287,6 +351,7 @@ class UptownSanityGame {
   }
 
   private returnToMenu(): void {
+    this.qaCameraLock = null;
     this.state = 'menu';
     this.hud.showMenu();
     this.hud.setCountdown(null);
@@ -299,6 +364,7 @@ class UptownSanityGame {
   }
 
   private startMission(cfg: MissionConfig): void {
+    this.qaCameraLock = null;
     this.audio.unlock();
     this.activeConfig = { ...cfg };
     this.activeMode = cfg.mode;
@@ -961,39 +1027,219 @@ class UptownSanityGame {
     if (this.activeMode === 'bonnie' && this.target.hp > 0) return this.target.pos;
     if (this.activeMode === 'blitz' && this.blitzIndex < BLITZ_ROUTE.length) {
       const cp = BLITZ_ROUTE[this.blitzIndex];
-      return new THREE.Vector3(cp.x, 0, cp.z);
+      return this.tmpObjPos.set(cp.x, 0, cp.z);
     }
     if (this.activeMode === 'heat') {
-      return new THREE.Vector3(HEAT_SAFE_ZONE.x, 0, HEAT_SAFE_ZONE.z);
+      return this.tmpObjPos.set(HEAT_SAFE_ZONE.x, 0, HEAT_SAFE_ZONE.z);
     }
     return null;
   }
 
+  private applyLockedQACamera(): void {
+    if (!this.qaCameraLock) return;
+    const cam = this.pipeline.camera;
+    cam.position.copy(this.qaCameraLock.pos);
+    cam.lookAt(this.qaCameraLock.lookAt);
+    if (Math.abs(cam.fov - this.qaCameraLock.fov) > 0.01) {
+      cam.fov = this.qaCameraLock.fov;
+      cam.updateProjectionMatrix();
+    }
+    this.gameFeel.compassArrow.visible = false;
+  }
+
+  private installQABridge(): void {
+    const bridge: UptownQABridge = {
+      isReady: () => this.pipeline.initialized && this.frameCount > 0,
+      getStats: () => this.getQAStats(),
+      setShot: (shot: QAShotId) => this.setQAShot(shot),
+      clearShot: () => {
+        this.qaCameraLock = null;
+      },
+      applySettings: (partial: Partial<GraphicsSettings>) => {
+        this.pipeline.applySettings(partial);
+        this.hud.syncGraphicsControls(this.pipeline.settings);
+      },
+    };
+    (window as unknown as { __UPTOWN_QA__: UptownQABridge }).__UPTOWN_QA__ = bridge;
+  }
+
+  private getQAStats(): QAStats {
+    if (this.pipeline.initialized) {
+      this.applyLockedQACamera();
+      this.lastStats = this.pipeline.render(Math.max(1, this.lastStats.frameMs || 16.6));
+    }
+    const lum = this.pipeline.sampleLuminance();
+    const mem = this.pipeline.renderer.info.memory;
+    return {
+      backend: this.pipeline.backend,
+      fps: this.lastStats.fps,
+      frameMs: this.lastStats.frameMs,
+      drawCalls: this.lastStats.drawCalls,
+      triangles: this.lastStats.triangles,
+      geometries: mem.geometries,
+      textures: mem.textures,
+      meanLuminance: lum.meanLuminance,
+      pctClipped98: lum.pctClipped98,
+    };
+  }
+
+  private setQAShot(shot: QAShotId): QAStats {
+    if (!this.pipeline.initialized) {
+      this.pendingQAShot = shot;
+      return this.getQAStats();
+    }
+
+    if (!this.player || this.player.spec.id !== 'mustang') {
+      this.spawnPlayer('mustang');
+    }
+    this.beacon.hide();
+    this.hud.hideResult();
+    this.hud.setCountdown(null);
+    this.photoOverlayEl.classList.add('hidden');
+    for (const c of this.cops) c.vehicle.visual.root.visible = false;
+    this.audio.updateEngine(0, 0, 0, false);
+
+    if (shot === 'showroom') {
+      this.state = 'menu';
+      this.hud.showMenu();
+      this.pipeline.applySettings({ tod: 'golden', weather: 'clear' });
+      this.player.reset(2 * BLOCK_STRIDE, 1 * BLOCK_STRIDE + 18, Math.PI);
+      this.target.reset(2 * BLOCK_STRIDE, 0 * BLOCK_STRIDE + 34, Math.PI);
+      this.target.visual.root.visible = true;
+
+      const baseAngle = this.player.yaw + 0.58;
+      const rad = 5.75;
+      const camX = this.player.pos.x + Math.sin(baseAngle) * rad;
+      const camZ = this.player.pos.z + Math.cos(baseAngle) * rad;
+      const camY = this.player.pos.y + 1.24;
+      const rightX = Math.cos(baseAngle);
+      const rightZ = -Math.sin(baseAngle);
+
+      this.qaCameraLock = {
+        pos: new THREE.Vector3(camX, camY, camZ),
+        lookAt: new THREE.Vector3(
+          this.player.pos.x - rightX * 0.92,
+          this.player.pos.y + 0.72,
+          this.player.pos.z - rightZ * 0.92
+        ),
+        fov: 35,
+      };
+    } else if (shot === 'chase') {
+      this.state = 'paused';
+      this.activeMode = 'bonnie';
+      this.hud.showHUD('bonnie');
+      this.hud.hideResult();
+      this.pipeline.applySettings({ tod: 'golden', weather: 'clear' });
+      this.player.reset(2 * BLOCK_STRIDE, 1 * BLOCK_STRIDE + 18, Math.PI);
+      this.target.reset(2 * BLOCK_STRIDE + 2.2, 1 * BLOCK_STRIDE - 14, Math.PI);
+      this.target.visual.root.visible = true;
+
+      this.qaCameraLock = {
+        pos: new THREE.Vector3(
+          this.player.pos.x,
+          this.player.pos.y + 3.25,
+          this.player.pos.z + 8.4
+        ),
+        lookAt: new THREE.Vector3(
+          this.player.pos.x,
+          this.player.pos.y + 1.35,
+          this.player.pos.z - 12
+        ),
+        fov: 62,
+      };
+    } else if (shot === 'intersection') {
+      this.state = 'paused';
+      this.activeMode = 'bonnie';
+      this.hud.showHUD('bonnie');
+      this.hud.hideResult();
+      this.pipeline.applySettings({ tod: 'noon', weather: 'clear' });
+      this.player.reset(2 * BLOCK_STRIDE - 3.2, 10, Math.PI - 0.16);
+      this.target.reset(2 * BLOCK_STRIDE + 3.6, -10, Math.PI + 0.12);
+      this.target.visual.root.visible = true;
+
+      const camX = 2 * BLOCK_STRIDE + 6.6;
+      const camZ = 21;
+      const camY = getSurfaceHeight(camX, camZ) + 1.55;
+      const lookY = getSurfaceHeight(2 * BLOCK_STRIDE, 0) + 2.4;
+
+      this.qaCameraLock = {
+        pos: new THREE.Vector3(camX, camY, camZ),
+        lookAt: new THREE.Vector3(2 * BLOCK_STRIDE - 3.0, lookY, -28),
+        fov: 48,
+      };
+    } else {
+      // dusk_rain: Dusk / Rain Look-Dev with wet asphalt puddles, rain streaks, lamps & emissives
+      this.state = 'paused';
+      this.activeMode = 'bonnie';
+      this.hud.showHUD('bonnie');
+      this.hud.hideResult();
+      this.pipeline.applySettings({ tod: 'dusk', weather: 'rain' });
+      this.player.reset(2 * BLOCK_STRIDE - 2.2, 1 * BLOCK_STRIDE + 10, Math.PI);
+      this.target.reset(2 * BLOCK_STRIDE + 2.4, 1 * BLOCK_STRIDE - 15, Math.PI);
+      this.target.visual.root.visible = true;
+
+      this.qaCameraLock = {
+        pos: new THREE.Vector3(
+          this.player.pos.x - 3.4,
+          this.player.pos.y + 1.85,
+          this.player.pos.z + 7.2
+        ),
+        lookAt: new THREE.Vector3(
+          this.player.pos.x + 1.0,
+          this.player.pos.y + 1.2,
+          this.player.pos.z - 14
+        ),
+        fov: 52,
+      };
+    }
+
+    this.hud.syncGraphicsControls(this.pipeline.settings);
+    this.applyLockedQACamera();
+    this.stepSimulation(0);
+
+    this.tmpSunQuery.set(this.player.pos.x, this.player.pos.y + 1.6, this.player.pos.z);
+    const bvhInShadow = this.bvh.isOccluded(this.tmpSunQuery, this.pipeline.sunDirection, 320);
+    this.pipeline.updateFocusTarget(
+      this.player.pos,
+      0.016,
+      0,
+      0,
+      this.player.visual.root,
+      bvhInShadow
+    );
+
+    return this.getQAStats();
+  }
+
   private loop = (): void => {
-    const now = performance.now();
-    const rawDtMs = now - this.lastFrameTime;
-    this.lastFrameTime = now;
-    const dt = Math.min(0.05, rawDtMs / 1000);
+    this.timer.update();
+    const rawDtSec = this.timer.getDelta();
+    const rawDtMs = rawDtSec > 0 ? rawDtSec * 1000 : 16.6;
+    const dt = Math.min(0.05, rawDtSec);
 
     this.stepSimulation(dt);
 
-    const objPos = this.getCurrentObjectivePos();
-    this.gameFeel.updateCamera(
-      dt,
-      this.player,
-      objPos,
-      this.pipeline.camera,
-      this.state === 'menu'
-    );
+    if (this.qaCameraLock) {
+      this.applyLockedQACamera();
+    } else {
+      const objPos = this.getCurrentObjectivePos();
+      this.gameFeel.updateCamera(
+        dt,
+        this.player,
+        objPos,
+        this.pipeline.camera,
+        this.state === 'menu'
+      );
+    }
 
     const speedNorm = THREE.MathUtils.clamp((this.player.speedMps - 14) / 42, 0, 1.1);
-    const sunQueryOrigin = this.player.pos.clone().add(new THREE.Vector3(0, 1.6, 0));
-    const bvhInShadow = this.bvh.isOccluded(sunQueryOrigin, this.pipeline.sunDirection, 320);
+    this.tmpSunQuery.set(this.player.pos.x, this.player.pos.y + 1.6, this.player.pos.z);
+    const bvhInShadow = this.bvh.isOccluded(this.tmpSunQuery, this.pipeline.sunDirection, 320);
 
     this.pipeline.updateFocusTarget(
       this.player.pos,
       dt,
-      this.state === 'menu' ? 0 : speedNorm,
+      this.state === 'menu' || this.qaCameraLock ? 0 : speedNorm,
       this.gameFeel.impactPulse,
       this.player.visual.root,
       bvhInShadow
@@ -1002,27 +1248,36 @@ class UptownSanityGame {
     const tRender0 = performance.now();
     const stats = this.pipeline.render(rawDtMs);
     const renderMs = performance.now() - tRender0;
+    this.lastStats = stats;
     this.frameCount++;
-    const perfObj = (window as unknown as { __UPTOWN_PERF__?: Record<string, number | boolean> }).__UPTOWN_PERF__;
+
+    // Sample luminance periodically (every 20 frames) for live telemetry without overhead
+    if (this.frameCount === 1 || this.frameCount % 20 === 0) {
+      this.pipeline.sampleLuminance();
+    }
+
+    const perfObj = (window as unknown as { __UPTOWN_PERF__?: Record<string, number | boolean | string> }).__UPTOWN_PERF__;
     if (perfObj) {
+      perfObj.backend = this.pipeline.backend;
       perfObj.lastRenderMs = Math.round(renderMs * 10) / 10;
       perfObj.drawCalls = stats.drawCalls;
       perfObj.triangles = stats.triangles;
     }
 
     // Adaptive Frame Budget Protection: only step down if 4 consecutive post-warmup frames exceed 220ms
-    // (never trigger on Frame 1 WebGL shader compilation, which would cause a double shader recompile!)
     if (this.frameCount > 6 && renderMs > 220) {
       this.slowFrameStreak++;
       if (
         this.slowFrameStreak >= 4 &&
         (this.pipeline.settings.bloom ||
+          this.pipeline.settings.ssr ||
           this.pipeline.settings.shadows !== 'off' ||
           this.pipeline.settings.renderScale > 0.65)
       ) {
         this.slowFrameStreak = 0;
         this.pipeline.applySettings({
           bloom: false,
+          ssr: false,
           lensFx: false,
           aaMode: 'off',
           shadows: 'off',
@@ -1172,7 +1427,10 @@ class UptownSanityGame {
 
 const _studioParam = new URLSearchParams(window.location.search).get('studio');
 if (_studioParam) {
-  import('./engine/StudioMode').then(({ launchModelStudio }) => launchModelStudio(_studioParam));
+  import('./engine/StudioMode').then(({ launchModelStudio }) => void launchModelStudio(_studioParam));
 } else {
-  window.setTimeout(() => new UptownSanityGame(), 0);
+  window.setTimeout(() => {
+    const game = new UptownSanityGame();
+    void game.start();
+  }, 0);
 }

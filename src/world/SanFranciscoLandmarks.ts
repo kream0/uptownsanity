@@ -1,5 +1,19 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { MeshStandardNodeMaterial } from 'three/webgpu';
+import {
+  Fn,
+  clamp,
+  float,
+  length,
+  max,
+  positionGeometry,
+  positionLocal,
+  sin,
+  smoothstep,
+  uniform,
+  vec3,
+} from 'three/tsl';
 import {
   BAY_SHORELINE_X,
   BLOCK_STRIDE,
@@ -10,8 +24,13 @@ import {
   SIDEWALK_WIDTH,
   getTerrainHeight,
 } from './Terrain';
-import { createPowellCableCar } from './PhotoLandmarks';
+import {
+  batchGroupByMaterial,
+  batchGroupByPBRBucket,
+  createPowellCableCar,
+} from './PhotoLandmarks';
 import { extractBakedFloat32Geometry, loadSculptedGLB } from '../engine/RealAssetLoader';
+import type { CityPBRMaterial } from '../engine/WeatherMaterials';
 
 export interface CableCar {
   group: THREE.Group;
@@ -26,18 +45,16 @@ export interface CableCar {
  * - Chinatown Dragon Gate with pagoda eaves & glowing red lanterns
  * - Animated San Francisco Cable Cars gliding up & down hilly central avenues
  * - Embarcadero waterfront palm trees
- * - Interactive GPU-instanced Park Grass Field with coastal wind + car-tire bending!
+ * - Interactive GPU-instanced Park Grass Field with coastal wind + car-tire bending (TSL positionNode)!
  * - Street-level storefront awnings & glowing neon signs for scale & storytelling
  */
 export class SanFranciscoLandmarks {
   public readonly group = new THREE.Group();
   public readonly cableCars: CableCar[] = [];
-  public readonly emissiveMaterials: THREE.MeshStandardMaterial[] = [];
+  public readonly emissiveMaterials: CityPBRMaterial[] = [];
 
-  private grassUniforms = {
-    uTime: { value: 0 },
-    uCarPos: { value: new THREE.Vector3(0, -100, 0) },
-  };
+  private uGrassTime = uniform(0);
+  private uCarPos = uniform(new THREE.Vector3(0, -100, 0));
 
   constructor() {
     this.buildChinatownGate();
@@ -107,8 +124,9 @@ export class SanFranciscoLandmarks {
       gate.add(l);
     }
 
-    gate.position.set(gx, baseY, gz);
-    this.group.add(gate);
+    const batchedGate = batchGroupByMaterial(gate);
+    batchedGate.position.set(gx, baseY, gz);
+    this.group.add(batchedGate);
   }
 
   private buildCableCars(): void {
@@ -124,34 +142,33 @@ export class SanFranciscoLandmarks {
       this.cableCars.push({ group: g, x: rx, z: rz, dir, speed: 7.4 });
     }
 
-    // Upgrade both moving SF Cable Cars to the real 5,510-tri CC0 Powell Street Cable Car GLB!
+    // Upgrade both moving SF Cable Cars to the real 5,510-tri CC0 Powell Street Cable Car GLB
+    // Batched once by PBR bucket (31 meshes / 24 mats -> ~4-5 draw calls per cable car, cutting ~52 DC!)
     loadSculptedGLB('sf-cable-car.glb')
       .then((gltf) => {
-        for (const cc of this.cableCars) {
-          const model = gltf.scene.clone(true);
-          model.updateMatrixWorld(true);
-          const box = new THREE.Box3().setFromObject(model);
-          const size = new THREE.Vector3();
-          const center = new THREE.Vector3();
+        const template = gltf.scene.clone(true);
+        template.updateMatrixWorld(true);
+        const box = new THREE.Box3().setFromObject(template);
+        const size = new THREE.Vector3();
+        const center = new THREE.Vector3();
+        box.getSize(size);
+        if (size.x > size.z * 1.15) {
+          template.rotation.y = Math.PI * 0.5;
+          template.updateMatrixWorld(true);
+          box.setFromObject(template);
           box.getSize(size);
-          if (size.x > size.z * 1.15) {
-            model.rotation.y = Math.PI * 0.5;
-            model.updateMatrixWorld(true);
-            box.setFromObject(model);
-            box.getSize(size);
-          }
-          box.getCenter(center);
-          const s = 8.4 / Math.max(size.z, 0.1);
-          model.scale.setScalar(s);
-          model.position.set(-center.x * s, -box.min.y * s, -center.z * s);
-          model.traverse((obj) => {
-            if (obj instanceof THREE.Mesh) {
-              obj.castShadow = true;
-              obj.receiveShadow = true;
-            }
-          });
+        }
+        box.getCenter(center);
+        const s = 8.4 / Math.max(size.z, 0.1);
+        template.scale.setScalar(s);
+        template.position.set(-center.x * s, -box.min.y * s, -center.z * s);
+        const wrapper = new THREE.Group();
+        wrapper.add(template);
+        const batchedTemplate = batchGroupByPBRBucket(wrapper);
+
+        for (const cc of this.cableCars) {
           cc.group.clear();
-          cc.group.add(model);
+          cc.group.add(batchedTemplate.clone(true));
         }
       })
       .catch(() => {});
@@ -267,38 +284,38 @@ export class SanFranciscoLandmarks {
     const bladeGeo = new THREE.ConeGeometry(0.14, 0.72, 3);
     bladeGeo.translate(0, 0.36, 0);
 
-    const grassMat = new THREE.MeshStandardMaterial({
+    const grassMat = new MeshStandardNodeMaterial({
       color: 0x45803d,
       roughness: 0.82,
       metalness: 0.0,
     });
 
-    grassMat.onBeforeCompile = (shader) => {
-      shader.uniforms.uGrassTime = this.grassUniforms.uTime;
-      shader.uniforms.uCarPos = this.grassUniforms.uCarPos;
-      shader.vertexShader =
-        `uniform float uGrassTime;
-         uniform vec3 uCarPos;\n` +
-        shader.vertexShader.replace(
-          '#include <begin_vertex>',
-          `#include <begin_vertex>
-           float hFactor = clamp(position.y / 0.72, 0.0, 1.0);
-           vec3 instPos = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
-           // Coastal wind wave
-           float gust = sin(uGrassTime * 2.4 + instPos.x * 0.28 + instPos.z * 0.21) * 0.22;
-           transformed.x += gust * hFactor * hFactor;
-           // Dynamic vehicle tire flatten/bend interaction!
-           vec2 toBlade = instPos.xz - uCarPos.xz;
-           float d = length(toBlade);
-           float push = smoothstep(3.4, 0.4, d) * hFactor;
-           if (push > 0.01 && d > 0.01) {
-             vec2 dir = toBlade / d;
-             transformed.x += dir.x * push * 0.58;
-             transformed.z += dir.y * push * 0.58;
-             transformed.y *= (1.0 - push * 0.65);
-           }`
-        );
-    };
+    grassMat.positionNode = Fn(() => {
+      const hFactor = clamp(positionGeometry.y.div(0.72), 0.0, 1.0);
+      // Coastal wind wave across park grass field (positionLocal already has instanceMatrix applied in r187 TSL)
+      const gust = sin(
+        this.uGrassTime
+          .mul(2.4)
+          .add(positionLocal.x.mul(0.28))
+          .add(positionLocal.z.mul(0.21))
+      )
+        .mul(0.22)
+        .mul(hFactor)
+        .mul(hFactor);
+
+      // Dynamic vehicle tire flatten/bend interaction (branchless & WGSL-safe!)
+      const toBlade = positionLocal.xz.sub(this.uCarPos.xz);
+      const d = length(toBlade);
+      const push = float(1.0).sub(smoothstep(0.4, 3.4, d)).mul(hFactor);
+      const safeD = max(d, 0.001);
+      const dir = toBlade.div(safeD);
+
+      const bendX = gust.add(dir.x.mul(push).mul(0.58));
+      const bendZ = dir.y.mul(push).mul(0.58);
+      const flattenY = positionGeometry.y.mul(push).mul(0.65).negate();
+
+      return positionLocal.add(vec3(bendX, flattenY, bendZ));
+    })();
 
     const inst = new THREE.InstancedMesh(bladeGeo, grassMat, total);
     inst.receiveShadow = true;
@@ -551,8 +568,8 @@ export class SanFranciscoLandmarks {
   }
 
   public update(dt: number, time: number, playerPos: THREE.Vector3): void {
-    this.grassUniforms.uTime.value = time;
-    this.grassUniforms.uCarPos.value.copy(playerPos);
+    this.uGrassTime.value = time;
+    this.uCarPos.value.copy(playerPos);
 
     // Move San Francisco Cable Cars up and down the hills smoothly
     const limit = GRID_MAX * BLOCK_STRIDE - 18;

@@ -1,6 +1,30 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { MeshPhysicalNodeMaterial } from 'three/webgpu';
+import {
+  Fn,
+  abs,
+  clamp,
+  dot,
+  float,
+  length,
+  materialColor,
+  materialMetalness,
+  materialRoughness,
+  max,
+  min,
+  mix,
+  normalize,
+  normalGeometry,
+  positionGeometry,
+  smoothstep,
+  varying,
+  vec2,
+  vec3,
+  vec4,
+} from 'three/tsl';
 import { loadSculptedGLB } from '../engine/RealAssetLoader';
+import { batchGroupByPBRBucket } from '../world/PhotoLandmarks';
 
 export type VehiclePresetId =
   | 'mustang'
@@ -1453,9 +1477,19 @@ function upgradeVehicleWithSculptedGLB(
       wrapper.add(model);
 
       // Enhance materials for photorealistic clearcoat HDRI reflections & working brake/headlights
+      // Deduplicate cloned materials per GLB so shared-material sub-meshes batch cleanly!
+      const matCache = new Map<THREE.Material, THREE.Material>();
+      const preserveMats = new Set<THREE.Material>([
+        paintMat,
+        glassMat,
+        chromeMat,
+        brakeLightMat,
+        headlightMat,
+      ]);
+
       model.traverse((obj) => {
         if (!(obj instanceof THREE.Mesh)) return;
-        // Critical for hardware GPU MeshPhysicalMaterial / GTAO / CSM shadowNormalBias: guarantee valid smooth normals!
+        // Critical for hardware GPU MeshPhysicalMaterial / GTAO / shadowNormalBias: guarantee valid smooth normals!
         if (!obj.geometry.attributes.normal) {
           obj.geometry.computeVertexNormals();
         }
@@ -1464,130 +1498,209 @@ function upgradeVehicleWithSculptedGLB(
 
         const origMats = Array.isArray(obj.material) ? obj.material : [obj.material];
         const nextMats = origMats.map((rawMat) => {
+          const cached = matCache.get(rawMat);
+          if (cached) return cached;
+
           const m = rawMat as THREE.MeshStandardMaterial;
           const mName = (m.name || '').toLowerCase();
 
-          // Photo-to-3D TRELLIS multi-view Bullitt Mustang: per-pixel 3D PBR separation (smoked mirror glass, rubber tires, alloy mags, dark grille, chrome bumpers & Highland Green metallic lacquer!)
+          // Photo-to-3D TRELLIS multi-view Bullitt Mustang: per-pixel 3D PBR separation via r187 TSL MeshPhysicalNodeMaterial
+          // (deep obsidian smoked glass, carbon-black rubber tires, 5-spoke alloys, dark front grille, chrome bumpers & Bullitt Dark Highland Green lacquer!)
           if (filename === 'mustang_trellis.glb' && m.map) {
             m.map.colorSpace = THREE.SRGBColorSpace;
             m.map.needsUpdate = true;
-            const trellisMat = new THREE.MeshPhysicalMaterial({
+            const trellisMat = new MeshPhysicalNodeMaterial({
               map: m.map,
-              emissiveMap: m.map,
-              emissive: new THREE.Color(0x6e9a7c),
-              emissiveIntensity: 0.028,
-              color: 0xa2c6ad,
-              roughness: 0.17,
-              metalness: 0.38,
+              color: 0x7a9e84,
+              roughness: 0.22,
+              metalness: 0.46,
               clearcoat: 1.0,
-              clearcoatRoughness: 0.045,
-              envMapIntensity: 1.55,
+              clearcoatRoughness: 0.055,
+              envMapIntensity: 0.92,
             });
             trellisMat.userData.useDynamicProbe = true;
-            const cCenter = center.clone();
+
+            const cCenterX = center.x;
+            const cCenterZ = center.z;
             const cMinY = box.min.y;
             const cScale = scale;
-            trellisMat.onBeforeCompile = (shader) => {
-              shader.uniforms.uCarCenter = { value: cCenter };
-              shader.uniforms.uCarMinY = { value: cMinY };
-              shader.uniforms.uCarScale = { value: cScale };
-              shader.vertexShader =
-                `uniform vec3 uCarCenter;
-                 uniform float uCarMinY;
-                 uniform float uCarScale;
-                 varying vec3 vCarPos;
-                 varying vec3 vCarNorm;\n` +
-                shader.vertexShader.replace(
-                  '#include <begin_vertex>',
-                  `#include <begin_vertex>
-                   vCarPos = vec3((transformed.x - uCarCenter.x) * uCarScale, (transformed.y - uCarMinY) * uCarScale, (transformed.z - uCarCenter.z) * uCarScale);
-                   vCarNorm = normalize(objectNormal);`
-                );
-              shader.fragmentShader =
-                `varying vec3 vCarPos;
-                 varying vec3 vCarNorm;
-                 float mustangGlassMask(vec3 p, vec3 n) {
-                   // Windshield (sloped forward & up)
-                   float ws = smoothstep(0.95, 1.03, p.y) * smoothstep(1.37, 1.31, p.y)
-                            * smoothstep(0.20, 0.30, p.z) * smoothstep(0.86, 0.74, p.z)
-                            * smoothstep(0.70, 0.60, abs(p.x))
-                            * smoothstep(0.28, 0.48, n.z) * smoothstep(0.25, 0.45, n.y);
-                   // Fastback rear window (sloped back & up, tucked inside C-pillar sails)
-                   float rw = smoothstep(1.02, 1.10, p.y) * smoothstep(1.36, 1.30, p.y)
-                            * smoothstep(-1.62, -1.48, p.z) * smoothstep(-0.52, -0.64, p.z)
-                            * smoothstep(0.60, 0.49, abs(p.x))
-                            * smoothstep(-0.14, -0.30, n.z) * smoothstep(0.38, 0.56, n.y);
-                   // Side door & quarter glass
-                   float sw = smoothstep(0.97, 1.04, p.y) * smoothstep(1.34, 1.28, p.y)
-                            * smoothstep(-0.68, -0.56, p.z) * smoothstep(0.42, 0.30, p.z)
-                            * smoothstep(0.52, 0.62, abs(p.x))
-                            * smoothstep(0.58, 0.78, abs(n.x));
-                   return clamp(max(ws, max(rw, sw)), 0.0, 1.0);
-                 }
-                 float mustangWheelZone(vec3 p) {
-                   float fD = length(vec2(p.z - 1.35, p.y - 0.34));
-                   float rD = length(vec2(p.z + 1.28, p.y - 0.34));
-                   return smoothstep(0.42, 0.32, min(fD, rD)) * smoothstep(0.55, 0.68, abs(p.x));
-                 }\n` +
-                shader.fragmentShader
-                  .replace(
-                    '#include <color_fragment>',
-                    `#include <color_fragment>
-                     vec3 cNorm = normalize(vCarNorm);
-                     float gMask = mustangGlassMask(vCarPos, cNorm);
-                     float wZone = mustangWheelZone(vCarPos);
-                     float lum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
-                     float maxC = max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b));
-                     float minC = min(diffuseColor.r, min(diffuseColor.g, diffuseColor.b));
-                     float sat = (maxC - minC) / max(maxC, 0.001);
-                     // Smoked dark tinted automotive glass (replaces pale studio reflection baked into scan!)
-                     diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.032, 0.048, 0.056), gMask * 0.92);
-                     // Matte carbon-black rubber tires & deep wheelwell arch shadow (preserves bright 5-spoke alloy rims!)
-                     float isRim = wZone * smoothstep(0.24, 0.42, lum) * smoothstep(0.68, 0.78, abs(vCarPos.x));
-                     float isRubber = wZone * (1.0 - isRim);
-                     diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.38, isRubber * 0.85);
-                     // Deepen recessed front honeycomb grille cavity (captures full recessed '68 shark-nose scoop!)
-                     float grille = smoothstep(1.92, 2.08, vCarPos.z) * smoothstep(0.42, 0.50, vCarPos.y)
-                                  * smoothstep(0.86, 0.76, vCarPos.y) * smoothstep(0.70, 0.54, abs(vCarPos.x))
-                                  * smoothstep(0.28, 0.55, cNorm.z);
-                     diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.018, 0.020, 0.024), grille * 0.90);
-                     // Richer Highland Green metallic saturation on painted body panels
-                     float isBody = (1.0 - gMask) * (1.0 - wZone) * (1.0 - grille) * smoothstep(0.06, 0.18, sat);
-                     diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.76, 0.96, 0.82), isBody * 0.55);`
-                  )
-                  .replace(
-                    '#include <roughnessmap_fragment>',
-                    `#include <roughnessmap_fragment>
-                     vec3 rNorm = normalize(vCarNorm);
-                     float rgMask = mustangGlassMask(vCarPos, rNorm);
-                     float rwZone = mustangWheelZone(vCarPos);
-                     float rLum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
-                     float rIsRim = rwZone * smoothstep(0.20, 0.36, rLum) * smoothstep(0.68, 0.78, abs(vCarPos.x));
-                     float rIsRubber = rwZone * (1.0 - rIsRim);
-                     float rBumper = (smoothstep(2.14, 2.24, vCarPos.z) + smoothstep(-2.14, -2.24, vCarPos.z))
-                                   * smoothstep(0.26, 0.34, vCarPos.y) * smoothstep(0.54, 0.44, vCarPos.y);
-                     roughnessFactor = mix(roughnessFactor, 0.04, rgMask);
-                     roughnessFactor = mix(roughnessFactor, 0.88, rIsRubber);
-                     roughnessFactor = mix(roughnessFactor, 0.12, rIsRim);
-                     roughnessFactor = mix(roughnessFactor, 0.07, clamp(rBumper, 0.0, 1.0));`
-                  )
-                  .replace(
-                    '#include <metalnessmap_fragment>',
-                    `#include <metalnessmap_fragment>
-                     vec3 mNorm = normalize(vCarNorm);
-                     float mgMask = mustangGlassMask(vCarPos, mNorm);
-                     float mwZone = mustangWheelZone(vCarPos);
-                     float mLum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
-                     float mIsRim = mwZone * smoothstep(0.20, 0.36, mLum) * smoothstep(0.68, 0.78, abs(vCarPos.x));
-                     float mIsRubber = mwZone * (1.0 - mIsRim);
-                     float mBumper = (smoothstep(2.14, 2.24, vCarPos.z) + smoothstep(-2.14, -2.24, vCarPos.z))
-                                   * smoothstep(0.26, 0.34, vCarPos.y) * smoothstep(0.54, 0.44, vCarPos.y);
-                     metalnessFactor = mix(metalnessFactor, 0.14, mgMask);
-                     metalnessFactor = mix(metalnessFactor, 0.02, mIsRubber);
-                     metalnessFactor = mix(metalnessFactor, 0.92, mIsRim);
-                     metalnessFactor = mix(metalnessFactor, 0.95, clamp(mBumper, 0.0, 1.0));`
-                  );
+
+            const invSS = (low: number, high: number, x: any) =>
+              float(1.0).sub(smoothstep(low, high, x));
+
+            const vCarPos = varying(
+              vec3(
+                positionGeometry.x.sub(cCenterX).mul(cScale),
+                positionGeometry.y.sub(cMinY).mul(cScale),
+                positionGeometry.z.sub(cCenterZ).mul(cScale)
+              ),
+              'vCarPos'
+            );
+            const vCarNorm = varying(normalize(normalGeometry), 'vCarNorm');
+
+            const mustangGlassMask = (p: any, n: any) => {
+              // Windshield (sloped forward & up)
+              const ws = smoothstep(0.93, 1.01, p.y)
+                .mul(invSS(1.32, 1.38, p.y))
+                .mul(smoothstep(0.18, 0.28, p.z))
+                .mul(invSS(0.76, 0.88, p.z))
+                .mul(invSS(0.61, 0.71, abs(p.x)))
+                .mul(smoothstep(0.24, 0.44, n.z))
+                .mul(smoothstep(0.22, 0.42, n.y));
+              // Fastback rear window (sloped back & up, tucked inside C-pillar sails)
+              const rw = smoothstep(1.0, 1.08, p.y)
+                .mul(invSS(1.31, 1.37, p.y))
+                .mul(smoothstep(-1.64, -1.5, p.z))
+                .mul(invSS(-0.62, -0.5, p.z))
+                .mul(invSS(0.5, 0.61, abs(p.x)))
+                .mul(invSS(-0.28, -0.12, n.z))
+                .mul(smoothstep(0.34, 0.52, n.y));
+              // Side door & quarter glass
+              const sw = smoothstep(0.95, 1.02, p.y)
+                .mul(invSS(1.29, 1.35, p.y))
+                .mul(smoothstep(-0.7, -0.58, p.z))
+                .mul(invSS(0.32, 0.44, p.z))
+                .mul(smoothstep(0.51, 0.61, abs(p.x)))
+                .mul(smoothstep(0.54, 0.74, abs(n.x)));
+              return clamp(max(ws, max(rw, sw)), 0.0, 1.0);
             };
+
+            const mustangWheelZone = (p: any) => {
+              const fD = length(vec2(p.z.sub(1.35), p.y.sub(0.34)));
+              const rD = length(vec2(p.z.add(1.28), p.y.sub(0.34)));
+              return invSS(0.32, 0.42, min(fD, rD)).mul(smoothstep(0.55, 0.68, abs(p.x)));
+            };
+
+            const mustangGrilleMask = (p: any, n: any) =>
+              smoothstep(1.92, 2.08, p.z)
+                .mul(smoothstep(0.42, 0.5, p.y))
+                .mul(invSS(0.76, 0.86, p.y))
+                .mul(invSS(0.54, 0.7, abs(p.x)))
+                .mul(smoothstep(0.28, 0.55, n.z));
+
+            const mustangBumperMask = (p: any) =>
+              clamp(
+                smoothstep(2.14, 2.24, p.z)
+                  .add(invSS(-2.24, -2.14, p.z))
+                  .mul(smoothstep(0.26, 0.34, p.y))
+                  .mul(invSS(0.44, 0.54, p.y)),
+                0.0,
+                1.0
+              );
+
+            // 1. Albedo Color Node (obsidian smoked glass, carbon-black tires, bright 5-spoke alloys, dark grille, deep Bullitt Dark Highland Green lacquer)
+            trellisMat.colorNode = Fn(() => {
+              const baseCol = vec4(materialColor as any);
+              const cNorm = normalize(vCarNorm);
+              const gMask = mustangGlassMask(vCarPos, cNorm);
+              const wZone = mustangWheelZone(vCarPos);
+              const grille = mustangGrilleMask(vCarPos, cNorm);
+              const bumper = mustangBumperMask(vCarPos);
+
+              const lum = dot(baseCol.rgb, vec3(0.299, 0.587, 0.114));
+              const maxC = max(baseCol.r, max(baseCol.g, baseCol.b));
+              const minC = min(baseCol.r, min(baseCol.g, baseCol.b));
+              const sat = maxC.sub(minC).div(max(maxC, 0.001));
+
+              let rgb: any = baseCol.rgb;
+              // Deep obsidian smoked automotive glass (eliminates cloudy pale studio reflection baked into scan)
+              rgb = mix(rgb, vec3(0.008, 0.014, 0.018), gMask.mul(0.97));
+              // Matte carbon-black rubber tires & deep wheelwell arch shadow (preserves bright 5-spoke Torq-Thrust rims)
+              const isRim = wZone
+                .mul(smoothstep(0.22, 0.4, lum))
+                .mul(smoothstep(0.68, 0.78, abs(vCarPos.x)));
+              const isRubber = wZone.mul(float(1.0).sub(isRim));
+              rgb = mix(rgb, rgb.mul(0.24), isRubber.mul(0.9));
+              // Deepen recessed front honeycomb grille cavity ('68 shark-nose scoop)
+              rgb = mix(rgb, vec3(0.01, 0.012, 0.015), grille.mul(0.94));
+              // Authentic 1968 Bullitt Dark Highland Green metallic lacquer across all painted panels (including sunlit hood & roof!)
+              const isChromeTrim = clamp(
+                bumper.add(smoothstep(0.76, 0.9, lum).mul(invSS(0.04, 0.12, sat))),
+                0.0,
+                1.0
+              );
+              const isBody = float(1.0)
+                .sub(gMask)
+                .mul(float(1.0).sub(wZone))
+                .mul(float(1.0).sub(grille))
+                .mul(float(1.0).sub(isChromeTrim));
+              const highlandGreen = rgb
+                .mul(vec3(0.26, 0.54, 0.38))
+                .add(vec3(0.008, 0.022, 0.014));
+              rgb = mix(rgb, highlandGreen, isBody.mul(0.9));
+
+              return vec4(rgb, baseCol.a);
+            })();
+
+            // 2. Roughness Node (0.07 smoked glass, 0.90 rubber tires, 0.16 alloy rims, 0.07 chrome bumpers, 0.62 grille, 0.22 Highland Green basecoat)
+            trellisMat.roughnessNode = Fn(() => {
+              const rawRgb = materialColor.rgb;
+              const rNorm = normalize(vCarNorm);
+              const gMask = mustangGlassMask(vCarPos, rNorm);
+              const wZone = mustangWheelZone(vCarPos);
+              const grille = mustangGrilleMask(vCarPos, rNorm);
+              const bumper = mustangBumperMask(vCarPos);
+
+              const rLum = dot(rawRgb, vec3(0.299, 0.587, 0.114));
+              const isRim = wZone
+                .mul(smoothstep(0.22, 0.4, rLum))
+                .mul(smoothstep(0.68, 0.78, abs(vCarPos.x)));
+              const isRubber = wZone.mul(float(1.0).sub(isRim));
+
+              let r: any = materialRoughness;
+              r = mix(r, 0.07, gMask);
+              r = mix(r, 0.9, isRubber);
+              r = mix(r, 0.16, isRim);
+              r = mix(r, 0.62, grille);
+              r = mix(r, 0.07, bumper);
+              return r;
+            })();
+
+            // 3. Metalness Node (0.0 dielectric glass!, 0.0 rubber tires, 0.88 alloy rims, 0.94 chrome bumpers, 0.08 grille, 0.46 metallic body)
+            trellisMat.metalnessNode = Fn(() => {
+              const rawRgb = materialColor.rgb;
+              const mNorm = normalize(vCarNorm);
+              const gMask = mustangGlassMask(vCarPos, mNorm);
+              const wZone = mustangWheelZone(vCarPos);
+              const grille = mustangGrilleMask(vCarPos, mNorm);
+              const bumper = mustangBumperMask(vCarPos);
+
+              const mLum = dot(rawRgb, vec3(0.299, 0.587, 0.114));
+              const isRim = wZone
+                .mul(smoothstep(0.22, 0.4, mLum))
+                .mul(smoothstep(0.68, 0.78, abs(vCarPos.x)));
+              const isRubber = wZone.mul(float(1.0).sub(isRim));
+
+              let met: any = materialMetalness;
+              met = mix(met, 0.0, gMask);
+              met = mix(met, 0.0, isRubber);
+              met = mix(met, 0.88, isRim);
+              met = mix(met, 0.08, grille);
+              met = mix(met, 0.94, bumper);
+              return met;
+            })();
+
+            // 4. Clearcoat Node (1.0 wet lacquer on Highland Green paint & chrome; 0.32 single-layer glint on dark glass; 0.0 matte on rubber & grille)
+            trellisMat.clearcoatNode = Fn(() => {
+              const rawRgb = materialColor.rgb;
+              const ccNorm = normalize(vCarNorm);
+              const gMask = mustangGlassMask(vCarPos, ccNorm);
+              const wZone = mustangWheelZone(vCarPos);
+              const grille = mustangGrilleMask(vCarPos, ccNorm);
+
+              const ccLum = dot(rawRgb, vec3(0.299, 0.587, 0.114));
+              const isRim = wZone
+                .mul(smoothstep(0.22, 0.4, ccLum))
+                .mul(smoothstep(0.68, 0.78, abs(vCarPos.x)));
+              const isRubber = wZone.mul(float(1.0).sub(isRim));
+
+              let cc: any = clamp(float(1.0).sub(isRubber).sub(grille.mul(0.95)), 0.0, 1.0);
+              cc = mix(cc, 0.32, gMask);
+              return cc;
+            })();
+
+            matCache.set(rawMat, trellisMat);
+            preserveMats.add(trellisMat);
             return trellisMat;
           }
 
@@ -1595,7 +1708,7 @@ function upgradeVehicleWithSculptedGLB(
           if (m.map) {
             m.map.colorSpace = THREE.SRGBColorSpace;
             const cloned = m.clone();
-            cloned.envMapIntensity = 1.65;
+            cloned.envMapIntensity = 1.35;
             if (preserveLivery) {
               cloned.roughness = Math.min(cloned.roughness ?? 0.5, 0.34);
               cloned.metalness = Math.max(cloned.metalness ?? 0.1, 0.22);
@@ -1606,11 +1719,13 @@ function upgradeVehicleWithSculptedGLB(
                 cloned.color.setHex(colorOverride).lerp(new THREE.Color(0xffffff), 0.35);
               }
             }
+            matCache.set(rawMat, cloned);
             return cloned;
           }
 
           // Multi-material untextured sculpted cars (classic_muscle, retro_coupe, grand_tourer, wedge_coupe)
           if (mName.includes('glass') || mName.includes('window') || mName === 'material.003') {
+            matCache.set(rawMat, glassMat);
             return glassMat;
           }
           if (
@@ -1621,9 +1736,11 @@ function upgradeVehicleWithSculptedGLB(
             mName === 'material.008' ||
             (filename === 'classic_muscle.glb' && mName === 'material.004')
           ) {
+            matCache.set(rawMat, brakeLightMat);
             return brakeLightMat;
           }
           if (mName.includes('headlight') || mName === 'light' || mName.includes('yellow_light')) {
+            matCache.set(rawMat, headlightMat);
             return headlightMat;
           }
           if (
@@ -1632,6 +1749,7 @@ function upgradeVehicleWithSculptedGLB(
             mName.startsWith('trim') ||
             mName === 'material.001'
           ) {
+            matCache.set(rawMat, chromeMat);
             return chromeMat;
           }
           if (
@@ -1641,6 +1759,7 @@ function upgradeVehicleWithSculptedGLB(
             mName === 'body.001' ||
             (filename === 'classic_muscle.glb' && mName === 'material')
           ) {
+            matCache.set(rawMat, paintMat);
             return paintMat;
           }
           if (mName.includes('tire') || mName.includes('tyre')) {
@@ -1648,11 +1767,13 @@ function upgradeVehicleWithSculptedGLB(
             tireM.color.setHex(0x16181d);
             tireM.roughness = 0.85;
             tireM.metalness = 0.05;
+            matCache.set(rawMat, tireM);
             return tireM;
           }
 
           const cloned = m.clone();
-          cloned.envMapIntensity = 1.35;
+          cloned.envMapIntensity = 1.25;
+          matCache.set(rawMat, cloned);
           return cloned;
         });
 
@@ -1677,30 +1798,61 @@ function upgradeVehicleWithSculptedGLB(
       // Mount the sculpted GLB inside bodyGroup so pitch/roll suspension physics animate it naturally!
       built.bodyGroup.add(wrapper);
 
-      // Authentic hero rear details: flush 3D tri-bar reactive brake lenses, chrome twin exhausts & glowing taillight halos!
+      // 1. Detach & bind real sculpted GLB wheel nodes into VehiclePhysics spin/steer BEFORE batching static body!
+      bindSculptedGLBWheels(built, wrapper, model, filename, preserveMats);
+
+      // 2. Collapse all remaining static body/trim/glass/light meshes in `model` into minimal PBR-bucketed draw calls!
+      if (filename !== 'mustang_trellis.glb') {
+        wrapper.updateMatrixWorld(true);
+        const bodyContainer = new THREE.Group();
+        bodyContainer.add(model);
+        const batchedBody = batchGroupByPBRBucket(bodyContainer, preserveMats);
+        wrapper.add(batchedBody);
+      }
+
+      // Authentic hero rear details: merged by material (4 DC instead of 14 DC!) + glowing taillight halos!
       if (preset === 'mustang' || preset === 'target') {
         const rearZ = -spec.length * 0.495;
         if (filename === 'mustang_trellis.glb') {
-          // Iconic 1968 Mustang recessed triple-bar crimson taillight lenses (flare bright red on brake/handbrake!)
-          const barGeo = new THREE.BoxGeometry(0.055, 0.145, 0.04);
+          // Iconic 1968 Mustang recessed triple-bar crimson taillight lenses (merged into 1 draw call!)
+          const barParts: THREE.BufferGeometry[] = [];
           for (const side of [-1, 1]) {
             for (const barIdx of [-1, 0, 1]) {
-              const bar = new THREE.Mesh(barGeo, brakeLightMat);
-              bar.position.set(side * (0.58 + barIdx * 0.115), 0.655, rearZ + 0.025);
-              wrapper.add(bar);
+              const g = new THREE.BoxGeometry(0.055, 0.145, 0.04);
+              g.translate(side * (0.58 + barIdx * 0.115), 0.655, rearZ + 0.025);
+              barParts.push(g);
             }
           }
-          // Twin polished chrome exhaust tips tucked beneath the rear valance
+          const mergedBars = mergeGeometries(barParts, false);
+          barParts.forEach((g) => g.dispose());
+          if (mergedBars) wrapper.add(new THREE.Mesh(mergedBars, brakeLightMat));
+
+          // Twin polished chrome exhaust tips + license plate chrome bezel + twin headlight bezels (merged into 1 draw call!)
+          const chromeParts: THREE.BufferGeometry[] = [];
           for (const sx of [-0.47, 0.47]) {
-            const tip = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.04, 0.16, 12), chromeMat);
-            tip.rotation.x = Math.PI / 2;
-            tip.position.set(sx, 0.255, rearZ + 0.08);
-            wrapper.add(tip);
+            const tip = new THREE.CylinderGeometry(0.036, 0.04, 0.16, 12);
+            tip.rotateX(Math.PI / 2);
+            tip.translate(sx, 0.255, rearZ + 0.08);
+            chromeParts.push(tip.index ? tip.toNonIndexed() : tip);
+            if (tip.index) tip.dispose();
           }
-          // Movie-accurate 1968 Bullitt Mustang California black-and-gold "JJZ 109" plate with chrome bezel
-          const plateFrame = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.175, 0.016), chromeMat);
-          plateFrame.position.set(0, 0.435, rearZ + 0.032);
-          wrapper.add(plateFrame);
+          const frameGeo = new THREE.BoxGeometry(0.35, 0.175, 0.016);
+          frameGeo.translate(0, 0.435, rearZ + 0.032);
+          chromeParts.push(frameGeo.index ? frameGeo.toNonIndexed() : frameGeo);
+          if (frameGeo.index) frameGeo.dispose();
+
+          const frontZ = spec.length * 0.464;
+          for (const sx of [-0.635, 0.635]) {
+            const bezel = new THREE.TorusGeometry(0.072, 0.011, 8, 18);
+            bezel.translate(sx, 0.655, frontZ);
+            chromeParts.push(bezel.index ? bezel.toNonIndexed() : bezel);
+            if (bezel.index) bezel.dispose();
+          }
+          const mergedChrome = mergeGeometries(chromeParts, false);
+          chromeParts.forEach((g) => g.dispose());
+          if (mergedChrome) wrapper.add(new THREE.Mesh(mergedChrome, chromeMat));
+
+          // Movie-accurate 1968 Bullitt Mustang California black-and-gold "JJZ 109" plate
           const plate = new THREE.Mesh(
             new THREE.PlaneGeometry(0.32, 0.15),
             new THREE.MeshStandardMaterial({
@@ -1712,18 +1864,17 @@ function upgradeVehicleWithSculptedGLB(
           plate.position.set(0, 0.435, rearZ + 0.022);
           plate.rotation.y = Math.PI;
           wrapper.add(plate);
-          // Iconic 1968 Mustang recessed twin round glass headlights tucked flush inside the headlamp buckets
-          const frontZ = spec.length * 0.464;
-          const bezelGeo = new THREE.TorusGeometry(0.072, 0.011, 8, 18);
-          const lensGeo = new THREE.CircleGeometry(0.068, 16);
+
+          // Twin round glass headlight lenses (merged into 1 draw call!)
+          const lensParts: THREE.BufferGeometry[] = [];
           for (const sx of [-0.635, 0.635]) {
-            const bezel = new THREE.Mesh(bezelGeo, chromeMat);
-            bezel.position.set(sx, 0.655, frontZ);
-            wrapper.add(bezel);
-            const lens = new THREE.Mesh(lensGeo, headlightMat);
-            lens.position.set(sx, 0.655, frontZ - 0.006);
-            wrapper.add(lens);
+            const lens = new THREE.CircleGeometry(0.068, 16);
+            lens.translate(sx, 0.655, frontZ - 0.006);
+            lensParts.push(lens);
           }
+          const mergedLenses = mergeGeometries(lensParts, false);
+          lensParts.forEach((g) => g.dispose());
+          if (mergedLenses) wrapper.add(new THREE.Mesh(mergedLenses, headlightMat));
         } else {
           const plateText = preset === 'mustang' ? 'JJZ 109' : 'R/T 440';
           const plate = new THREE.Mesh(
@@ -1734,12 +1885,16 @@ function upgradeVehicleWithSculptedGLB(
           plate.rotation.y = Math.PI;
           wrapper.add(plate);
 
+          const pipeParts: THREE.BufferGeometry[] = [];
           for (const sx of [-0.46, 0.46]) {
-            const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.04, 0.18, 10), chromeMat);
-            pipe.rotation.x = Math.PI / 2;
-            pipe.position.set(sx, 0.28, rearZ + 0.12);
-            wrapper.add(pipe);
+            const pipe = new THREE.CylinderGeometry(0.036, 0.04, 0.18, 10);
+            pipe.rotateX(Math.PI / 2);
+            pipe.translate(sx, 0.28, rearZ + 0.12);
+            pipeParts.push(pipe);
           }
+          const mergedPipes = mergeGeometries(pipeParts, false);
+          pipeParts.forEach((g) => g.dispose());
+          if (mergedPipes) wrapper.add(new THREE.Mesh(mergedPipes, chromeMat));
         }
 
         // Soft glowing ruby taillight halo sprites (flare brighter on Brake / Spacebar Handbrake!)
@@ -1755,7 +1910,7 @@ function upgradeVehicleWithSculptedGLB(
         gctx.fillRect(0, 0, 64, 64);
         const glowTex = new THREE.CanvasTexture(glowCanvas);
         const halos: THREE.Sprite[] = [];
-        for (const sx of [-0.60, 0.60]) {
+        for (const sx of [-0.6, 0.6]) {
           const haloMat = new THREE.SpriteMaterial({
             map: glowTex,
             blending: THREE.AdditiveBlending,
@@ -1765,15 +1920,12 @@ function upgradeVehicleWithSculptedGLB(
           });
           const halo = new THREE.Sprite(haloMat);
           halo.position.set(sx, 0.655, rearZ - 0.025);
-          halo.scale.set(0.62, 0.30, 1);
+          halo.scale.set(0.62, 0.3, 1);
           wrapper.add(halo);
           halos.push(halo);
         }
         built.brakeHalos = halos;
       }
-
-      // Hook real sculpted GLB wheel nodes into VehiclePhysics spin/steer/handbrake-lockup!
-      bindSculptedGLBWheels(built, wrapper, model, filename);
     })
     .catch(() => {
       // Retain procedural fallback silently if model fails to fetch
@@ -1784,7 +1936,8 @@ function bindSculptedGLBWheels(
   built: BuiltVehicleMesh,
   wrapper: THREE.Group,
   model: THREE.Object3D,
-  filename: string
+  filename: string,
+  preserveMats?: Set<THREE.Material>
 ): void {
   const wheelSet = new Set<THREE.Object3D>();
   model.traverse((obj) => {
@@ -1856,6 +2009,17 @@ function bindSculptedGLBWheels(
 
     // Reparent sculpted wheel cleanly around its exact geometric axle center (zero offset wobble!)
     spinGroup.attach(wNode);
+
+    // Collapse multi-mesh wheel hierarchy (tyre + rim + brake disc) into minimal draw calls while preserving axle pivot!
+    let wheelMeshCount = 0;
+    wNode.traverse((c) => {
+      if (c instanceof THREE.Mesh) wheelMeshCount++;
+    });
+    if (wheelMeshCount > 1) {
+      const batchedWheel = batchGroupByPBRBucket(spinGroup, preserveMats);
+      spinGroup.clear();
+      spinGroup.add(batchedWheel);
+    }
 
     if (center.z > 0) {
       newFront.push(steerPivot);

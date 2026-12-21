@@ -1,5 +1,6 @@
-import * as THREE from 'three';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import * as THREE from 'three/webgpu';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { initAssetLoaders } from './RealAssetLoader';
 import { VehiclePresetId, buildVehicleMesh } from '../gameplay/CarBuilder';
 import {
   createGoldenGateStudioTower,
@@ -11,35 +12,43 @@ import {
  * Fast 3-Angle Cyclorama Photo-Comparison Studio (`?studio=mustang`, `?studio=charger`, `?studio=landmarks`).
  * Displays hero assets side-by-side matching our real-life reference sheets so we can visually inspect & iterate!
  */
-export function launchModelStudio(assetId: string): void {
+export async function launchModelStudio(assetId: string): Promise<void> {
   // Hide all game HUD/menu overlays for clean studio photography
   for (const id of ['hud', 'menu-overlay', 'result-overlay', 'gfx-drawer', 'photo-overlay']) {
     document.getElementById(id)?.classList.add('hidden');
   }
 
   const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+  const renderer = new THREE.WebGPURenderer({
+    canvas,
+    antialias: true,
+    alpha: false,
+    powerPreference: 'high-performance',
+  });
   renderer.setPixelRatio(1);
   renderer.setSize(window.innerWidth, window.innerHeight, false);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.15;
+  renderer.toneMapping = THREE.AgXToneMapping;
+  renderer.toneMappingExposure = 1.1;
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
+
+  await renderer.init();
+  initAssetLoaders(renderer);
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(assetId === 'landmarks' ? 0xb9d0e8 : 0xdce0e5);
 
   const pmrem = new THREE.PMREMGenerator(renderer);
-  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  const envTarget = pmrem.fromScene(new RoomEnvironment(), 0.04);
+  scene.environment = envTarget.texture;
 
   const camera = new THREE.PerspectiveCamera(26, window.innerWidth / window.innerHeight, 0.2, 240);
 
   // Studio Cyclorama Floor
-  const floor = new THREE.Mesh(
-    new THREE.PlaneGeometry(120, 60),
-    new THREE.MeshStandardMaterial({ color: 0xd0d4da, roughness: 0.76, metalness: 0.04 })
-  );
+  const floorGeo = new THREE.PlaneGeometry(120, 60);
+  const floorMat = new THREE.MeshStandardMaterial({ color: 0xd0d4da, roughness: 0.76, metalness: 0.04 });
+  const floor = new THREE.Mesh(floorGeo, floorMat);
   floor.rotation.x = -Math.PI / 2;
   floor.receiveShadow = true;
   scene.add(floor);
@@ -114,8 +123,8 @@ export function launchModelStudio(assetId: string): void {
 
     // Arrange 3 identical copies side-by-side: Front 3/4 (Left), Exact Side Profile (Center), Rear 3/4 (Right)
     const poses: Array<{ x: number; yaw: number }> = [
-      { x: -5.3, yaw: -0.58 },          // Front 3/4
-      { x: 0.0, yaw: Math.PI * 0.5 },   // Exact Side Profile
+      { x: -5.3, yaw: -0.58 }, // Front 3/4
+      { x: 0.0, yaw: Math.PI * 0.5 }, // Exact Side Profile
       { x: 5.3, yaw: -Math.PI + 0.62 }, // Rear 3/4
     ];
 
@@ -128,15 +137,35 @@ export function launchModelStudio(assetId: string): void {
     }
   }
 
-  // Render cleanly (static high-res studio shot + resize support — 0ms idle CPU!)
   const renderOnce = () => {
     renderer.render(scene, camera);
   };
   renderOnce();
-  window.addEventListener('resize', () => {
+
+  // Re-render periodically during the first few seconds so async GLB hero assets appear cleanly
+  let settleFrames = 0;
+  const settleTimer = window.setInterval(() => {
+    renderOnce();
+    if (++settleFrames >= 16) {
+      window.clearInterval(settleTimer);
+    }
+  }, 250);
+
+  const onResize = () => {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight, false);
     renderOnce();
+  };
+  window.addEventListener('resize', onResize);
+
+  window.addEventListener('beforeunload', () => {
+    window.clearInterval(settleTimer);
+    window.removeEventListener('resize', onResize);
+    envTarget.dispose();
+    pmrem.dispose();
+    floorGeo.dispose();
+    floorMat.dispose();
+    renderer.dispose();
   });
 }

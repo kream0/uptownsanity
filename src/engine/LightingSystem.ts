@@ -1,11 +1,22 @@
-import * as THREE from 'three';
-import { CSM } from 'three/examples/jsm/csm/CSM.js';
-import { BLOCK_STRIDE, GRID_MAX, GRID_MIN, HALF_ROAD, BAY_SHORELINE_X, getTerrainHeight } from '../world/Terrain';
+import * as THREE from 'three/webgpu';
+import { SunLight } from 'three/addons/lights/SunLight.js';
+import { SunLightNode } from 'three/addons/lights/SunLightNode.js';
+import {
+  BLOCK_STRIDE,
+  GRID_MAX,
+  GRID_MIN,
+  HALF_ROAD,
+  BAY_SHORELINE_X,
+  getTerrainHeight,
+} from '../world/Terrain';
+
+// Register Three.js r187 SunLight node implementation once for WebGPURenderer (WebGPU & WebGL2 backends).
+SunLight.registerNode(SunLightNode);
 
 /**
  * Physically based Kelvin color temperature to sRGB THREE.Color (Tanner Helland curve).
  */
-export function kelvinToColor(kelvin: number): THREE.Color {
+export function kelvinToColor(kelvin: number, target = new THREE.Color()): THREE.Color {
   const temp = THREE.MathUtils.clamp(kelvin, 1500, 15000) / 100;
   let r: number;
   let g: number;
@@ -21,7 +32,7 @@ export function kelvinToColor(kelvin: number): THREE.Color {
     b = 255;
   }
 
-  return new THREE.Color(
+  return target.setRGB(
     THREE.MathUtils.clamp(r / 255, 0, 1),
     THREE.MathUtils.clamp(g / 255, 0, 1),
     THREE.MathUtils.clamp(b / 255, 0, 1)
@@ -56,15 +67,16 @@ function createSolarGlareTexture(size: number): THREE.CanvasTexture {
 }
 
 /**
- * High-Performance AAA Urban Lighting & Global Illumination System:
- * - Cascaded Shadow Maps (CSM) with cascade fade blending (fast 2-split 1024 default, 2048 on High)
- * - Zero-stall Analytical Spherical Harmonics (SH) LightProbe GI (NO synchronous gl.readPixels / 6-face CubeCamera freeze!)
+ * High-Performance AAA Urban Lighting & Global Illumination System (Three.js r187 WebGPU/TSL):
+ * - Native r187 SunLight + SunLightShadow 2-cascade CSM atlas with texel snapping & smooth cascade fade
+ *   (runs natively on both WebGPU and WebGL2 fallback backends with zero legacy GLSL shader hooks!)
+ * - Zero-stall Analytical Spherical Harmonics (SH) LightProbe GI
  * - Multi-Bounce Canyon Color Bleeding Fill Light
- * - Zero-readback Additive Anamorphic Sun Glare Sprite (replaces THREE.Lensflare copyFramebufferToTexture GPU stall!)
- * - On-demand Pooled Practical Streetlamp PointLights (attached only at dusk/night so daytime shaders have 0 PointLights!)
+ * - Zero-readback Additive Anamorphic Sun Glare Sprite
+ * - On-demand Pooled Practical Streetlamp PointLights (attached only at dusk/night, zero per-frame allocations)
  */
 export class LightingSystem {
-  public readonly csm: CSM;
+  public readonly sunLight: SunLight;
   public readonly hemiLight: THREE.HemisphereLight;
   public readonly shLightProbe: THREE.LightProbe;
   public readonly bounceFillLight: THREE.DirectionalLight;
@@ -72,9 +84,18 @@ export class LightingSystem {
 
   private readonly scene: THREE.Scene;
   private readonly isSoftwareGPU: boolean;
+  private readonly glareTexture: THREE.CanvasTexture;
+  private readonly glareMaterial: THREE.SpriteNodeMaterial;
   private lampCoords: THREE.Vector3[] = [];
   private pooledLamps: THREE.PointLight[] = [];
   private lampsAttached = false;
+
+  // Reusable scratch objects (zero per-frame allocations)
+  private readonly tmpSunColor = new THREE.Color();
+  private readonly tmpSkyColor = new THREE.Color();
+  private readonly tmpGroundColor = new THREE.Color();
+  private readonly nearestIndices: number[] = [];
+  private readonly nearestDistSq: number[] = [];
 
   public csmEnabled = true;
   public giProbeEnabled = true;
@@ -86,7 +107,7 @@ export class LightingSystem {
 
   constructor(
     scene: THREE.Scene,
-    camera: THREE.PerspectiveCamera,
+    _camera: THREE.PerspectiveCamera,
     initialShadowSize: number,
     isSoftwareGPU: boolean
   ) {
@@ -94,25 +115,18 @@ export class LightingSystem {
     this.isSoftwareGPU = isSoftwareGPU;
     this.csmEnabled = !isSoftwareGPU;
 
-    // 1. Cascaded Shadow Maps (2-split default for ultra-fast shader compilation & locked 60+ FPS!)
-    this.csm = new CSM({
-      maxFar: 220,
-      cascades: 2,
-      mode: 'practical',
-      parent: scene,
-      shadowMapSize: initialShadowSize,
-      lightDirection: new THREE.Vector3(0.55, -0.35, 0.5).normalize(),
-      lightIntensity: 2.35,
-      shadowBias: -0.0004,
-      camera,
-    });
-    this.csm.fade = true;
-    const initSunCol = kelvinToColor(3800);
-    for (const light of this.csm.lights) {
-      light.color.copy(initSunCol);
-      light.shadow.normalBias = 0.04;
-      light.castShadow = !isSoftwareGPU;
-    }
+    // 1. Native r187 SunLight with 2-cascade CSM atlas (SunLightShadow + SunShadowNode)
+    kelvinToColor(3800, this.tmpSunColor);
+    this.sunLight = new SunLight(this.tmpSunColor, 2.35);
+    this.sunLight.position.set(-0.55, 0.35, -0.5).normalize();
+    this.sunLight.castShadow = !isSoftwareGPU;
+    this.sunLight.shadow.mapSize.set(initialShadowSize, initialShadowSize);
+    this.sunLight.shadow.camera.near = 0.5;
+    this.sunLight.shadow.camera.far = 220;
+    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.normalBias = 0.045;
+    this.sunLight.shadow.radius = 2;
+    scene.add(this.sunLight);
 
     // 2. Sky Light / Hemisphere SH ambient fill
     this.hemiLight = new THREE.HemisphereLight(0x7ba8d6, 0x1d2128, 0.3);
@@ -128,9 +142,10 @@ export class LightingSystem {
     this.bounceFillLight.position.set(80, 45, 95);
     scene.add(this.bounceFillLight);
 
-    // 5. Subtle natural solar halo sprite (gentle atmospheric warmth, never blinding!)
-    const glareMat = new THREE.SpriteMaterial({
-      map: createSolarGlareTexture(128),
+    // 5. Subtle natural solar halo sprite (gentle atmospheric warmth, never blinding)
+    this.glareTexture = createSolarGlareTexture(128);
+    this.glareMaterial = new THREE.SpriteNodeMaterial({
+      map: this.glareTexture,
       color: 0xffd6a0,
       transparent: true,
       opacity: 0.16,
@@ -139,11 +154,11 @@ export class LightingSystem {
       depthTest: true,
       fog: false,
     });
-    this.sunGlareSprite = new THREE.Sprite(glareMat);
+    this.sunGlareSprite = new THREE.Sprite(this.glareMaterial);
     this.sunGlareSprite.scale.set(48, 28, 1);
     scene.add(this.sunGlareSprite);
 
-    // 6. Precompute SF intersection streetlamp coordinates (attached ONLY at dusk/night!)
+    // 6. Precompute SF intersection streetlamp coordinates (attached ONLY at dusk/night)
     for (let ix = GRID_MIN; ix <= GRID_MAX; ix++) {
       for (let iz = GRID_MIN; iz <= GRID_MAX; iz++) {
         const cx = ix * BLOCK_STRIDE;
@@ -161,6 +176,8 @@ export class LightingSystem {
       const pt = new THREE.PointLight(kelvinToColor(2700), 0, 42, 1.7);
       pt.position.set(0, -100, 0);
       this.pooledLamps.push(pt);
+      this.nearestIndices.push(-1);
+      this.nearestDistSq.push(Infinity);
     }
   }
 
@@ -178,13 +195,16 @@ export class LightingSystem {
     }
   }
 
-  public setupMaterialForCSM(mat: THREE.Material): void {
-    if (this.isSoftwareGPU) return;
-    this.csm.setupMaterial(mat);
+  /**
+   * Compatibility no-op: r187 SunLight + SunShadowNode applies 2-cascade CSM natively
+   * to all PBR & TSL NodeMaterials without legacy GLSL shader patching.
+   */
+  public setupMaterialForCSM(_mat: THREE.Material): void {
+    // Handled natively by SunShadowNode in Three.js r187 WebGPURenderer.
   }
 
   /**
-   * Computes L1 Spherical Harmonics irradiance directly from sky/ground/sun (0.01ms, zero GPU readback!)
+   * Computes L1 Spherical Harmonics irradiance directly from sky/ground/sun (0.01ms, zero GPU readback).
    */
   private updateAnalyticalSHProbe(
     skyHex: number,
@@ -192,8 +212,10 @@ export class LightingSystem {
     sunCol: THREE.Color,
     sunDir: THREE.Vector3
   ): void {
-    const sky = new THREE.Color(skyHex);
-    const ground = new THREE.Color(groundHex);
+    this.tmpSkyColor.setHex(skyHex);
+    this.tmpGroundColor.setHex(groundHex);
+    const sky = this.tmpSkyColor;
+    const ground = this.tmpGroundColor;
     const coeffs = this.shLightProbe.sh.coefficients;
     coeffs[0].set(
       (sky.r + ground.r) * 0.55 + sunCol.r * 0.25,
@@ -219,26 +241,25 @@ export class LightingSystem {
     this.currentKelvin = params.kelvin;
     this.currentLux = params.lux;
 
-    const sunCol = kelvinToColor(params.kelvin);
-    this.csm.lightDirection.copy(params.sunDir).negate().normalize();
-    this.csm.lightIntensity = params.sunIntensity;
-    for (const l of this.csm.lights) {
-      l.color.copy(sunCol);
-      l.intensity = params.sunIntensity;
-    }
+    kelvinToColor(params.kelvin, this.tmpSunColor);
+    // SunLight shines from its position toward the origin (same convention as sunDir pointing toward the sun)
+    this.sunLight.position.copy(params.sunDir).normalize();
+    this.sunLight.color.copy(this.tmpSunColor);
+    this.sunLight.intensity = params.sunIntensity;
 
     this.hemiLight.color.setHex(params.hemiSky);
     this.hemiLight.groundColor.setHex(params.hemiGround);
     this.hemiLight.intensity = params.hemiIntensity;
 
-    this.updateAnalyticalSHProbe(params.hemiSky, params.hemiGround, sunCol, params.sunDir);
+    this.updateAnalyticalSHProbe(params.hemiSky, params.hemiGround, this.tmpSunColor, params.sunDir);
 
     this.bounceFillLight.position.set(
       -params.sunDir.x * 120,
       36,
       -params.sunDir.z * 120
     );
-    this.bounceFillLight.color.copy(sunCol).lerp(new THREE.Color(params.hemiGround), 0.45);
+    this.tmpGroundColor.setHex(params.hemiGround);
+    this.bounceFillLight.color.copy(this.tmpSunColor).lerp(this.tmpGroundColor, 0.45);
     this.bounceFillLight.intensity = params.sunIntensity * 0.09;
 
     const wantLamps = this.practicalLightsEnabled && params.emissiveMult > 0.75;
@@ -248,15 +269,11 @@ export class LightingSystem {
   }
 
   public setShadowQuality(mode: 'high' | 'med' | 'off'): void {
-    this.csmEnabled = mode !== 'off';
+    this.csmEnabled = mode !== 'off' && !this.isSoftwareGPU;
     const size = mode === 'high' ? 2048 : 1024;
-    for (const light of this.csm.lights) {
-      light.castShadow = this.csmEnabled;
-      if (this.csmEnabled && light.shadow.mapSize.x !== size) {
-        light.shadow.mapSize.set(size, size);
-        light.shadow.map?.dispose();
-        light.shadow.map = null;
-      }
+    this.sunLight.castShadow = this.csmEnabled;
+    if (this.csmEnabled && this.sunLight.shadow.mapSize.x !== size) {
+      this.sunLight.shadow.mapSize.set(size, size);
     }
   }
 
@@ -278,7 +295,7 @@ export class LightingSystem {
   }
 
   public updateFrustums(): void {
-    this.csm.updateFrustums();
+    // SunLightShadow automatically fits cascade frustums to the active camera each frame.
   }
 
   public update(
@@ -286,10 +303,6 @@ export class LightingSystem {
     focusPos: THREE.Vector3,
     sunDir: THREE.Vector3
   ): void {
-    if (this.csmEnabled) {
-      this.csm.update();
-    }
-
     if (this.sunGlareSprite.visible) {
       this.sunGlareSprite.position.set(
         focusPos.x + sunDir.x * 760,
@@ -298,21 +311,56 @@ export class LightingSystem {
       );
     }
 
-    if (this.lampsAttached && this.pooledLamps.length > 0 && this.pooledLamps[0].intensity > 0.01) {
-      const scored = this.lampCoords
-        .map((pos) => ({
-          pos,
-          d2:
-            (pos.x - focusPos.x) * (pos.x - focusPos.x) +
-            (pos.z - focusPos.z) * (pos.z - focusPos.z),
-        }))
-        .sort((a, b) => a.d2 - b.d2);
+    const poolCount = this.pooledLamps.length;
+    if (this.lampsAttached && poolCount > 0 && this.pooledLamps[0].intensity > 0.01) {
+      // Zero-allocation top-K nearest lamp search
+      for (let k = 0; k < poolCount; k++) {
+        this.nearestIndices[k] = -1;
+        this.nearestDistSq[k] = Infinity;
+      }
 
-      for (let i = 0; i < this.pooledLamps.length; i++) {
-        if (scored[i]) {
-          this.pooledLamps[i].position.copy(scored[i].pos);
+      const fx = focusPos.x;
+      const fz = focusPos.z;
+      for (let i = 0; i < this.lampCoords.length; i++) {
+        const pos = this.lampCoords[i];
+        const dx = pos.x - fx;
+        const dz = pos.z - fz;
+        const d2 = dx * dx + dz * dz;
+        if (d2 >= this.nearestDistSq[poolCount - 1]) continue;
+
+        let slot = poolCount - 1;
+        while (slot > 0 && d2 < this.nearestDistSq[slot - 1]) {
+          this.nearestDistSq[slot] = this.nearestDistSq[slot - 1];
+          this.nearestIndices[slot] = this.nearestIndices[slot - 1];
+          slot--;
+        }
+        this.nearestDistSq[slot] = d2;
+        this.nearestIndices[slot] = i;
+      }
+
+      for (let k = 0; k < poolCount; k++) {
+        const idx = this.nearestIndices[k];
+        if (idx >= 0) {
+          this.pooledLamps[k].position.copy(this.lampCoords[idx]);
         }
       }
     }
+  }
+
+  public dispose(): void {
+    this.scene.remove(this.sunLight);
+    this.scene.remove(this.hemiLight);
+    this.scene.remove(this.shLightProbe);
+    this.scene.remove(this.bounceFillLight);
+    this.scene.remove(this.sunGlareSprite);
+    for (const pt of this.pooledLamps) {
+      if (pt.parent) this.scene.remove(pt);
+      pt.dispose();
+    }
+    this.sunLight.dispose();
+    this.hemiLight.dispose();
+    this.bounceFillLight.dispose();
+    this.glareMaterial.dispose();
+    this.glareTexture.dispose();
   }
 }

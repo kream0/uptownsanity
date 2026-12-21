@@ -1,9 +1,72 @@
 import * as THREE from 'three';
+import { MeshBasicNodeMaterial } from 'three/webgpu';
+import {
+  Fn,
+  clamp,
+  cos,
+  dot,
+  float,
+  floor,
+  fract,
+  max,
+  mix,
+  normalize,
+  positionGeometry,
+  pow,
+  sin,
+  smoothstep,
+  uniform,
+  uv,
+  varying,
+  vec2,
+  vec3,
+  vec4,
+} from 'three/tsl';
 import { BAY_SHORELINE_X, BLOCK_STRIDE } from './Terrain';
 
+// WGSL & GLSL ES 3.0 safe inverted smoothstep (low < high always enforced)
+function invSmoothstep(low: number, high: number, x: any) {
+  return float(1.0).sub(smoothstep(low, high, x));
+}
+
+// WGSL-safe pow (avoids NaN when base <= 0)
+function safePow(base: any, exponent: number) {
+  return pow(max(base, 0.0001), exponent);
+}
+
+const cloudHash = Fn(([p]: [any]) => {
+  return fract(sin(dot(p, vec2(127.1, 311.7))).mul(43758.5453123));
+});
+
+const cloudNoise = Fn(([p]: [any]) => {
+  const i = floor(p);
+  const f = fract(p);
+  const u = f.mul(f).mul(vec2(3.0).sub(f.mul(2.0)));
+  const a = cloudHash(i);
+  const b = cloudHash(i.add(vec2(1.0, 0.0)));
+  const c = cloudHash(i.add(vec2(0.0, 1.0)));
+  const d = cloudHash(i.add(vec2(1.0, 1.0)));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+});
+
+const cloudFbm = Fn(([pIn]: [any]) => {
+  // 3-octave rotated FBM matching GLSL mat2(0.8, 0.6, -0.6, 0.8)
+  const rotStep = (q: any) =>
+    vec2(q.x.mul(0.8).sub(q.y.mul(0.6)), q.x.mul(0.6).add(q.y.mul(0.8)))
+      .mul(2.06)
+      .add(vec2(1.7, 9.2));
+
+  const n0 = cloudNoise(pIn).mul(0.54);
+  const p1 = rotStep(pIn);
+  const n1 = cloudNoise(p1).mul(0.27);
+  const p2 = rotStep(p1);
+  const n2 = cloudNoise(p2).mul(0.135);
+  return n0.add(n1).add(n2);
+});
+
 /**
- * Volumetric Atmosphere System:
- * - Procedural FBM Raymarched Coastal San Francisco Cloud Canopy with Mie silver-lining scattering
+ * Volumetric Atmosphere System (Three.js r187 TSL WebGPU + WebGL2):
+ * - Procedural FBM Coastal San Francisco Cloud Canopy with calibrated non-blinding Mie silver-lining scattering
  * - Volumetric Crepuscular God-Ray light shafts streaming between downtown skyscrapers
  * - Low-lying San Francisco Bay coastal fog banks drifting near the Golden Gate
  * - Dynamic Wind vector & optional Rainstorm sheet-lightning flash
@@ -13,144 +76,100 @@ export class VolumetricAtmosphere {
   public readonly wind = new THREE.Vector2(1.4, -0.6);
   public lightningFlash = 0;
 
-  private cloudMat: THREE.ShaderMaterial;
-  private shaftMat: THREE.ShaderMaterial;
+  private cloudMat: MeshBasicNodeMaterial;
+  private shaftMat: MeshBasicNodeMaterial;
   private shaftsGroup = new THREE.Group();
   private fogBanks: THREE.Mesh[] = [];
   private lightningCooldown = 5.0;
 
+  // Cloud TSL Uniforms
+  private uCloudTime = uniform(0);
+  private uSunDir = uniform(new THREE.Vector3(-0.6, 0.25, -0.5).normalize());
+  private uSunColor = uniform(new THREE.Color(0xffc98b));
+  private uCloudBase = uniform(new THREE.Color(0x9fb0c2));
+  private uCloudLit = uniform(new THREE.Color(0xfff1dc));
+  private uCoverage = uniform(0.48);
+  private uLightning = uniform(0.0);
+  private uMieStrength = uniform(0.28);
+
+  // God-ray shaft TSL Uniforms
+  private uShaftColor = uniform(new THREE.Color(0xffd294));
+  private uShaftOpacity = uniform(0.032);
+  private uShaftTime = uniform(0);
+
   constructor() {
     // 1. Volumetric Raymarched Cloud Sky Canopy
     const cloudGeo = new THREE.SphereGeometry(1050, 36, 20, 0, Math.PI * 2, 0, Math.PI * 0.48);
-    this.cloudMat = new THREE.ShaderMaterial({
+    const vCloudDir = varying(normalize(positionGeometry), 'vCloudDir');
+
+    this.cloudMat = new MeshBasicNodeMaterial({
       side: THREE.BackSide,
       transparent: true,
       depthWrite: false,
       fog: false,
-      uniforms: {
-        uTime: { value: 0 },
-        uSunDir: { value: new THREE.Vector3(-0.6, 0.25, -0.5).normalize() },
-        uSunColor: { value: new THREE.Color(0xffc98b) },
-        uCloudBase: { value: new THREE.Color(0x9fb0c2) },
-        uCloudLit: { value: new THREE.Color(0xfff1dc) },
-        uCoverage: { value: 0.48 },
-        uLightning: { value: 0.0 },
-        uMieStrength: { value: 0.28 },
-      },
-      vertexShader: /* glsl */ `
-        varying vec3 vWorldDir;
-        void main() {
-          vec4 wp = modelMatrix * vec4(position, 1.0);
-          vWorldDir = normalize(position);
-          gl_Position = projectionMatrix * viewMatrix * wp;
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform float uTime;
-        uniform vec3 uSunDir;
-        uniform vec3 uSunColor;
-        uniform vec3 uCloudBase;
-        uniform vec3 uCloudLit;
-        uniform float uCoverage;
-        uniform float uLightning;
-        uniform float uMieStrength;
-        varying vec3 vWorldDir;
-
-        float hash(vec2 p) {
-          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
-        }
-
-        float noise(vec2 p) {
-          vec2 i = floor(p);
-          vec2 f = fract(p);
-          vec2 u = f * f * (3.0 - 2.0 * f);
-          return mix(
-            mix(hash(i + vec2(0.0, 0.0)), hash(i + vec2(1.0, 0.0)), u.x),
-            mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
-            u.y
-          );
-        }
-
-        float fbm(vec2 p) {
-          float v = 0.0;
-          float a = 0.54;
-          mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
-          for (int i = 0; i < 3; i++) {
-            v += a * noise(p);
-            p = rot * p * 2.06 + vec2(1.7, 9.2);
-            a *= 0.5;
-          }
-          return v;
-        }
-
-        void main() {
-          vec3 dir = normalize(vWorldDir);
-          if (dir.y < 0.03) discard;
-
-          // Project ray onto curved high-altitude cloud plane
-          vec2 uv = dir.xz / (dir.y + 0.16) * 1.45;
-          vec2 drift = vec2(uTime * 0.018, -uTime * 0.009);
-
-          float d1 = fbm(uv + drift);
-          float d2 = noise(uv * 3.1 - drift * 1.5 + d1 * 0.9);
-          float density = smoothstep(1.0 - uCoverage, 1.0 - uCoverage + 0.36, d1 * 0.76 + d2 * 0.28);
-
-          // Fade cleanly near horizon for seamless aerial perspective
-          float horizonFade = smoothstep(0.04, 0.24, dir.y);
-          float alpha = density * horizonFade * 0.62;
-          if (alpha < 0.01) discard;
-
-          // Restrained natural Mie silver-lining scattering (never blinds around sun or moon!)
-          vec2 sunStep = uSunDir.xz * 0.18;
-          float shadowSample = noise(uv * 2.0 + drift * 2.0 + sunStep * 2.0);
-          float selfShadow = clamp(1.0 - (shadowSample - d1) * 1.4, 0.32, 1.0);
-          float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
-          float mieHalo = (pow(sunDot, 9.0) * 0.22 + pow(sunDot, 36.0) * 0.16) * uMieStrength;
-
-          vec3 col = mix(uCloudBase, uCloudLit, selfShadow * 0.74 + 0.16);
-          col += uSunColor * mieHalo * (1.0 - density * 0.55);
-          col += vec3(0.55, 0.68, 0.85) * uLightning * 0.65;
-
-          gl_FragColor = vec4(col, alpha);
-        }
-      `,
+      alphaTest: 0.01,
     });
+
+    this.cloudMat.colorNode = Fn(() => {
+      const dir = normalize(vCloudDir);
+      const safeDirY = max(dir.y, 0.001);
+
+      // Project ray onto curved high-altitude cloud plane
+      const cloudUv = dir.xz.div(safeDirY.add(0.16)).mul(1.45);
+      const drift = vec2(this.uCloudTime.mul(0.018), this.uCloudTime.mul(-0.009));
+
+      const d1 = cloudFbm(cloudUv.add(drift));
+      const d2 = cloudNoise(cloudUv.mul(3.1).sub(drift.mul(1.5)).add(d1.mul(0.9)));
+      const edgeLow = float(1.0).sub(this.uCoverage);
+      const edgeHigh = edgeLow.add(0.36);
+      const density = smoothstep(edgeLow, edgeHigh, d1.mul(0.76).add(d2.mul(0.28)));
+
+      // Fade cleanly near horizon for seamless aerial perspective (drops to 0 for dir.y <= 0.04, triggering alphaTest discard)
+      const horizonFade = smoothstep(0.04, 0.24, dir.y);
+      const alpha = density.mul(horizonFade).mul(0.62);
+
+      // Calibrated v4.5.1 restrained natural Mie silver-lining scattering (never blinds around sun or moon!)
+      const sunStep = this.uSunDir.xz.mul(0.18);
+      const shadowSample = cloudNoise(cloudUv.mul(2.0).add(drift.mul(2.0)).add(sunStep.mul(2.0)));
+      const selfShadow = clamp(float(1.0).sub(shadowSample.sub(d1).mul(1.4)), 0.32, 1.0);
+      const sunDot = max(dot(dir, normalize(this.uSunDir)), 0.0);
+      const mieHalo = safePow(sunDot, 9.0)
+        .mul(0.22)
+        .add(safePow(sunDot, 36.0).mul(0.16))
+        .mul(this.uMieStrength);
+
+      let col: any = mix(this.uCloudBase, this.uCloudLit, selfShadow.mul(0.74).add(0.16));
+      col = col.add(this.uSunColor.mul(mieHalo).mul(float(1.0).sub(density.mul(0.55))));
+      col = col.add(vec3(0.55, 0.68, 0.85).mul(this.uLightning).mul(0.65));
+
+      return vec4(col, alpha);
+    })();
+
     const cloudDome = new THREE.Mesh(cloudGeo, this.cloudMat);
     cloudDome.frustumCulled = false;
     this.group.add(cloudDome);
 
     // 2. Subtle Volumetric Crepuscular God-Ray Light Shafts between SF Skyscrapers
-    this.shaftMat = new THREE.ShaderMaterial({
+    this.shaftMat = new MeshBasicNodeMaterial({
       transparent: true,
       depthWrite: false,
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
-      uniforms: {
-        uColor: { value: new THREE.Color(0xffd294) },
-        uOpacity: { value: 0.032 },
-        uTime: { value: 0 },
-      },
-      vertexShader: /* glsl */ `
-        varying vec2 vUv;
-        void main() {
-          vUv = uv;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform vec3 uColor;
-        uniform float uOpacity;
-        uniform float uTime;
-        varying vec2 vUv;
-        void main() {
-          float edgeX = sin(vUv.x * 3.14159265);
-          float edgeY = smoothstep(0.0, 0.35, vUv.y) * smoothstep(1.0, 0.15, vUv.y);
-          float dust = 0.82 + 0.18 * sin(vUv.x * 14.0 + uTime * 0.7) * cos(vUv.y * 8.0 - uTime * 0.4);
-          float a = edgeX * edgeX * edgeY * uOpacity * dust;
-          gl_FragColor = vec4(uColor, a);
-        }
-      `,
+      fog: false,
     });
+
+    this.shaftMat.colorNode = Fn(() => {
+      const sUv = uv();
+      const edgeX = sin(sUv.x.mul(Math.PI));
+      const edgeY = smoothstep(0.0, 0.35, sUv.y).mul(invSmoothstep(0.15, 1.0, sUv.y));
+      const dust = float(0.82).add(
+        sin(sUv.x.mul(14.0).add(this.uShaftTime.mul(0.7)))
+          .mul(cos(sUv.y.mul(8.0).sub(this.uShaftTime.mul(0.4))))
+          .mul(0.18)
+      );
+      const a = edgeX.mul(edgeX).mul(edgeY).mul(this.uShaftOpacity).mul(dust);
+      return vec4(this.uShaftColor.rgb, a);
+    })();
 
     const shaftGeo = new THREE.PlaneGeometry(28, 128);
     const shaftCoords: Array<[number, number]> = [
@@ -214,33 +233,33 @@ export class VolumetricAtmosphere {
     // Keep cloud dome centered on camera horizontally
     this.group.children[0].position.set(cameraPos.x, 0, cameraPos.z);
 
-    this.cloudMat.uniforms['uTime'].value = time;
-    this.cloudMat.uniforms['uSunDir'].value.copy(sunDir);
-    this.cloudMat.uniforms['uSunColor'].value.copy(sunColor);
+    this.uCloudTime.value = time;
+    this.uSunDir.value.copy(sunDir);
+    this.uSunColor.value.copy(sunColor);
 
     const coverage = weather === 'rain' ? 0.78 : weather === 'foggy' ? 0.66 : 0.44;
-    this.cloudMat.uniforms['uCoverage'].value = THREE.MathUtils.lerp(
-      this.cloudMat.uniforms['uCoverage'].value,
+    this.uCoverage.value = THREE.MathUtils.lerp(
+      this.uCoverage.value,
       coverage,
       Math.min(1, dt * 2)
     );
 
     if (tod === 'night') {
-      this.cloudMat.uniforms['uCloudBase'].value.setHex(0x131c2b);
-      this.cloudMat.uniforms['uCloudLit'].value.setHex(0x283a58);
-      this.cloudMat.uniforms['uMieStrength'].value = 0.06;
+      this.uCloudBase.value.setHex(0x131c2b);
+      this.uCloudLit.value.setHex(0x283a58);
+      this.uMieStrength.value = 0.06;
     } else if (tod === 'dusk') {
-      this.cloudMat.uniforms['uCloudBase'].value.setHex(0x4b425c);
-      this.cloudMat.uniforms['uCloudLit'].value.setHex(0xd68964);
-      this.cloudMat.uniforms['uMieStrength'].value = 0.30;
+      this.uCloudBase.value.setHex(0x4b425c);
+      this.uCloudLit.value.setHex(0xd68964);
+      this.uMieStrength.value = 0.3;
     } else if (tod === 'golden') {
-      this.cloudMat.uniforms['uCloudBase'].value.setHex(0x7c8696);
-      this.cloudMat.uniforms['uCloudLit'].value.setHex(0xebd2b0);
-      this.cloudMat.uniforms['uMieStrength'].value = 0.28;
+      this.uCloudBase.value.setHex(0x7c8696);
+      this.uCloudLit.value.setHex(0xebd2b0);
+      this.uMieStrength.value = 0.28;
     } else {
-      this.cloudMat.uniforms['uCloudBase'].value.setHex(0x9fb2c7);
-      this.cloudMat.uniforms['uCloudLit'].value.setHex(0xedf2f7);
-      this.cloudMat.uniforms['uMieStrength'].value = 0.22;
+      this.uCloudBase.value.setHex(0x9fb2c7);
+      this.uCloudLit.value.setHex(0xedf2f7);
+      this.uMieStrength.value = 0.22;
     }
 
     // Storm sheet lightning flash in rain
@@ -252,15 +271,15 @@ export class VolumetricAtmosphere {
       }
     }
     this.lightningFlash = Math.max(0, this.lightningFlash - dt * 4.2);
-    this.cloudMat.uniforms['uLightning'].value = this.lightningFlash;
+    this.uLightning.value = this.lightningFlash;
 
     // Orient subtle Volumetric Crepuscular God-Ray Shafts toward sun
     const showShafts = godRaysEnabled && tod !== 'night' && weather !== 'rain';
     this.shaftsGroup.visible = showShafts;
     if (showShafts) {
-      this.shaftMat.uniforms['uTime'].value = time;
-      this.shaftMat.uniforms['uColor'].value.copy(sunColor);
-      this.shaftMat.uniforms['uOpacity'].value =
+      this.uShaftTime.value = time;
+      this.uShaftColor.value.copy(sunColor);
+      this.uShaftOpacity.value =
         tod === 'golden' ? 0.032 : tod === 'dusk' ? 0.042 : 0.018;
       const tiltZ = -Math.atan2(sunDir.x, Math.max(0.25, sunDir.y)) * 0.45;
       const yaw = Math.atan2(cameraPos.x - 84, cameraPos.z);

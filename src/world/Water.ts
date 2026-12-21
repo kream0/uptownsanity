@@ -1,4 +1,33 @@
 import * as THREE from 'three';
+import { MeshBasicNodeMaterial, MeshPhysicalNodeMaterial } from 'three/webgpu';
+import {
+  Fn,
+  cameraPosition,
+  clamp,
+  cos,
+  cross,
+  dot,
+  exp,
+  float,
+  floor,
+  fract,
+  length,
+  max,
+  mix,
+  modelWorldMatrix,
+  normalize,
+  normalWorldGeometry,
+  positionGeometry,
+  positionWorld,
+  pow,
+  sin,
+  smoothstep,
+  uniform,
+  varying,
+  vec2,
+  vec3,
+  vec4,
+} from 'three/tsl';
 import { BAY_SHORELINE_X, WATER_LEVEL } from './Terrain';
 
 interface BayBoat {
@@ -9,19 +38,66 @@ interface BayBoat {
   speed: number;
 }
 
+// WGSL & GLSL ES 3.0 safe inverted smoothstep (low < high always enforced)
+function invSmoothstep(low: any, high: any, x: any): any {
+  return float(1.0).sub(smoothstep(low, high, x));
+}
+
+// WGSL-safe pow (avoids NaN when base <= 0)
+function safePow(base: any, exponent: any): any {
+  return pow(max(base, 0.0001), exponent);
+}
+
+// Animated shallow-water Voronoi/interference caustics
+const waterCaustics = Fn(([p, t]: [any, any]) => {
+  const c1 = sin(p.x.mul(0.8).add(t.mul(1.4)).add(sin(p.y.mul(0.7).sub(t))));
+  const c2 = cos(p.y.mul(0.9).sub(t.mul(1.2)).add(cos(p.x.mul(0.65).add(t.mul(0.8)))));
+  const c3 = sin(p.x.add(p.y).mul(0.55).add(t.mul(1.6)));
+  const s = clamp(c1.mul(c2).add(c3.mul(0.5)).mul(0.5).add(0.5), 0.0, 1.0);
+  const s2 = s.mul(s);
+  return s2.mul(s2);
+});
+
+// Marin Headlands procedural 2D noise helpers
+const mhHash = Fn(([p]: [any]) => {
+  return fract(sin(dot(p, vec2(127.1, 311.7))).mul(43758.5453));
+});
+
+const mhNoise = Fn(([p]: [any]) => {
+  const i = floor(p);
+  const f = fract(p);
+  const u = f.mul(f).mul(vec2(3.0).sub(f.mul(2.0)));
+  const a = mhHash(i);
+  const b = mhHash(i.add(vec2(1.0, 0.0)));
+  const c = mhHash(i.add(vec2(0.0, 1.0)));
+  const d = mhHash(i.add(vec2(1.0, 1.0)));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+});
+
 /**
- * Upgraded San Francisco Bay Water System:
- * - Multi-octave Gerstner + FFT-style capillary spectrum waves
+ * Upgraded San Francisco Bay Water System (Three.js r187 TSL WebGPU + WebGL2):
+ * - Multi-octave Gerstner + capillary spectrum waves via TSL positionNode & analytical varyings
  * - Shallow-water animated underwater Caustics near Embarcadero piers
- * - Depth-based refraction/absorption tint, Fresnel sky/city reflections & shoreline foam
- * - Alcatraz Island with rotating lighthouse beam, Marin Headlands, and bobbing Bay Ferries
+ * - Depth-based refraction/absorption tint, Fresnel sky reflections, dual-lobe sun glitter & shoreline foam
+ * - Alcatraz Island with rotating lighthouse beam, TSL EON Marin Headlands, and bobbing Bay Ferries
  */
 export class BayWater {
   public readonly mesh: THREE.Group;
   private waterMesh: THREE.Mesh;
-  private material: THREE.ShaderMaterial;
+  private material: MeshBasicNodeMaterial;
   private boats: BayBoat[] = [];
   private lighthouseBeam: THREE.Mesh;
+
+  // TSL Uniforms updated per frame with zero allocations
+  private uTime = uniform(0);
+  private uSunDir = uniform(new THREE.Vector3(-0.6, 0.35, -0.5).normalize());
+  private uSunColor = uniform(new THREE.Color(0xffcfa0));
+  private uSkyColor = uniform(new THREE.Color(0x6b9ac4));
+  private uDeepColor = uniform(new THREE.Color(0x072133));
+  private uShallowColor = uniform(new THREE.Color(0x166b78));
+  private uFogColor = uniform(new THREE.Color(0xd8b493));
+  private uFogDensity = uniform(0.0017);
+  private uShoreX = uniform(BAY_SHORELINE_X);
 
   constructor() {
     this.mesh = new THREE.Group();
@@ -29,139 +105,128 @@ export class BayWater {
     const geo = new THREE.PlaneGeometry(1400, 1800, 36, 36);
     geo.rotateX(-Math.PI / 2);
 
-    this.material = new THREE.ShaderMaterial({
-      uniforms: {
-        uTime: { value: 0 },
-        uSunDir: { value: new THREE.Vector3(-0.6, 0.35, -0.5).normalize() },
-        uSunColor: { value: new THREE.Color(0xffcfa0) },
-        uSkyColor: { value: new THREE.Color(0x6b9ac4) },
-        uDeepColor: { value: new THREE.Color(0x072133) },
-        uShallowColor: { value: new THREE.Color(0x166b78) },
-        uFogColor: { value: new THREE.Color(0xd8b493) },
-        uFogDensity: { value: 0.0017 },
-        uShoreX: { value: BAY_SHORELINE_X },
-      },
-      vertexShader: /* glsl */ `
-        uniform float uTime;
-        varying vec3 vWorldPos;
-        varying vec3 vNormal;
-        varying float vWaveHeight;
+    // Build 4-octave Gerstner wave displacement & analytical tangent/binormal in TSL vertex stage
+    const worldBase = modelWorldMatrix.mul(vec4(positionGeometry, 1.0)).xyz;
+    const waves: Array<{ dx: number; dz: number; steepness: number; wavelength: number; speed: number }> = [
+      { dx: -0.85, dz: 0.35, steepness: 0.14, wavelength: 30.0, speed: 0.9 },
+      { dx: -0.4, dz: -0.8, steepness: 0.1, wavelength: 16.0, speed: 1.15 },
+      { dx: 0.35, dz: -0.88, steepness: 0.07, wavelength: 9.0, speed: 1.38 },
+      { dx: -0.6, dz: 0.72, steepness: 0.05, wavelength: 5.2, speed: 1.65 },
+    ];
 
-        vec3 gerstner(vec2 pos, vec2 dir, float steepness, float wavelength, float t, inout vec3 tangent, inout vec3 binormal) {
-          float k = 6.2831853 / wavelength;
-          float c = sqrt(9.8 / k);
-          vec2 d = normalize(dir);
-          float f = k * (dot(d, pos) - c * t);
-          float a = steepness / k;
+    let disp: any = vec3(0.0, 0.0, 0.0);
+    let tangent: any = vec3(1.0, 0.0, 0.0);
+    let binormal: any = vec3(0.0, 0.0, 1.0);
 
-          tangent += vec3(
-            -d.x * d.x * (steepness * sin(f)),
-            d.x * (steepness * cos(f)),
-            -d.x * d.y * (steepness * sin(f))
-          );
-          binormal += vec3(
-            -d.x * d.y * (steepness * sin(f)),
-            d.y * (steepness * cos(f)),
-            -d.y * d.y * (steepness * sin(f))
-          );
+    for (const w of waves) {
+      const len = Math.hypot(w.dx, w.dz);
+      const nx = w.dx / len;
+      const nz = w.dz / len;
+      const k = (Math.PI * 2) / w.wavelength;
+      const c = Math.sqrt(9.8 / k);
+      const a = w.steepness / k;
+      const s = w.steepness;
 
-          return vec3(d.x * (a * cos(f)), a * sin(f), d.y * (a * cos(f)));
-        }
+      const phase = dot(vec2(nx, nz), worldBase.xz).sub(this.uTime.mul(w.speed * c)).mul(k);
+      const cosF = cos(phase);
+      const sinF = sin(phase);
 
-        void main() {
-          vec4 world = modelMatrix * vec4(position, 1.0);
-          vec3 tangent = vec3(1.0, 0.0, 0.0);
-          vec3 binormal = vec3(0.0, 0.0, 1.0);
-          vec3 disp = vec3(0.0);
+      tangent = tangent.add(
+        vec3(
+          sinF.mul(-nx * nx * s),
+          cosF.mul(nx * s),
+          sinF.mul(-nx * nz * s)
+        )
+      );
+      binormal = binormal.add(
+        vec3(
+          sinF.mul(-nx * nz * s),
+          cosF.mul(nz * s),
+          sinF.mul(-nz * nz * s)
+        )
+      );
+      disp = disp.add(vec3(cosF.mul(nx * a), sinF.mul(a), cosF.mul(nz * a)));
+    }
 
-          disp += gerstner(world.xz, vec2(-0.85, 0.35), 0.14, 30.0, uTime * 0.9, tangent, binormal);
-          disp += gerstner(world.xz, vec2(-0.4, -0.8), 0.10, 16.0, uTime * 1.15, tangent, binormal);
-          disp += gerstner(world.xz, vec2(0.35, -0.88), 0.07, 9.0, uTime * 1.38, tangent, binormal);
-          disp += gerstner(world.xz, vec2(-0.6, 0.72), 0.05, 5.2, uTime * 1.65, tangent, binormal);
+    const vWaterWorldPos = varying(vec3(worldBase.add(disp)), 'vWaterWorldPos');
+    const vWaterNormal = varying(vec3(normalize(cross(binormal, tangent))), 'vWaterNormal');
+    const vWaveHeight = varying(float(disp.y), 'vWaveHeight');
 
-          world.xyz += disp;
-          vWorldPos = world.xyz;
-          vWaveHeight = disp.y;
-          vNormal = normalize(cross(binormal, tangent));
-
-          gl_Position = projectionMatrix * viewMatrix * world;
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform float uTime;
-        uniform vec3 uSunDir;
-        uniform vec3 uSunColor;
-        uniform vec3 uSkyColor;
-        uniform vec3 uDeepColor;
-        uniform vec3 uShallowColor;
-        uniform vec3 uFogColor;
-        uniform float uFogDensity;
-        uniform float uShoreX;
-
-        varying vec3 vWorldPos;
-        varying vec3 vNormal;
-        varying float vWaveHeight;
-
-        // Animated shallow-water Voronoi/interference caustics
-        float caustics(vec2 p, float t) {
-          float c1 = sin(p.x * 0.8 + t * 1.4 + sin(p.y * 0.7 - t));
-          float c2 = cos(p.y * 0.9 - t * 1.2 + cos(p.x * 0.65 + t * 0.8));
-          float c3 = sin((p.x + p.y) * 0.55 + t * 1.6);
-          return pow(clamp((c1 * c2 + c3 * 0.5) * 0.5 + 0.5, 0.0, 1.0), 4.0);
-        }
-
-        void main() {
-          vec3 V = normalize(cameraPosition - vWorldPos);
-
-          // Multi-frequency animated capillary ripples (flow map feel)
-          float r1 = sin(vWorldPos.x * 0.62 + uTime * 1.8) * cos(vWorldPos.z * 0.54 - uTime * 1.3);
-          float r2 = sin(vWorldPos.x * 1.45 - uTime * 2.2 + vWorldPos.z * 0.95);
-          float r3 = cos(vWorldPos.x * 2.7 + vWorldPos.z * 2.1 - uTime * 3.1);
-          vec3 N = normalize(vNormal + vec3(r1 * 0.075 + r2 * 0.045 + r3 * 0.025, 0.0, r2 * 0.065 - r3 * 0.025));
-
-          // Depth-based water refraction/absorption tint near Embarcadero seawall
-          float shoreDist = max(0.0, vWorldPos.x - uShoreX);
-          float depthFactor = smoothstep(0.0, 68.0, shoreDist);
-          vec3 baseWater = mix(uShallowColor, uDeepColor, depthFactor);
-
-          // Underwater caustics shimmering in shallow Embarcadero bayfront
-          float shallowMask = 1.0 - smoothstep(0.0, 42.0, shoreDist);
-          float caust = caustics(vWorldPos.xz * 0.38, uTime) * shallowMask;
-          baseWater += vec3(0.28, 0.68, 0.75) * caust * 0.55;
-
-          // Subsurface wave-crest teal translucency when backlit by sun
-          vec3 L = normalize(uSunDir);
-          float sss = pow(max(dot(V, -L + N * 0.45), 0.0), 3.0) * smoothstep(0.0, 0.5, vWaveHeight);
-          baseWater += vec3(0.08, 0.42, 0.45) * sss * 0.6;
-
-          // Schlick Fresnel reflection of physical sky
-          float NdotV = max(dot(N, V), 0.001);
-          float fresnel = 0.04 + 0.96 * pow(1.0 - NdotV, 4.2);
-          vec3 reflSky = mix(uSkyColor * 0.7, uSkyColor * 1.2, clamp(N.y, 0.0, 1.0));
-          vec3 color = mix(baseWater, reflSky, clamp(fresnel * 0.92, 0.0, 0.94));
-
-          // Dual-lobe GGX-inspired sun specular glitter trail
-          vec3 H = normalize(L + V);
-          float specBroad = pow(max(dot(N, H), 0.0), 46.0) * 0.36;
-          float specSharp = pow(max(dot(N, H), 0.0), 380.0) * 2.8;
-          color += uSunColor * (specBroad + specSharp);
-
-          // Shoreline breaking waves & crest foam
-          float waveBreak = sin(shoreDist * 0.65 - uTime * 2.6 + sin(vWorldPos.z * 0.08) * 3.0);
-          float shoreFoam = (1.0 - smoothstep(0.0, 14.0, shoreDist)) * (0.48 + 0.52 * smoothstep(0.1, 0.85, waveBreak));
-          float crestFoam = smoothstep(0.25, 0.52, vWaveHeight) * 0.42;
-          float foam = clamp(shoreFoam + crestFoam, 0.0, 0.88);
-          color = mix(color, vec3(0.92, 0.96, 1.0), foam * 0.82);
-
-          // Exponential height-fog blend
-          float dist = length(cameraPosition - vWorldPos);
-          float fogFactor = 1.0 - exp(-pow(uFogDensity * dist, 2.0));
-          color = mix(color, uFogColor, clamp(fogFactor, 0.0, 1.0));
-
-          gl_FragColor = vec4(color, 1.0);
-        }
-      `,
+    this.material = new MeshBasicNodeMaterial({
+      fog: false,
     });
+
+    this.material.positionNode = positionGeometry.add(disp);
+
+    this.material.colorNode = Fn(() => {
+      const wp = vWaterWorldPos;
+      const V = normalize(cameraPosition.sub(wp));
+
+      // Multi-frequency animated capillary ripples
+      const r1 = sin(wp.x.mul(0.62).add(this.uTime.mul(1.8))).mul(
+        cos(wp.z.mul(0.54).sub(this.uTime.mul(1.3)))
+      );
+      const r2 = sin(wp.x.mul(1.45).sub(this.uTime.mul(2.2)).add(wp.z.mul(0.95)));
+      const r3 = cos(wp.x.mul(2.7).add(wp.z.mul(2.1)).sub(this.uTime.mul(3.1)));
+      const rippleOffset = vec3(
+        r1.mul(0.075).add(r2.mul(0.045)).add(r3.mul(0.025)),
+        0.0,
+        r2.mul(0.065).sub(r3.mul(0.025))
+      );
+      const N = normalize(vWaterNormal.add(rippleOffset));
+
+      // Depth-based water refraction/absorption tint near Embarcadero seawall
+      const shoreDist = max(0.0, wp.x.sub(this.uShoreX));
+      const depthFactor = smoothstep(0.0, 68.0, shoreDist);
+      let baseWater: any = mix(this.uShallowColor, this.uDeepColor, depthFactor);
+
+      // Underwater caustics shimmering in shallow Embarcadero bayfront
+      const shallowMask = invSmoothstep(0.0, 42.0, shoreDist);
+      const caust = waterCaustics(wp.xz.mul(0.38), this.uTime).mul(shallowMask);
+      baseWater = baseWater.add(vec3(0.28, 0.68, 0.75).mul(caust).mul(0.55));
+
+      // Subsurface wave-crest teal translucency when backlit by sun
+      const L = normalize(this.uSunDir);
+      const sssDot = max(dot(V, L.negate().add(N.mul(0.45))), 0.0);
+      const sss = sssDot.mul(sssDot).mul(sssDot).mul(smoothstep(0.0, 0.5, vWaveHeight));
+      baseWater = baseWater.add(vec3(0.08, 0.42, 0.45).mul(sss).mul(0.6));
+
+      // Schlick Fresnel reflection of physical sky
+      const NdotV = max(dot(N, V), 0.001);
+      const fresnel = float(0.04).add(safePow(float(1.0).sub(NdotV), 4.2).mul(0.96));
+      const reflSky = mix(
+        this.uSkyColor.mul(0.7),
+        this.uSkyColor.mul(1.2),
+        clamp(N.y, 0.0, 1.0)
+      );
+      let col: any = mix(baseWater, reflSky, clamp(fresnel.mul(0.92), 0.0, 0.94));
+
+      // Dual-lobe GGX-inspired sun specular glitter trail
+      const H = normalize(L.add(V));
+      const NdotH = max(dot(N, H), 0.0);
+      const specBroad = safePow(NdotH, 46.0).mul(0.36);
+      const specSharp = safePow(NdotH, 380.0).mul(2.8);
+      col = col.add(this.uSunColor.mul(specBroad.add(specSharp)));
+
+      // Shoreline breaking waves & crest foam
+      const waveBreak = sin(
+        shoreDist.mul(0.65).sub(this.uTime.mul(2.6)).add(sin(wp.z.mul(0.08)).mul(3.0))
+      );
+      const shoreFoam = invSmoothstep(0.0, 14.0, shoreDist).mul(
+        float(0.48).add(smoothstep(0.1, 0.85, waveBreak).mul(0.52))
+      );
+      const crestFoam = smoothstep(0.25, 0.52, vWaveHeight).mul(0.42);
+      const foam = clamp(shoreFoam.add(crestFoam), 0.0, 0.88);
+      col = mix(col, vec3(0.92, 0.96, 1.0), foam.mul(0.82));
+
+      // Exponential height-fog blend
+      const dist = length(cameraPosition.sub(wp));
+      const fd = this.uFogDensity.mul(dist);
+      const fogFactor = float(1.0).sub(exp(fd.mul(fd).negate()));
+      col = mix(col, this.uFogColor, clamp(fogFactor, 0.0, 1.0));
+
+      return vec4(col, 1.0);
+    })();
 
     this.waterMesh = new THREE.Mesh(geo, this.material);
     this.waterMesh.position.set(BAY_SHORELINE_X + 680, WATER_LEVEL, 0);
@@ -226,11 +291,6 @@ export class BayWater {
     const ridgeGeo = new THREE.PlaneGeometry(ridgeW, ridgeD, 84, 24);
     ridgeGeo.rotateX(-Math.PI / 2);
     const rPos = ridgeGeo.attributes.position as THREE.BufferAttribute;
-    const rColors = new Float32Array(rPos.count * 3);
-    const colLow = new THREE.Color(0x475244);   // Coastal bluff & dark cypress ravines
-    const colMid = new THREE.Color(0x6e6c4e);   // Golden California coastal chaparral grass
-    const colPeak = new THREE.Color(0x887d66);  // Sun-bleached Marin ridge crests
-    const tmpCol = new THREE.Color();
 
     for (let i = 0; i < rPos.count; i++) {
       const lx = rPos.getX(i); // -760..760
@@ -249,78 +309,45 @@ export class BayWater {
       const ravine = 1.0 - Math.abs(Math.sin(lx * 0.018 - lz * 0.014)) * 0.28;
       const height = Math.max(-4, envelope * (62 + 78 * h1 * h2 + 22 * h3) * ravine - 3.5);
       rPos.setY(i, height);
-
-      // Vertex-colored elevation & ravine shading
-      const elev = THREE.MathUtils.clamp(height / 115, 0, 1);
-      if (elev < 0.5) {
-        tmpCol.copy(colLow).lerp(colMid, elev * 2);
-      } else {
-        tmpCol.copy(colMid).lerp(colPeak, (elev - 0.5) * 2);
-      }
-      tmpCol.multiplyScalar(0.84 + 0.26 * ravine);
-      rColors[i * 3] = tmpCol.r;
-      rColors[i * 3 + 1] = tmpCol.g;
-      rColors[i * 3 + 2] = tmpCol.b;
     }
-    ridgeGeo.setAttribute('color', new THREE.BufferAttribute(rColors, 3));
     ridgeGeo.computeVertexNormals();
 
-    const headlandMat = new THREE.MeshStandardMaterial({
-      vertexColors: true,
+    // Marin Headlands TSL NodeMaterial with EON rough diffuse (coastal basalt, cypress/chaparral, golden ridge grass & Pacific mist)
+    const headlandMat = new MeshPhysicalNodeMaterial({
       roughness: 0.94,
       metalness: 0.02,
+      diffuseRoughness: 0.88,
       envMapIntensity: 0.55,
     });
-    headlandMat.onBeforeCompile = (shader) => {
-      shader.vertexShader =
-        `varying vec3 vHeadWorldPos;
-         varying vec3 vHeadNorm;\n` +
-        shader.vertexShader.replace(
-          '#include <worldpos_vertex>',
-          `#include <worldpos_vertex>
-           vHeadWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
-           vHeadNorm = normalize(mat3(modelMatrix) * objectNormal);`
-        );
-      shader.fragmentShader =
-        `varying vec3 vHeadWorldPos;
-         varying vec3 vHeadNorm;
-         float mhHash(vec2 p) {
-           return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
-         }
-         float mhNoise(vec2 p) {
-           vec2 i = floor(p);
-           vec2 f = fract(p);
-           vec2 u = f * f * (3.0 - 2.0 * f);
-           return mix(
-             mix(mhHash(i), mhHash(i + vec2(1.0, 0.0)), u.x),
-             mix(mhHash(i + vec2(0.0, 1.0)), mhHash(i + vec2(1.0, 1.0)), u.x),
-             u.y
-           );
-         }\n` +
-        shader.fragmentShader.replace(
-          '#include <color_fragment>',
-          `#include <color_fragment>
-           vec3 hn = normalize(vHeadNorm);
-           float slope = 1.0 - clamp(hn.y, 0.0, 1.0);
-           float nMacro = mhNoise(vHeadWorldPos.xz * 0.018);
-           float nMid = mhNoise(vHeadWorldPos.xz * 0.065 + vec2(3.1, 7.4));
-           float nStrata = mhNoise(vec2(vHeadWorldPos.x * 0.03, vHeadWorldPos.y * 0.16));
-           float elev = clamp((vHeadWorldPos.y + 4.0) / 115.0, 0.0, 1.0);
-           // California Marin Headlands biomes: deep dark coastal basalt cliff, rich olive cypress/chaparral, sun-baked golden ridge grass
-           vec3 rockCol = mix(vec3(0.06, 0.06, 0.07), vec3(0.15, 0.12, 0.10), nStrata);
-           vec3 scrubCol = mix(vec3(0.05, 0.09, 0.05), vec3(0.12, 0.16, 0.08), nMid);
-           vec3 grassCol = mix(vec3(0.24, 0.19, 0.11), vec3(0.35, 0.27, 0.15), nMacro);
-           vec3 bio = mix(scrubCol, grassCol, smoothstep(0.32, 0.78, elev + (nMacro - 0.5) * 0.35));
-           float cliffMask = smoothstep(0.12, 0.36, slope + (nStrata - 0.5) * 0.16);
-           bio = mix(bio, rockCol, cliffMask);
-           // Crisp shadowed ravine crevices + soft Pacific marine-layer mist near waterline
-           float crevice = mix(0.62, 1.16, nMid * 0.55 + nStrata * 0.45);
-           bio *= crevice;
-           float coastalMist = smoothstep(38.0, -2.0, vHeadWorldPos.y) * 0.32;
-           vec3 mistCol = vec3(0.46, 0.44, 0.45);
-           diffuseColor.rgb = mix(bio, mistCol, coastalMist);`
-        );
-    };
+    headlandMat.colorNode = Fn(() => {
+      const wp = positionWorld;
+      const hn = normalize(normalWorldGeometry);
+      const slope = float(1.0).sub(clamp(hn.y, 0.0, 1.0));
+      const nMacro = mhNoise(wp.xz.mul(0.018));
+      const nMid = mhNoise(wp.xz.mul(0.065).add(vec2(3.1, 7.4)));
+      const nStrata = mhNoise(vec2(wp.x.mul(0.03), wp.y.mul(0.16)));
+      const elev = clamp(wp.y.add(4.0).div(115.0), 0.0, 1.0);
+
+      // California Marin Headlands biomes: dark coastal basalt cliff, olive cypress/chaparral, sun-baked golden ridge grass
+      const rockCol = mix(vec3(0.06, 0.06, 0.07), vec3(0.15, 0.12, 0.1), nStrata);
+      const scrubCol = mix(vec3(0.05, 0.09, 0.05), vec3(0.12, 0.16, 0.08), nMid);
+      const grassCol = mix(vec3(0.24, 0.19, 0.11), vec3(0.35, 0.27, 0.15), nMacro);
+      let bio: any = mix(
+        scrubCol,
+        grassCol,
+        smoothstep(0.32, 0.78, elev.add(nMacro.sub(0.5).mul(0.35)))
+      );
+      const cliffMask = smoothstep(0.12, 0.36, slope.add(nStrata.sub(0.5).mul(0.16)));
+      bio = mix(bio, rockCol, cliffMask);
+
+      // Crisp shadowed ravine crevices + soft Pacific marine-layer mist near waterline
+      const crevice = mix(0.62, 1.16, nMid.mul(0.55).add(nStrata.mul(0.45)));
+      bio = bio.mul(crevice);
+      const coastalMist = invSmoothstep(-2.0, 38.0, wp.y).mul(0.32);
+      const mistCol = vec3(0.46, 0.44, 0.45);
+      return vec4(mix(bio, mistCol, coastalMist), 1.0);
+    })();
+
     const headlands = new THREE.Mesh(ridgeGeo, headlandMat);
     headlands.position.set(160, WATER_LEVEL, -840);
     this.mesh.add(headlands);
@@ -361,12 +388,12 @@ export class BayWater {
     fogColor: THREE.Color,
     fogDensity: number
   ): void {
-    this.material.uniforms['uTime'].value = time;
-    this.material.uniforms['uSunDir'].value.copy(sunDir);
-    this.material.uniforms['uSunColor'].value.copy(sunColor);
-    this.material.uniforms['uSkyColor'].value.copy(skyColor);
-    this.material.uniforms['uFogColor'].value.copy(fogColor);
-    this.material.uniforms['uFogDensity'].value = fogDensity;
+    this.uTime.value = time;
+    this.uSunDir.value.copy(sunDir);
+    this.uSunColor.value.copy(sunColor);
+    this.uSkyColor.value.copy(skyColor);
+    this.uFogColor.value.copy(fogColor);
+    this.uFogDensity.value = fogDensity;
 
     // Rotate Alcatraz Lighthouse beam
     this.lighthouseBeam.rotation.y = time * 0.7;

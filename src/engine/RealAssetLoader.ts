@@ -1,9 +1,11 @@
 /// <reference types="vite/client" />
 import * as THREE from 'three';
-import { GLTFLoader, GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
-import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import type { WebGPURenderer } from 'three/webgpu';
+import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js';
+import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
+import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 export interface LoadedPBRSet {
   map: THREE.Texture;
@@ -13,14 +15,28 @@ export interface LoadedPBRSet {
   emissiveMap?: THREE.Texture;
 }
 
+export interface LoadTextureOptions {
+  isColor?: boolean;
+  repeatX?: number;
+  repeatY?: number;
+  rotation?: number;
+  fallbackRelPath?: string;
+}
+
 const BASE = import.meta.env.BASE_URL || '/';
 
 const texLoader = new THREE.TextureLoader();
 const gltfLoader = new GLTFLoader();
 gltfLoader.setMeshoptDecoder(MeshoptDecoder);
-const rgbeLoader = new RGBELoader();
+const ktx2Loader = new KTX2Loader();
+ktx2Loader.setTranscoderPath(`${BASE}basis/`);
+gltfLoader.setKTX2Loader(ktx2Loader);
+const hdrLoader = new HDRLoader();
+
+let ktx2Initialized = false;
 
 const texCache = new Map<string, THREE.Texture>();
+const ktx2TexCache = new Map<string, Promise<THREE.Texture>>();
 const glbCache = new Map<string, Promise<GLTF>>();
 const hdriRawCache = new Map<string, Promise<THREE.DataTexture>>();
 
@@ -38,6 +54,55 @@ const IS_SW_GPU = (() => {
   }
 })();
 
+/**
+ * Initializes GPU-compressed texture transcoding (Basis Universal / KTX2) for both
+ * standalone textures and GLTF/GLB assets. Must be called immediately after
+ * `await renderer.init()` on WebGPURenderer (or after creating a WebGLRenderer).
+ */
+export function initAssetLoaders(renderer: THREE.WebGLRenderer | WebGPURenderer): KTX2Loader {
+  ktx2Loader.setTranscoderPath(`${BASE}basis/`);
+  ktx2Loader.detectSupport(renderer);
+  gltfLoader.setKTX2Loader(ktx2Loader);
+  ktx2Initialized = true;
+  return ktx2Loader;
+}
+
+export function getKTX2Loader(): KTX2Loader {
+  return ktx2Loader;
+}
+
+export function isKTX2Ready(): boolean {
+  return ktx2Initialized;
+}
+
+export function disposeAssetLoaders(): void {
+  ktx2Loader.dispose();
+  ktx2Initialized = false;
+  ktx2TexCache.clear();
+}
+
+function configureTexture<T extends THREE.Texture>(
+  tex: T,
+  isColor: boolean,
+  repeatX = 1,
+  repeatY = 1,
+  rotation = 0
+): T {
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(repeatX, repeatY);
+  if (rotation !== 0) {
+    tex.center.set(0.5, 0.5);
+    tex.rotation = rotation;
+  }
+  tex.anisotropy = IS_SW_GPU ? 1 : 8;
+  tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  if (tex.image != null) {
+    tex.needsUpdate = true;
+  }
+  return tex;
+}
+
 function loadCachedTexture(
   relPath: string,
   isColor: boolean,
@@ -51,17 +116,51 @@ function loadCachedTexture(
 
   const url = `${BASE}assets/textures/${relPath}`;
   const tex = texLoader.load(url);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(repeatX, repeatY);
-  if (rotation !== 0) {
-    tex.center.set(0.5, 0.5);
-    tex.rotation = rotation;
-  }
-  tex.anisotropy = IS_SW_GPU ? 1 : 8;
-  tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  configureTexture(tex, isColor, repeatX, repeatY, rotation);
   texCache.set(key, tex);
   return tex;
+}
+
+/**
+ * Loads a Basis/UASTC/ETC1S `.ktx2` texture asynchronously with automatic `.webp`
+ * fallback if KTX2 hasn't been initialized yet or the `.ktx2` file is unavailable.
+ */
+export function loadKTX2Texture(
+  relPath: string,
+  opts?: LoadTextureOptions
+): Promise<THREE.Texture> {
+  const isColor = opts?.isColor ?? true;
+  const rx = opts?.repeatX ?? 1;
+  const ry = opts?.repeatY ?? 1;
+  const rot = opts?.rotation ?? 0;
+
+  const ktx2Rel = /\.(ktx2|webp|png|jpe?g)$/i.test(relPath)
+    ? relPath.replace(/\.(webp|png|jpe?g)$/i, '.ktx2')
+    : `${relPath}.ktx2`;
+  const webpRel =
+    opts?.fallbackRelPath ??
+    (/\.(ktx2|webp|png|jpe?g)$/i.test(relPath)
+      ? relPath.replace(/\.(ktx2|png|jpe?g)$/i, '.webp')
+      : `${relPath}.webp`);
+
+  const key = `${ktx2Rel}|${webpRel}|${isColor ? 1 : 0}|${rx}|${ry}|${rot.toFixed(3)}`;
+  const existing = ktx2TexCache.get(key);
+  if (existing) return existing;
+
+  const loadWebpFallback = () =>
+    texLoader
+      .loadAsync(`${BASE}assets/textures/${webpRel}`)
+      .then((tex) => configureTexture(tex, isColor, rx, ry, rot));
+
+  const promise: Promise<THREE.Texture> = ktx2Initialized
+    ? ktx2Loader
+        .loadAsync(`${BASE}assets/textures/${ktx2Rel}`)
+        .then((tex) => configureTexture(tex, isColor, rx, ry, rot))
+        .catch(() => loadWebpFallback())
+    : loadWebpFallback();
+
+  ktx2TexCache.set(key, promise);
+  return promise;
 }
 
 /**
@@ -104,7 +203,7 @@ export function loadRealHDRITexture(tod: 'golden' | 'noon' | 'dusk' | 'night'): 
   if (existing) return existing;
 
   const url = `${BASE}assets/hdri/${tod}.hdr`;
-  const promise = rgbeLoader.loadAsync(url).then((tex) => {
+  const promise = hdrLoader.loadAsync(url).then((tex) => {
     // Soft-knee compress extreme raw sun/moon radiance spikes (50..400+ in raw .hdr)
     // so photographic skies stay rich without blinding bloom/anamorphic whiteouts!
     const raw = tex.image?.data as Uint16Array | Float32Array | undefined;

@@ -1,4 +1,13 @@
 import * as THREE from 'three';
+import { SpriteNodeMaterial } from 'three/webgpu';
+import {
+  Fn,
+  instancedBufferAttribute,
+  instancedDynamicBufferAttribute,
+  texture,
+  uv,
+  vec4,
+} from 'three/tsl';
 import { getSurfaceHeight } from '../world/Terrain';
 
 interface Particle {
@@ -16,8 +25,10 @@ interface Particle {
 }
 
 /**
- * Pooled GPU-friendly Points particle system for sparks (HDR emissive),
- * tire drift smoke, engine damage smoke/flames, hydrant water geysers, and nitro exhaust.
+ * Pooled GPU-instanced Sprite particle system (Three.js r187 TSL WebGPU + WebGL2):
+ * Uses instanced THREE.Sprite + SpriteNodeMaterial so particle sizes > 1px work natively
+ * on both WebGPU (where point primitives are clamped to 1px) and WebGL2 fallback!
+ * Drives HDR sparks, tire drift smoke, engine damage plumes/flames, hydrant water jets, and nitro exhaust.
  */
 export class ParticleSystem {
   public readonly group = new THREE.Group();
@@ -25,13 +36,19 @@ export class ParticleSystem {
   private readonly maxParticles = 900;
   private particles: Particle[] = [];
   private cursor = 0;
+  private dirty = true;
 
   private positions: Float32Array;
   private colors: Float32Array;
   private sizes: Float32Array;
   private alphas: Float32Array;
   private rotations: Float32Array;
-  private geometry: THREE.BufferGeometry;
+
+  private posAttr: THREE.InstancedBufferAttribute;
+  private colorAttr: THREE.InstancedBufferAttribute;
+  private sizeAttr: THREE.InstancedBufferAttribute;
+  private alphaAttr: THREE.InstancedBufferAttribute;
+  private rotAttr: THREE.InstancedBufferAttribute;
 
   // Skid mark decal ring buffer
   private readonly maxSkids = 260;
@@ -96,62 +113,45 @@ export class ParticleSystem {
         color: new THREE.Color(1, 1, 1),
       });
       this.positions[i * 3 + 1] = -9999;
+      this.sizes[i] = 0;
+      this.alphas[i] = 0;
       this.rotations[i] = Math.random() * Math.PI * 2;
     }
 
-    this.geometry = new THREE.BufferGeometry();
-    this.geometry.setAttribute('position', new THREE.BufferAttribute(this.positions, 3));
-    this.geometry.setAttribute('aColor', new THREE.BufferAttribute(this.colors, 3));
-    this.geometry.setAttribute('aSize', new THREE.BufferAttribute(this.sizes, 1));
-    this.geometry.setAttribute('aAlpha', new THREE.BufferAttribute(this.alphas, 1));
-    this.geometry.setAttribute('aRot', new THREE.BufferAttribute(this.rotations, 1));
+    this.posAttr = new THREE.InstancedBufferAttribute(this.positions, 3).setUsage(THREE.DynamicDrawUsage);
+    this.colorAttr = new THREE.InstancedBufferAttribute(this.colors, 3).setUsage(THREE.DynamicDrawUsage);
+    this.sizeAttr = new THREE.InstancedBufferAttribute(this.sizes, 1).setUsage(THREE.DynamicDrawUsage);
+    this.alphaAttr = new THREE.InstancedBufferAttribute(this.alphas, 1).setUsage(THREE.DynamicDrawUsage);
+    this.rotAttr = new THREE.InstancedBufferAttribute(this.rotations, 1);
+
+    const aPos = instancedDynamicBufferAttribute<'vec3'>(this.posAttr, 'vec3');
+    const aColor = instancedDynamicBufferAttribute<'vec3'>(this.colorAttr, 'vec3');
+    const aSize = instancedDynamicBufferAttribute<'float'>(this.sizeAttr, 'float');
+    const aAlpha = instancedDynamicBufferAttribute<'float'>(this.alphaAttr, 'float');
+    const aRot = instancedBufferAttribute<'float'>(this.rotAttr, 'float');
 
     const spriteTex = ParticleSystem.createVolumetricSmokeTexture();
-    const mat = new THREE.ShaderMaterial({
-      uniforms: {
-        uMap: { value: spriteTex },
-      },
-      vertexShader: /* glsl */ `
-        attribute vec3 aColor;
-        attribute float aSize;
-        attribute float aAlpha;
-        attribute float aRot;
-        varying vec3 vColor;
-        varying float vAlpha;
-        varying float vRot;
-        void main() {
-          vColor = aColor;
-          vAlpha = aAlpha;
-          vRot = aRot;
-          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-          gl_PointSize = clamp(aSize * (360.0 / max(1.0, -mvPos.z)), 1.0, 148.0);
-          gl_Position = projectionMatrix * mvPos;
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform sampler2D uMap;
-        varying vec3 vColor;
-        varying float vAlpha;
-        varying float vRot;
-        void main() {
-          vec2 uv = gl_PointCoord - 0.5;
-          float c = cos(vRot);
-          float s = sin(vRot);
-          vec2 rUv = vec2(uv.x * c - uv.y * s, uv.x * s + uv.y * c) + 0.5;
-          vec4 tex = texture2D(uMap, rUv);
-          float a = tex.a * vAlpha;
-          if (a < 0.01) discard;
-          gl_FragColor = vec4(vColor * tex.rgb, a);
-        }
-      `,
+
+    const mat = new SpriteNodeMaterial({
       transparent: true,
       depthWrite: false,
       blending: THREE.NormalBlending,
+      alphaTest: 0.01,
+      sizeAttenuation: true,
     });
 
-    const points = new THREE.Points(this.geometry, mat);
-    points.frustumCulled = false;
-    this.group.add(points);
+    mat.positionNode = aPos;
+    mat.scaleNode = aSize.mul(0.72);
+    mat.rotationNode = aRot;
+    mat.colorNode = Fn(() => {
+      const tex = texture(spriteTex, uv());
+      return vec4(tex.rgb.mul(aColor), tex.a.mul(aAlpha));
+    })();
+
+    const sprite = new THREE.Sprite(mat);
+    sprite.count = this.maxParticles;
+    sprite.frustumCulled = false;
+    this.group.add(sprite);
 
     // Persistent pooled skid mark decals
     const skidGeo = new THREE.PlaneGeometry(0.32, 1.35);
@@ -218,6 +218,7 @@ export class ParticleSystem {
     p.gravity = gravity;
     p.drag = drag;
     p.bounce = bounce;
+    this.dirty = true;
   }
 
   public emitSparks(origin: THREE.Vector3, count: number, intensity = 1): void {
@@ -227,7 +228,7 @@ export class ParticleSystem {
       const a = Math.random() * Math.PI * 2;
       const spd = (4 + Math.random() * 11) * intensity;
       v.set(Math.cos(a) * spd, 3 + Math.random() * 7 * intensity, Math.sin(a) * spd);
-      // HDR values > 1.0 trigger UnrealBloom glow!
+      // HDR values > 1.0 pop under AgX tone mapping
       c.setRGB(3.6, 1.8 + Math.random() * 1.4, 0.45);
       this.spawn(origin, v, 0.28 + Math.random() * 0.32, 0.35, 0.08, c, 24, 1.2, true);
     }
@@ -330,6 +331,8 @@ export class ParticleSystem {
   }
 
   public update(dt: number): void {
+    let anyActive = false;
+
     for (let i = 0; i < this.maxParticles; i++) {
       const p = this.particles[i];
       if (!p.active) continue;
@@ -338,10 +341,13 @@ export class ParticleSystem {
       if (p.age >= p.life) {
         p.active = false;
         this.positions[i * 3 + 1] = -9999;
+        this.sizes[i] = 0;
         this.alphas[i] = 0;
+        this.dirty = true;
         continue;
       }
 
+      anyActive = true;
       p.vel.y -= p.gravity * dt;
       p.vel.multiplyScalar(Math.max(0, 1 - p.drag * dt));
       p.pos.addScaledVector(p.vel, dt);
@@ -367,9 +373,12 @@ export class ParticleSystem {
       this.alphas[i] = (1 - t) * (1 - t * 0.35) * 0.85;
     }
 
-    (this.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
-    (this.geometry.attributes.aColor as THREE.BufferAttribute).needsUpdate = true;
-    (this.geometry.attributes.aSize as THREE.BufferAttribute).needsUpdate = true;
-    (this.geometry.attributes.aAlpha as THREE.BufferAttribute).needsUpdate = true;
+    if (anyActive || this.dirty) {
+      this.posAttr.needsUpdate = true;
+      this.colorAttr.needsUpdate = true;
+      this.sizeAttr.needsUpdate = true;
+      this.alphaAttr.needsUpdate = true;
+      this.dirty = anyActive;
+    }
   }
 }
