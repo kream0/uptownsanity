@@ -17,11 +17,14 @@ import {
 import {
   BAY_SHORELINE_X,
   BLOCK_STRIDE,
+  CylinderCollider,
+  DynamicBoxCollider,
   GRID_MAX,
   GRID_MIN,
   HALF_ROAD,
   ROAD_WIDTH,
   SIDEWALK_WIDTH,
+  SpatialColliderGrid,
   WATER_LEVEL,
   getTerrainHeight,
 } from './Terrain';
@@ -40,13 +43,14 @@ export interface CableCar {
   z: number;
   dir: number;
   speed: number;
+  collider: DynamicBoxCollider;
 }
 
 /**
  * Iconic San Francisco World-Building & Nature Set Dressing:
- * - Chinatown Dragon Gate with pagoda eaves & glowing red lanterns
- * - Animated San Francisco Cable Cars gliding up & down hilly central avenues
- * - Embarcadero waterfront palm trees & silver-steel SF-Oakland Bay Bridge span
+ * - Chinatown Dragon Gate with pagoda eaves, glowing red lanterns & solid flanking pillar colliders
+ * - Animated San Francisco Cable Cars gliding up & down hilly central avenues with dynamic solid colliders
+ * - Embarcadero waterfront palm trees (solid trunk colliders) & silver-steel SF-Oakland Bay Bridge span
  * - Interactive GPU-instanced Park Grass Field with coastal wind + car-tire bending (TSL positionNode)!
  * - Street-level storefront awnings & glowing neon signs for scale & storytelling
  */
@@ -55,10 +59,12 @@ export class SanFranciscoLandmarks {
   public readonly cableCars: CableCar[] = [];
   public readonly emissiveMaterials: CityPBRMaterial[] = [];
 
+  private readonly staticCylinders: CylinderCollider[] = [];
+  private registeredGrids = new WeakSet<SpatialColliderGrid>();
   private uGrassTime = uniform(0);
   private uCarPos = uniform(new THREE.Vector3(0, -100, 0));
 
-  constructor() {
+  constructor(colliderGrid?: SpatialColliderGrid) {
     this.buildChinatownGate();
     this.buildBayBridge();
     this.buildCableCars();
@@ -66,6 +72,24 @@ export class SanFranciscoLandmarks {
     this.buildInteractiveParkGrass();
     this.buildStorefrontAwningsAndNeon();
     this.buildMuniCatenaryWires();
+    if (colliderGrid) {
+      this.registerColliders(colliderGrid);
+    }
+  }
+
+  /**
+   * Registers Chinatown Dragon Gate pillars, Embarcadero palm trunks, and moving Powell St Cable Cars
+   * into the city's O(1) SpatialColliderGrid (idempotent).
+   */
+  public registerColliders(grid: SpatialColliderGrid): void {
+    if (this.registeredGrids.has(grid)) return;
+    this.registeredGrids.add(grid);
+    for (const cyl of this.staticCylinders) {
+      grid.addCylinder(cyl);
+    }
+    for (const cc of this.cableCars) {
+      grid.addDynamicBox(cc.collider);
+    }
   }
 
   private buildBayBridge(): void {
@@ -92,7 +116,7 @@ export class SanFranciscoLandmarks {
     });
     this.emissiveMaterials.push(lanternMat);
 
-    // Flanking crimson columns outside the 18m roadway
+    // Flanking crimson columns outside the 18m roadway (solid cylinder colliders!)
     const span = ROAD_WIDTH + 3.2;
     for (const sx of [-1, 1]) {
       const col = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.8, 10.5, 10), redMat);
@@ -103,6 +127,15 @@ export class SanFranciscoLandmarks {
       const base = new THREE.Mesh(new THREE.BoxGeometry(2.1, 1.4, 2.1), jadeMat);
       base.position.set(sx * (span * 0.5), 0.7, 0);
       gate.add(base);
+
+      this.staticCylinders.push({
+        x: gx + sx * (span * 0.5),
+        z: gz,
+        radius: 1.15,
+        minY: baseY - 1,
+        maxY: baseY + 11.0,
+        tag: 'column',
+      });
     }
 
     // Main ornate crossbeam & gold plaque
@@ -145,12 +178,25 @@ export class SanFranciscoLandmarks {
       [BLOCK_STRIDE, 120, -1],
     ];
 
-    for (const [rx, rz, dir] of routes) {
+    routes.forEach(([rx, rz, dir], idx) => {
       const g = createPowellCableCar(this.emissiveMaterials);
-      g.position.set(rx, getTerrainHeight(rx, rz), rz);
+      const y = getTerrainHeight(rx, rz);
+      g.position.set(rx, y, rz);
       this.group.add(g);
-      this.cableCars.push({ group: g, x: rx, z: rz, dir, speed: 7.4 });
-    }
+      const collider: DynamicBoxCollider = {
+        id: `cable_car_${idx}`,
+        minX: rx - 1.3,
+        maxX: rx + 1.3,
+        minZ: rz - 4.25,
+        maxZ: rz + 4.25,
+        minY: y - 0.5,
+        maxY: y + 3.6,
+        velX: 0,
+        velZ: dir * 7.4,
+        tag: 'cable_car',
+      };
+      this.cableCars.push({ group: g, x: rx, z: rz, dir, speed: 7.4, collider });
+    });
 
     // Upgrade both moving SF Cable Cars to the real 5,510-tri CC0 Powell Street Cable Car GLB
     // Batched once by PBR bucket (31 meshes / 24 mats -> ~4-5 draw calls per cable car, cutting ~52 DC!)
@@ -189,7 +235,16 @@ export class SanFranciscoLandmarks {
     for (let z = -230; z <= 230; z += 26) {
       if (Math.abs(z) < 28) continue; // Keep Ferry Building entrance open
       const px = BAY_SHORELINE_X - 4.6;
-      coords.push({ x: px, y: getTerrainHeight(px, z), z });
+      const py = getTerrainHeight(px, z);
+      coords.push({ x: px, y: py, z });
+      this.staticCylinders.push({
+        x: px,
+        z,
+        radius: 0.42,
+        minY: py - 1,
+        maxY: py + 10.5,
+        tag: 'tree',
+      });
     }
 
     const trunkGeo = new THREE.CylinderGeometry(0.2, 0.36, 9.4, 7);
@@ -575,7 +630,7 @@ export class SanFranciscoLandmarks {
     this.uGrassTime.value = time;
     this.uCarPos.value.copy(playerPos);
 
-    // Move San Francisco Cable Cars up and down the hills smoothly
+    // Move San Francisco Cable Cars up and down the hills smoothly & sync their dynamic solid colliders!
     const limit = GRID_MAX * BLOCK_STRIDE - 18;
     for (const cc of this.cableCars) {
       cc.z += cc.dir * cc.speed * dt;
@@ -587,6 +642,15 @@ export class SanFranciscoLandmarks {
       cc.group.position.set(cc.x, y, cc.z);
       cc.group.rotation.y = cc.dir > 0 ? 0 : Math.PI;
       cc.group.rotation.x = -Math.atan2(yAhead - y, 3.0);
+
+      cc.collider.minX = cc.x - 1.3;
+      cc.collider.maxX = cc.x + 1.3;
+      cc.collider.minZ = cc.z - 4.25;
+      cc.collider.maxZ = cc.z + 4.25;
+      cc.collider.minY = y - 0.5;
+      cc.collider.maxY = y + 3.6;
+      cc.collider.velX = 0;
+      cc.collider.velZ = cc.dir * cc.speed;
     }
   }
 }

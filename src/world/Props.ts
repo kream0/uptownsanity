@@ -13,29 +13,63 @@ import {
   loadSculptedGLB,
 } from '../engine/RealAssetLoader';
 
-export type PropKind = 'hydrant' | 'crate' | 'cone' | 'mailbox';
+export type PropKind =
+  | 'hydrant'
+  | 'crate'
+  | 'cone'
+  | 'mailbox'
+  | 'lamp'
+  | 'signal'
+  | 'meter'
+  | 'bench'
+  | 'bike_dock'
+  | 'bus_sign'
+  | 'trash_can'
+  | 'speed_sign';
+
+export interface CityBreakawayMeshBinding {
+  mesh: THREE.InstancedMesh;
+  /** Optional local Y offset for sub-parts positioned above base (e.g., red signal lens +0.66m) */
+  offsetY?: (index: number) => number;
+}
+
+export interface CityBreakawayGroup {
+  kind: PropKind;
+  radius: number;
+  massKg: number;
+  spots: Array<{ x: number; y: number; z: number; yaw: number }>;
+  bindings: CityBreakawayMeshBinding[];
+  /** Invoked by CityBuilder if async GLBs replace bindings after attachCityBreakaways() */
+  onBindingsChanged?: () => void;
+}
 
 export interface DestructibleProp {
   kind: PropKind;
   instIdx: number;
   homePos: THREE.Vector3;
+  homeYaw: number;
   pos: THREE.Vector3;
   rot: THREE.Euler;
   vel: THREE.Vector3;
   angVel: THREE.Vector3;
   radius: number;
+  massKg: number;
   knocked: boolean;
+  settled: boolean;
   geyserTimer: number;
+  cityGroup?: CityBreakawayGroup;
 }
 
 const _dummy = new THREE.Object3D();
+const _offsetVec = new THREE.Vector3();
+const _propQuat = new THREE.Quaternion();
 
 /**
- * GPU-Instanced Knockable Midtown Madness Street Props with Full-PBR Material Buckets & Decals:
- * - Clearcoat red enamel & steel-bolt Fire Hydrants (with erupting water geysers)
- * - Glossy reflective-collar Safety Cones
- * - Powder-blue USPS Mailboxes with crisp embedded `"LETTERS"` WebP decals
- * - Wooden stunt crates with rigid-body tumbling physics
+ * GPU-Instanced Knockable Midtown Madness 2 Street Props & City Breakaway Physics Engine:
+ * - Own full-PBR props: Fire Hydrants (pressurized geysers), USPS Mailboxes, Safety Cones, Stunt Crates
+ * - Attached CityBuilder breakaway props (0 extra draw calls!): Streetlamps, Traffic Signals,
+ *   Parking Meters, Park Benches, Bike-Share Docks, Bus Stop Signs, Trash Cans, and Speed Limit Signs!
+ * - Fast O(1) 24m spatial grid for checking 350+ knockable props per vehicle with zero per-frame allocations!
  */
 export class DestructiblePropsManager {
   public readonly group = new THREE.Group();
@@ -45,13 +79,85 @@ export class DestructiblePropsManager {
   private mailboxInsts: THREE.InstancedMesh[] = [];
   private coneInsts: THREE.InstancedMesh[] = [];
   private crateInst!: THREE.InstancedMesh;
+  private cityGroups: CityBreakawayGroup[] = [];
 
   private hydrantCount = 1;
   private mailboxCount = 1;
   private coneCount = 1;
 
-  constructor() {
+  // Fast 24m spatial grid for O(1) breakaway prop lookups
+  private readonly cellSize = 24;
+  private readonly minCoord = -360;
+  private readonly gridDim = 34;
+  private readonly cells: number[][];
+
+  constructor(cityBreakaways?: CityBreakawayGroup[]) {
+    const total = this.gridDim * this.gridDim;
+    this.cells = new Array(total);
+    for (let i = 0; i < total; i++) this.cells[i] = [];
+
     this.spawnCityProps();
+    if (cityBreakaways && cityBreakaways.length > 0) {
+      this.attachCityBreakaways(cityBreakaways);
+    }
+  }
+
+  private toCell(coord: number): number {
+    const c = Math.floor((coord - this.minCoord) / this.cellSize);
+    return c < 0 ? 0 : c >= this.gridDim ? this.gridDim - 1 : c;
+  }
+
+  private indexPropInGrid(propIdx: number): void {
+    const p = this.props[propIdx];
+    const cx = this.toCell(p.homePos.x);
+    const cz = this.toCell(p.homePos.z);
+    this.cells[cz * this.gridDim + cx].push(propIdx);
+  }
+
+  /**
+   * Attaches CityBuilder's instanced street furniture (streetlamps, traffic signals,
+   * parking meters, park benches, bike docks, bus stop signs, trash cans, speed signs)
+   * as live knockable rigid-body breakaway props with ZERO extra draw calls!
+   */
+  public attachCityBreakaways(groups: CityBreakawayGroup[]): void {
+    for (const grp of groups) {
+      if (this.cityGroups.includes(grp)) continue;
+      this.cityGroups.push(grp);
+
+      const startIdx = this.props.length;
+      for (let i = 0; i < grp.spots.length; i++) {
+        const s = grp.spots[i];
+        const prop: DestructibleProp = {
+          kind: grp.kind,
+          instIdx: i,
+          homePos: new THREE.Vector3(s.x, s.y, s.z),
+          homeYaw: s.yaw,
+          pos: new THREE.Vector3(s.x, s.y, s.z),
+          rot: new THREE.Euler(0, s.yaw, 0),
+          vel: new THREE.Vector3(),
+          angVel: new THREE.Vector3(),
+          radius: grp.radius,
+          massKg: grp.massKg,
+          knocked: false,
+          settled: false,
+          geyserTimer: 0,
+          cityGroup: grp,
+        };
+        const pIdx = this.props.length;
+        this.props.push(prop);
+        this.indexPropInGrid(pIdx);
+      }
+
+      const endIdx = this.props.length;
+      grp.onBindingsChanged = () => {
+        for (let k = startIdx; k < endIdx; k++) {
+          this.writePropMatrix(this.props[k]);
+        }
+        for (const b of grp.bindings) {
+          b.mesh.instanceMatrix.needsUpdate = true;
+        }
+      };
+    }
   }
 
   private spawnCityProps(): void {
@@ -104,30 +210,39 @@ export class DestructiblePropsManager {
 
         let instIdx = 0;
         let radius = 0.65;
+        let massKg = 80;
         if (kind === 'hydrant') {
           instIdx = hydrants.length;
           hydrants.push(pos);
+          massKg = 92;
         } else if (kind === 'mailbox') {
           instIdx = mailboxes.length;
           mailboxes.push(pos);
+          massKg = 74;
         } else {
           instIdx = crates.length;
           crates.push(pos);
           radius = 0.8;
+          massKg = 42;
         }
 
+        const pIdx = this.props.length;
         this.props.push({
           kind,
           instIdx,
           homePos: pos.clone(),
+          homeYaw: 0,
           pos: pos.clone(),
           rot: new THREE.Euler(),
           vel: new THREE.Vector3(),
           angVel: new THREE.Vector3(),
           radius,
+          massKg,
           knocked: false,
+          settled: false,
           geyserTimer: 0,
         });
+        this.indexPropInGrid(pIdx);
 
         if ((ix === 2 || ix === 0) && Math.abs(iz) <= 1) {
           for (let c = 0; c < 3; c++) {
@@ -137,18 +252,23 @@ export class DestructiblePropsManager {
             const cPos = new THREE.Vector3(kx, ky, kz);
             const cIdx = cones.length;
             cones.push(cPos);
+            const cpIdx = this.props.length;
             this.props.push({
               kind: 'cone',
               instIdx: cIdx,
               homePos: cPos.clone(),
+              homeYaw: 0,
               pos: cPos.clone(),
               rot: new THREE.Euler(),
               vel: new THREE.Vector3(),
               angVel: new THREE.Vector3(),
               radius: 0.55,
+              massKg: 8,
               knocked: false,
+              settled: false,
               geyserTimer: 0,
             });
+            this.indexPropInGrid(cpIdx);
           }
         }
       }
@@ -225,7 +345,6 @@ export class DestructiblePropsManager {
     else if (kind === 'mailbox') this.mailboxInsts = nextArr;
     else this.coneInsts = nextArr;
 
-    // Immediately sync all current prop transforms (including any already-knocked props!)
     for (const p of this.props) {
       if (p.kind === kind) {
         this.writePropMatrix(p);
@@ -237,7 +356,6 @@ export class DestructiblePropsManager {
   }
 
   private upgradeWithSculptedProps(): void {
-    // 1. Full-PBR Decimated Traffic Cones (glossy reflective white collar + matte orange/rubber base, 2 DC!)
     loadSculptedGLB('traffic-cone.glb')
       .then((gltf) => {
         const parts = extractInstancedPropParts(gltf.scene, 0.78, { maxOpaqueBuckets: 2 });
@@ -245,7 +363,6 @@ export class DestructiblePropsManager {
       })
       .catch(() => {});
 
-    // 2. Full-PBR Decimated Fire Hydrants (clearcoat red enamel + metallic steel bolts/cast iron, 2 DC!)
     loadSculptedGLB('fire-hydrant.glb')
       .then((gltf) => {
         const parts = extractInstancedPropParts(gltf.scene, 0.96, { maxOpaqueBuckets: 2 });
@@ -253,7 +370,6 @@ export class DestructiblePropsManager {
       })
       .catch(() => {});
 
-    // 3. Full-PBR Decimated USPS Blue Mailboxes (powder-blue/black body + crisp "LETTERS" WebP decal, 2 DC!)
     loadSculptedGLB('street-mailbox.glb')
       .then((gltf) => {
         const parts = extractInstancedPropParts(gltf.scene, 1.22, { maxOpaqueBuckets: 1 });
@@ -263,6 +379,31 @@ export class DestructiblePropsManager {
   }
 
   private writePropMatrix(p: DestructibleProp): void {
+    if (p.cityGroup) {
+      const bindings = p.cityGroup.bindings;
+      if (bindings.length === 0) return;
+      _propQuat.setFromEuler(p.rot);
+      for (let i = 0; i < bindings.length; i++) {
+        const b = bindings[i];
+        const oy = b.offsetY ? b.offsetY(p.instIdx) : 0;
+        if (oy !== 0) {
+          _offsetVec.set(0, oy, 0).applyQuaternion(_propQuat);
+          _dummy.position.set(
+            p.pos.x + _offsetVec.x,
+            p.pos.y + _offsetVec.y,
+            p.pos.z + _offsetVec.z
+          );
+        } else {
+          _dummy.position.copy(p.pos);
+        }
+        _dummy.quaternion.copy(_propQuat);
+        _dummy.scale.set(1, 1, 1);
+        _dummy.updateMatrix();
+        b.mesh.setMatrixAt(p.instIdx, _dummy.matrix);
+      }
+      return;
+    }
+
     _dummy.position.copy(p.pos);
     _dummy.rotation.copy(p.rot);
     _dummy.scale.set(1, 1, 1);
@@ -283,14 +424,20 @@ export class DestructiblePropsManager {
     for (const inst of this.mailboxInsts) inst.instanceMatrix.needsUpdate = true;
     for (const inst of this.coneInsts) inst.instanceMatrix.needsUpdate = true;
     this.crateInst.instanceMatrix.needsUpdate = true;
+    for (const grp of this.cityGroups) {
+      for (const b of grp.bindings) {
+        b.mesh.instanceMatrix.needsUpdate = true;
+      }
+    }
   }
 
   public reset(): void {
     for (const p of this.props) {
       p.knocked = false;
+      p.settled = false;
       p.geyserTimer = 0;
       p.pos.copy(p.homePos);
-      p.rot.set(0, 0, 0);
+      p.rot.set(0, p.homeYaw, 0);
       p.vel.set(0, 0, 0);
       p.angVel.set(0, 0, 0);
       this.writePropMatrix(p);
@@ -302,34 +449,84 @@ export class DestructiblePropsManager {
     carPos: THREE.Vector3,
     carVel: THREE.Vector3,
     carRadius: number,
-    onSmash: (prop: DestructibleProp, speed: number) => void
+    onSmash: (prop: DestructibleProp, speed: number) => void,
+    carMassKg = 1550
   ): void {
-    const speed = carVel.length();
-    if (speed < 1.5) return;
+    const speed = Math.hypot(carVel.x, carVel.z);
+    if (speed < 1.8) return;
 
-    for (const p of this.props) {
-      if (p.knocked) continue;
-      const dx = p.pos.x - carPos.x;
-      const dz = p.pos.z - carPos.z;
-      const hitDist = carRadius + p.radius;
-      if (dx * dx + dz * dz < hitDist * hitDist && Math.abs(p.pos.y - carPos.y) < 2.2) {
-        p.knocked = true;
-        const inv = 1 / Math.max(0.1, Math.hypot(dx, dz));
-        const launch = Math.max(10, speed * 1.35);
-        p.vel.set(
-          carVel.x * 1.1 + dx * inv * launch * 0.45,
-          5.5 + Math.min(12, speed * 0.35),
-          carVel.z * 1.1 + dz * inv * launch * 0.45
-        );
-        p.angVel.set(
-          (Math.random() - 0.5) * 14,
-          (Math.random() - 0.5) * 10,
-          (Math.random() - 0.5) * 14
-        );
-        if (p.kind === 'hydrant') {
-          p.geyserTimer = 14.0;
+    const searchR = carRadius + 1.4;
+    const cx0 = this.toCell(carPos.x - searchR);
+    const cx1 = this.toCell(carPos.x + searchR);
+    const cz0 = this.toCell(carPos.z - searchR);
+    const cz1 = this.toCell(carPos.z + searchR);
+
+    for (let cz = cz0; cz <= cz1; cz++) {
+      const row = cz * this.gridDim;
+      for (let cx = cx0; cx <= cx1; cx++) {
+        const bucket = this.cells[row + cx];
+        for (let bi = 0; bi < bucket.length; bi++) {
+          const p = this.props[bucket[bi]];
+          if (p.knocked) continue;
+
+          // Never collide with props currently hidden on 'low' detail tier!
+          if (p.cityGroup) {
+            if (p.cityGroup.bindings.length === 0) continue;
+            if (!p.cityGroup.bindings[0].mesh.visible) continue;
+          }
+
+          const dx = p.pos.x - carPos.x;
+          const dz = p.pos.z - carPos.z;
+          const hitDist = carRadius + p.radius;
+          if (dx * dx + dz * dz < hitDist * hitDist && Math.abs(p.pos.y - carPos.y) < 2.6) {
+            p.knocked = true;
+            p.settled = false;
+
+            const inv = 1 / Math.max(0.1, Math.hypot(dx, dz));
+            const isTallPole = p.kind === 'lamp' || p.kind === 'signal';
+            const launch = isTallPole
+              ? Math.max(6.5, speed * 0.72)
+              : Math.max(9.5, speed * 1.25);
+
+            // Realistic mass-ratio slowdown of the hitting car (cones barely felt; heavy lamps/signals slow ~9-13%!)
+            const slowRatio = THREE.MathUtils.clamp(
+              p.massKg / (carMassKg + p.massKg),
+              0.004,
+              0.14
+            );
+            carVel.x *= 1 - slowRatio;
+            carVel.z *= 1 - slowRatio;
+
+            p.vel.set(
+              carVel.x * (isTallPole ? 0.75 : 1.08) + dx * inv * launch * 0.42,
+              isTallPole
+                ? 3.8 + Math.min(7.5, speed * 0.2)
+                : 5.5 + Math.min(12.0, speed * 0.34),
+              carVel.z * (isTallPole ? 0.75 : 1.08) + dz * inv * launch * 0.42
+            );
+
+            // Tall poles pitch/topple cleanly away from impact direction; smaller props spin wildly!
+            if (isTallPole) {
+              const impactYaw = Math.atan2(carVel.x, carVel.z);
+              p.angVel.set(
+                Math.cos(impactYaw) * (3.6 + Math.min(4.0, speed * 0.1)),
+                (Math.random() - 0.5) * 3.5,
+                -Math.sin(impactYaw) * (3.6 + Math.min(4.0, speed * 0.1))
+              );
+            } else {
+              p.angVel.set(
+                (Math.random() - 0.5) * 14,
+                (Math.random() - 0.5) * 10,
+                (Math.random() - 0.5) * 14
+              );
+            }
+
+            if (p.kind === 'hydrant') {
+              p.geyserTimer = 14.0;
+            }
+            onSmash(p, speed);
+          }
         }
-        onSmash(p, speed);
       }
     }
   }
@@ -338,33 +535,43 @@ export class DestructiblePropsManager {
     dt: number,
     emitWaterGeyser: (origin: THREE.Vector3) => void
   ): void {
+    const safeDt = Math.min(dt, 0.05);
     let anyMoved = false;
-    for (const p of this.props) {
+    for (let i = 0; i < this.props.length; i++) {
+      const p = this.props[i];
       if (!p.knocked) continue;
 
       if (p.geyserTimer > 0) {
-        p.geyserTimer -= dt;
+        p.geyserTimer -= safeDt;
         emitWaterGeyser(p.homePos);
       }
 
-      if (p.vel.lengthSq() > 0.04 || p.pos.y > getTerrainHeight(p.pos.x, p.pos.z) + 0.1) {
-        p.vel.y -= 24 * dt;
-        p.pos.addScaledVector(p.vel, dt);
+      if (p.settled) continue;
 
-        const ground = getTerrainHeight(p.pos.x, p.pos.z) + 0.2;
+      const ground = getTerrainHeight(p.pos.x, p.pos.z) + 0.18;
+      if (p.vel.lengthSq() > 0.06 || p.pos.y > ground + 0.04 || p.angVel.lengthSq() > 0.08) {
+        p.vel.y -= 24 * safeDt;
+        p.pos.addScaledVector(p.vel, safeDt);
+
         if (p.pos.y < ground) {
           p.pos.y = ground;
-          p.vel.y = Math.abs(p.vel.y) * 0.38;
-          p.vel.x *= 0.72;
-          p.vel.z *= 0.72;
-          p.angVel.multiplyScalar(0.75);
+          const isTallPole = p.kind === 'lamp' || p.kind === 'signal';
+          p.vel.y = Math.abs(p.vel.y) * (isTallPole ? 0.24 : 0.36);
+          if (p.vel.y < 0.7) p.vel.y = 0;
+          p.vel.x *= isTallPole ? 0.64 : 0.72;
+          p.vel.z *= isTallPole ? 0.64 : 0.72;
+          p.angVel.multiplyScalar(isTallPole ? 0.62 : 0.75);
         }
 
-        p.rot.x += p.angVel.x * dt;
-        p.rot.y += p.angVel.y * dt;
-        p.rot.z += p.angVel.z * dt;
+        p.rot.x += p.angVel.x * safeDt;
+        p.rot.y += p.angVel.y * safeDt;
+        p.rot.z += p.angVel.z * safeDt;
         this.writePropMatrix(p);
         anyMoved = true;
+      } else {
+        p.vel.set(0, 0, 0);
+        p.angVel.set(0, 0, 0);
+        p.settled = true;
       }
     }
     if (anyMoved) {

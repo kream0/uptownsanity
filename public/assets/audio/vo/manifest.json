@@ -1,0 +1,258 @@
+{
+  "voice": "en-US-Chirp3-HD-Charon",
+  "count": 36,
+  "lines": [
+    {
+      "id": "intro_bonnie",
+      "category": "intro",
+      "file": "intro_bonnie.mp3",
+      "subtitle": "Alright, superstar. That black Charger thinks he owns Market Street. Stay on his bumper and put him in the wall before the clock runs out.",
+      "duration": 6.45
+    },
+    {
+      "id": "intro_blitz",
+      "category": "intro",
+      "file": "intro_blitz.mp3",
+      "subtitle": "Blitz run, baby. Every yellow flare is a checkpoint, and the clock hates you. Floor it.",
+      "duration": 5.75
+    },
+    {
+      "id": "intro_heat",
+      "category": "intro",
+      "file": "intro_heat.mp3",
+      "subtitle": "Full SFPD pursuit. Four-speed, big-block V8, and half the precinct on your tail. Try not to get boxed in.",
+      "duration": 6.43
+    },
+    {
+      "id": "intro_cruise",
+      "category": "intro",
+      "file": "intro_cruise.mp3",
+      "subtitle": "No clocks, no badges, just San Francisco. Go tear up the hills and try not to total my hero car.",
+      "duration": 5.46
+    },
+    {
+      "id": "intro_race",
+      "category": "intro",
+      "file": "intro_race.mp3",
+      "subtitle": "Circuit race through downtown. First across the line gets the glory; last place pays the body shop.",
+      "duration": 5.85
+    },
+    {
+      "id": "intro_stunt",
+      "category": "intro",
+      "file": "intro_stunt.mp3",
+      "subtitle": "Welcome to Stunt School, San Francisco. Big air, clean drifts, maximum chaos. Action!",
+      "duration": 5.17
+    },
+    {
+      "id": "crash_01",
+      "category": "crash",
+      "file": "crash_01.mp3",
+      "subtitle": "Oh, lovely. The city just painted that building.",
+      "duration": 2.12
+    },
+    {
+      "id": "crash_02",
+      "category": "crash",
+      "file": "crash_02.mp3",
+      "subtitle": "Was that a shortcut, or did you forget where the brakes are?",
+      "duration": 2.56
+    },
+    {
+      "id": "crash_03",
+      "category": "crash",
+      "file": "crash_03.mp3",
+      "subtitle": "My insurance adjuster just fainted.",
+      "duration": 1.93
+    },
+    {
+      "id": "crash_04",
+      "category": "crash",
+      "file": "crash_04.mp3",
+      "subtitle": "Tip from the pros: concrete does not yield.",
+      "duration": 2.59
+    },
+    {
+      "id": "crash_05",
+      "category": "crash",
+      "file": "crash_05.mp3",
+      "subtitle": "Relax, that'll buff right out. Mostly.",
+      "duration": 3.53
+    },
+    {
+      "id": "crash_06",
+      "category": "crash",
+      "file": "crash_06.mp3",
+      "subtitle": "I asked for a stunt driver, not a demolition crew.",
+      "duration": 2.8
+    },
+    {
+      "id": "crash_07",
+      "category": "crash",
+      "file": "crash_07.mp3",
+      "subtitle": "Steer with the wheel, genius, not the front bumper.",
+      "duration": 2.46
+    },
+    {
+      "id": "crash_08",
+      "category": "crash",
+      "file": "crash_08.mp3",
+      "subtitle": "Great hit! The studio's definitely docking your paycheck for that one.",
+      "duration": 2.93
+    },
+    {
+      "id": "air_01",
+      "category": "air",
+      "file": "air_01.mp3",
+      "subtitle": "Gravity is optional in San Francisco, apparently!",
+      "duration": 2.06
+    },
+    {
+      "id": "air_02",
+      "category": "air",
+      "file": "air_02.mp3",
+      "subtitle": "Ten out of ten on the launch. Let's talk about the landing.",
+      "duration": 2.87
+    },
+    {
+      "id": "air_03",
+      "category": "air",
+      "file": "air_03.mp3",
+      "subtitle": "Cleared for takeoff on Nob Hill. Watch the suspension!",
+      "duration": 3.03
+    },
+    {
+      "id": "air_04",
+      "category": "air",
+      "file": "air_04.mp3",
+      "subtitle": "Now that is why we shoot on location!",
+      "duration": 1.91
+    },
+    {
+      "id": "air_05",
+      "category": "air",
+      "file": "air_05.mp3",
+      "subtitle": "Somebody call the tower, we've got a Mustang in the flight path!",
+      "duration": 3.21
+    },
+    {
+      "id": "prop_01",
+      "category": "prop",
+      "file": "prop_01.mp3",
+      "subtitle": "Free car wash, courtesy of the San Francisco Fire Department!",
+      "duration": 2.43
+    },
+    {
+      "id": "prop_02",
+      "category": "prop",
+      "file": "prop_02.mp3",
+      "subtitle": "The city council is sending you an invoice for that lamppost.",
+      "duration": 2.51
+    },
+    {
+      "id": "prop_03",
+      "category": "prop",
+      "file": "prop_03.mp3",
+      "subtitle": "Special delivery! There goes somebody's mail.",
+      "duration": 2.69
+    },
+    {
+      "id": "prop_04",
+      "category": "prop",
+      "file": "prop_04.mp3",
+      "subtitle": "Who needs streetlights anyway? Keep moving!",
+      "duration": 2.22
+    },
+    {
+      "id": "ped_01",
+      "category": "ped",
+      "file": "ped_01.mp3",
+      "subtitle": "Easy! Pedestrians are not bonus points!",
+      "duration": 2.61
+    },
+    {
+      "id": "ped_02",
+      "category": "ped",
+      "file": "ped_02.mp3",
+      "subtitle": "Whoa! Keep it off the sidewalk, those extras aren't insured!",
+      "duration": 3.03
+    },
+    {
+      "id": "cablecar_01",
+      "category": "cablecar",
+      "file": "cablecar_01.mp3",
+      "subtitle": "Do not arm-wrestle a San Francisco cable car. You will lose.",
+      "duration": 3.94
+    },
+    {
+      "id": "cablecar_02",
+      "category": "cablecar",
+      "file": "cablecar_02.mp3",
+      "subtitle": "Clang, clang! That's eighteen tons of historic steel right there.",
+      "duration": 4.31
+    },
+    {
+      "id": "takedown_01",
+      "category": "takedown",
+      "file": "takedown_01.mp3",
+      "subtitle": "Boom! Textbook PIT maneuver. Print that take!",
+      "duration": 3.11
+    },
+    {
+      "id": "takedown_02",
+      "category": "takedown",
+      "file": "takedown_02.mp3",
+      "subtitle": "Scratch one bandit! Beautiful bodywork!",
+      "duration": 2.35
+    },
+    {
+      "id": "takedown_03",
+      "category": "takedown",
+      "file": "takedown_03.mp3",
+      "subtitle": "Oh, that had to hurt. Keep the pressure on!",
+      "duration": 2.38
+    },
+    {
+      "id": "lowtime_01",
+      "category": "lowtime",
+      "file": "lowtime_01.mp3",
+      "subtitle": "Ten seconds left! Put your foot through the firewall!",
+      "duration": 2.51
+    },
+    {
+      "id": "water_01",
+      "category": "water",
+      "file": "water_01.mp3",
+      "subtitle": "Fantastic. You just turned a classic Mustang into a submarine.",
+      "duration": 3.29
+    },
+    {
+      "id": "win_01",
+      "category": "win",
+      "file": "win_01.mp3",
+      "subtitle": "Cut! Print it! That's a wrap, Hollywood!",
+      "duration": 2.38
+    },
+    {
+      "id": "win_02",
+      "category": "win",
+      "file": "win_02.mp3",
+      "subtitle": "Flawless run. Don't let it go to your head.",
+      "duration": 2.09
+    },
+    {
+      "id": "fail_01",
+      "category": "fail",
+      "file": "fail_01.mp3",
+      "subtitle": "Cut! Reset the cameras. Let's try that again without the disaster.",
+      "duration": 3.79
+    },
+    {
+      "id": "fail_02",
+      "category": "fail",
+      "file": "fail_02.mp3",
+      "subtitle": "Time's up. Next time, maybe try the gas pedal.",
+      "duration": 2.85
+    }
+  ]
+}

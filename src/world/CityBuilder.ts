@@ -30,8 +30,10 @@ import {
   ROAD_WIDTH,
   SIDEWALK_WIDTH,
   STUNT_RAMPS,
+  SpatialColliderGrid,
   getTerrainHeight,
 } from './Terrain';
+import type { CityBreakawayGroup } from './Props';
 import {
   MaterialBucketPart,
   extractBakedFloat32Geometry,
@@ -62,6 +64,8 @@ export type CityDetailTier = 'ultra' | 'high' | 'medium' | 'low';
 export interface CityBuildResult {
   group: THREE.Group;
   colliders: BuildingCollider[];
+  colliderGrid: SpatialColliderGrid;
+  breakawayGroups: CityBreakawayGroup[];
   roadMaterials: MeshPhysicalNodeMaterial[];
   emissiveMaterials: CityPBRMaterial[];
   streetLampMaterials: CityPBRMaterial[];
@@ -77,6 +81,7 @@ interface CityDetailRegistry {
   aircons: THREE.Object3D[];
   lowTierHideProps: THREE.Object3D[];
   parkedCars: Array<{ inst: THREE.InstancedMesh; fullCount: number }>;
+  parkedCarColliders: BuildingCollider[];
   applyTier: (tier: CityDetailTier) => void;
 }
 
@@ -87,6 +92,7 @@ function createCityDetailRegistry(): CityDetailRegistry {
     aircons: [],
     lowTierHideProps: [],
     parkedCars: [],
+    parkedCarColliders: [],
     applyTier(tier: CityDetailTier) {
       reg.currentTier = tier;
       const showUpperDecor = tier === 'ultra' || tier === 'high';
@@ -94,6 +100,14 @@ function createCityDetailRegistry(): CityDetailRegistry {
       for (const o of reg.fireEscapes) o.visible = showUpperDecor;
       for (const o of reg.aircons) o.visible = showUpperDecor;
       for (const o of reg.lowTierHideProps) o.visible = showLowTierProps;
+
+      let activeParkedCount = reg.parkedCarColliders.length;
+      if (tier === 'medium') {
+        activeParkedCount = Math.max(1, Math.ceil(reg.parkedCarColliders.length * 0.5));
+      } else if (tier === 'low') {
+        activeParkedCount = 0;
+      }
+
       for (const entry of reg.parkedCars) {
         if (tier === 'ultra' || tier === 'high') {
           entry.inst.count = entry.fullCount;
@@ -105,6 +119,11 @@ function createCityDetailRegistry(): CityDetailRegistry {
           entry.inst.count = 0;
           entry.inst.visible = false;
         }
+      }
+
+      // Sync parked-car colliders with visible instance count so zero invisible walls exist on medium/low tiers!
+      for (let i = 0; i < reg.parkedCarColliders.length; i++) {
+        reg.parkedCarColliders[i].disabled = i >= activeParkedCount;
       }
     },
   };
@@ -176,6 +195,8 @@ function createCityBuildStages(): {
 } {
   const group = new THREE.Group();
   const colliders: BuildingCollider[] = [];
+  const colliderGrid = new SpatialColliderGrid();
+  const breakawayGroups: CityBreakawayGroup[] = [];
   const roadMaterials: MeshPhysicalNodeMaterial[] = [];
   const emissiveMaterials: CityPBRMaterial[] = [];
   const streetLampMaterials: CityPBRMaterial[] = [];
@@ -543,6 +564,7 @@ function createCityBuildStages(): {
           centerZ,
           blockSpan,
           treePositions,
+          colliderGrid,
           rng
         );
         continue;
@@ -1089,27 +1111,27 @@ function createCityBuildStages(): {
   };
 
   const stageLandmarksAndTrees = () => {
-  // 5. Embarcadero Seawall, Waterfront Pier & Ferry Clocktower Silhouette
-  buildEmbarcaderoWaterfront(group, colliders, emissiveMaterials);
+  // 5. Embarcadero Seawall, Waterfront Pier, Guard Bollards & Ferry Clocktower Silhouette
+  buildEmbarcaderoWaterfront(group, colliders, colliderGrid, emissiveMaterials);
 
   // 6. Golden Gate Bridge Iconic Landmark across the Northern Bay!
   buildGoldenGateLandmark(group, streetLampMaterials);
 
-  // 7. Stunt Ramps (Midtown Madness signature!)
+  // 7. Stunt Ramps (Midtown Madness signature — solid back/side walls enforced by Terrain.resolveRampSolidWalls!)
   buildStuntRamps(group);
 
-  // 8. Instanced Wind-Animated Trees (GPU vertex wind sway + low draw calls)
-  buildInstancedTrees(group, treePositions, foliageUniforms, castIronGeos);
+  // 8. Instanced Wind-Animated Trees (GPU vertex wind sway + solid trunk cylinder colliders!)
+  buildInstancedTrees(group, treePositions, foliageUniforms, castIronGeos, colliderGrid);
 
-  // 9. Street Lamps, Full-PBR Parking Meters, SF Teak Park Benches & Bike-Share Docks
-  buildStreetLamps(group, streetLampMaterials, detailRegistry);
+  // 9. Street Lamps, Full-PBR Parking Meters, SF Teak Park Benches & Bike-Share Docks (all knockable breakaway props!)
+  buildStreetLamps(group, streetLampMaterials, detailRegistry, breakawayGroups);
   };
 
   const stageSignalsAndProps = () => {
-  // 9b. San Francisco Cantilevered Traffic Signals, Speed Limit Signs & Overhead Muni Trolley Wires
-  buildSFStreetInfrastructure(group, streetLampMaterials, castIronGeos);
+  // 9b. San Francisco Cantilevered Traffic Signals & Speed Limit Signs (all knockable breakaway props!)
+  buildSFStreetInfrastructure(group, streetLampMaterials, breakawayGroups);
 
-  // 9c. Flush consolidated static cast-iron street hardware (manholes + storm grates + tree grates + sign U-posts = 1 DC!)
+  // 9c. Flush consolidated static cast-iron street hardware (manholes + storm grates + tree grates = 1 DC!)
   if (castIronGeos.length > 0) {
     const mergedIron = mergeGeometries(castIronGeos, false);
     if (mergedIron) {
@@ -1127,13 +1149,20 @@ function createCityBuildStages(): {
     castIronGeos.forEach((g) => g.dispose());
   }
 
-  // 10. Perimeter guardrails on West/North/South city boundaries (leaving East Bay open for "Sleep with the fishes!")
-  buildPerimeterWalls(group, colliders, detailRegistry);
+  // 10. Perimeter guardrails + Muni Glass Shelters + Static Parked Cars (all solid colliders) + Breakaway Bus Signs & Trash Cans
+  buildPerimeterWalls(group, colliders, colliderGrid, detailRegistry, breakawayGroups);
+
+  // 11. Index all static box colliders (buildings, landmarks, barriers, shelters, parked cars) into O(1) SpatialColliderGrid!
+  for (let i = 0; i < colliders.length; i++) {
+    colliderGrid.addBox(colliders[i]);
+  }
   };
 
   const result: CityBuildResult = {
     group,
     colliders,
+    colliderGrid,
+    breakawayGroups,
     roadMaterials,
     emissiveMaterials,
     streetLampMaterials,
@@ -1521,6 +1550,7 @@ function collectParkBlock(
   cz: number,
   span: number,
   trees: Array<{ x: number; y: number; z: number; scale: number }>,
+  colliderGrid: SpatialColliderGrid,
   rng: () => number
 ): void {
   const geo = new THREE.PlaneGeometry(span + 4, span + 4, 12, 12);
@@ -1529,7 +1559,7 @@ function collectParkBlock(
   geo.translate(cx, 0, cz);
   grassGeos.push(geo);
 
-  // Central plaza stone ring & fountain (merged into EON ashlar capGeos, -1 DC!)
+  // Central plaza stone ring & fountain (merged into EON ashlar capGeos, -1 DC + solid cylinder collider!)
   const fy = getTerrainHeight(cx, cz);
   const plaza = new THREE.CylinderGeometry(9, 9.6, 0.5, 20);
   plaza.translate(cx, fy + 0.25, cz);
@@ -1538,6 +1568,15 @@ function collectParkBlock(
   const waterPool = new THREE.CylinderGeometry(5.5, 5.5, 0.65, 20);
   waterPool.translate(cx, fy + 0.45, cz);
   waterGeos.push(waterPool);
+
+  colliderGrid.addCylinder({
+    x: cx,
+    z: cz,
+    radius: 5.8,
+    minY: fy - 1,
+    maxY: fy + 4.5,
+    tag: 'landmark',
+  });
 
   for (let i = 0; i < 14; i++) {
     const angle = (i / 14) * Math.PI * 2 + rng() * 0.2;
@@ -1572,6 +1611,7 @@ function buildTransamericaPyramid(
     minZ: cz - half,
     maxZ: cz + half,
     maxY: baseY + 162,
+    tag: 'landmark',
   });
 }
 
@@ -1596,6 +1636,7 @@ function buildCoitTowerBlock(
     minZ: cz - 11,
     maxZ: cz + 11,
     maxY: baseY + 67,
+    tag: 'landmark',
   });
 
   for (let i = 0; i < 12; i++) {
@@ -1609,6 +1650,7 @@ function buildCoitTowerBlock(
 function buildEmbarcaderoWaterfront(
   group: THREE.Group,
   colliders: BuildingCollider[],
+  colliderGrid: SpatialColliderGrid,
   emissiveMaterials: CityPBRMaterial[]
 ): void {
   const seawallMat = new THREE.MeshStandardMaterial({ color: 0x7d8288, roughness: 0.88 });
@@ -1620,12 +1662,33 @@ function buildEmbarcaderoWaterfront(
   seawall.position.set(BAY_SHORELINE_X - 1.2, -1.4, 0);
   waterfrontGroup.add(seawall);
 
-  // Wooden Piers jutting into SF Bay
+  // Wooden Piers jutting into SF Bay + cast-iron mooring bollards along pier sides (East ends stay open for Bay jumps!)
   const woodMat = new THREE.MeshStandardMaterial({ color: 0x6b5340, roughness: 0.9 });
+  const bollardMat = new THREE.MeshStandardMaterial({ color: 0x262b31, roughness: 0.48, metalness: 0.72 });
   for (const pz of [-170, 0, 170]) {
     const pier = new THREE.Mesh(new THREE.BoxGeometry(44, 1.2, 24), woodMat);
     pier.position.set(BAY_SHORELINE_X + 21, -0.35, pz);
     waterfrontGroup.add(pier);
+
+    if (pz !== 0) {
+      for (const sideZ of [-10.8, 10.8]) {
+        for (const bxOff of [8, 22, 36]) {
+          const bx = BAY_SHORELINE_X + bxOff;
+          const bz = pz + sideZ;
+          const bMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.34, 0.95, 8), bollardMat);
+          bMesh.position.set(bx, 0.7, bz);
+          waterfrontGroup.add(bMesh);
+          colliderGrid.addCylinder({
+            x: bx,
+            z: bz,
+            radius: 0.4,
+            minY: -1,
+            maxY: 2.2,
+            tag: 'bollard',
+          });
+        }
+      }
+    }
   }
   group.add(batchGroupByMaterial(waterfrontGroup));
 
@@ -1643,6 +1706,7 @@ function buildEmbarcaderoWaterfront(
     minZ: -38,
     maxZ: 38,
     maxY: 74,
+    tag: 'landmark',
   });
 }
 
@@ -1751,7 +1815,8 @@ function buildInstancedTrees(
   group: THREE.Group,
   trees: Array<{ x: number; y: number; z: number; scale: number }>,
   foliageUniforms: Array<{ uTime: { value: number } }>,
-  castIronGeos: THREE.BufferGeometry[]
+  castIronGeos: THREE.BufferGeometry[],
+  colliderGrid: SpatialColliderGrid
 ): void {
   if (trees.length === 0) return;
 
@@ -1889,6 +1954,16 @@ function buildInstancedTrees(
     trunkInst.setMatrixAt(i, dummy.matrix);
     crownInst.setMatrixAt(i, dummy.matrix);
 
+    // Register solid cylindrical trunk collider for every tree (zero ghosting through trees!)
+    colliderGrid.addCylinder({
+      x: t.x,
+      z: t.z,
+      radius: Math.max(0.28, 0.36 * s),
+      minY: t.y - 1.0,
+      maxY: t.y + 5.2 * s,
+      tag: 'tree',
+    });
+
     // Flush cast-iron tree grate merged into consolidated castIronGeos (-1 DC!)
     const grate = new THREE.BoxGeometry(1.75, 0.05, 1.75);
     grate.translate(t.x, t.y + 0.04, t.z);
@@ -1905,13 +1980,14 @@ function buildInstancedTrees(
 
 /**
  * Adds authentic San Francisco street-level infrastructure:
- * - Cantilevered steel traffic signal gantries with glowing green/red lenses at intersections
+ * - Knockable breakaway cantilevered steel traffic signal gantries with glowing green/red lenses
+ * - Knockable breakaway California MUTCD "SPEED LIMIT 35" signs
  * - Overhead Muni trolley catenary power wires spanning avenues
  */
 function buildSFStreetInfrastructure(
   group: THREE.Group,
   lampMaterials: CityPBRMaterial[],
-  castIronGeos: THREE.BufferGeometry[]
+  breakawayGroups: CityBreakawayGroup[]
 ): void {
   const signalCoords: Array<{ x: number; y: number; z: number; yaw: number }> = [];
   const wireVerts: number[] = [];
@@ -2096,6 +2172,9 @@ function buildSFStreetInfrastructure(
   const mastInst = new THREE.InstancedMesh(mastGeo, mastMat, signalCoords.length);
   const bladeInst = new THREE.InstancedMesh(bladeGeo, bladeMat, signalCoords.length);
   const lensInst = new THREE.InstancedMesh(lensGeo, lensMat, signalCoords.length);
+  mastInst.frustumCulled = false;
+  bladeInst.frustumCulled = false;
+  lensInst.frustumCulled = false;
 
   const dummy = new THREE.Object3D();
   const greenCol = new THREE.Color(0x22c55e);
@@ -2120,7 +2199,19 @@ function buildSFStreetInfrastructure(
 
   group.add(mastInst, bladeInst, lensInst);
 
-  // Authentic California MUTCD "SPEED LIMIT 35" Reflective Steel Street Signs (1 DC sign + posts in castIronGeos, saving -6 DC!)
+  breakawayGroups.push({
+    kind: 'signal',
+    radius: 0.48,
+    massKg: 235,
+    spots: signalCoords,
+    bindings: [
+      { mesh: mastInst },
+      { mesh: bladeInst },
+      { mesh: lensInst, offsetY: (idx) => (idx % 2 === 1 ? 0.66 : 0) },
+    ],
+  });
+
+  // Authentic California MUTCD "SPEED LIMIT 35" Reflective Steel Street Signs (knockable board + U-post together!)
   const centralSignals = signalCoords.filter((s) => s.x >= -20 && s.x <= 210 && Math.abs(s.z) <= 170);
   if (centralSignals.length > 0) {
     const sc = document.createElement('canvas');
@@ -2156,31 +2247,51 @@ function buildSFStreetInfrastructure(
       metalness: 0.14,
       envMapIntensity: 0.9,
     });
+    const postGeo = new THREE.CylinderGeometry(0.045, 0.055, 3.1, 6);
+    postGeo.translate(0, 1.55, 0);
+    const postMat = new THREE.MeshStandardMaterial({
+      color: 0x3a4048,
+      roughness: 0.48,
+      metalness: 0.72,
+    });
 
     const signInst = new THREE.InstancedMesh(signBoardGeo, signFaceMat, centralSignals.length);
+    const postInst = new THREE.InstancedMesh(postGeo, postMat, centralSignals.length);
     signInst.castShadow = false;
+    postInst.castShadow = false;
+    signInst.frustumCulled = false;
+    postInst.frustumCulled = false;
+
+    const signSpots: Array<{ x: number; y: number; z: number; yaw: number }> = [];
     centralSignals.forEach((s, i) => {
       const sx = s.x + (s.yaw === 0 ? -1.1 : 1.1);
       const sz = s.z + (s.yaw === 0 ? 1.4 : -1.4);
-      dummy.position.set(sx, s.y, sz);
+      const sy = getTerrainHeight(sx, sz);
+      signSpots.push({ x: sx, y: sy, z: sz, yaw: s.yaw });
+      dummy.position.set(sx, sy, sz);
       dummy.rotation.set(0, s.yaw, 0);
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
       signInst.setMatrixAt(i, dummy.matrix);
-
-      const post = new THREE.CylinderGeometry(0.045, 0.055, 3.1, 6);
-      post.translate(sx, s.y + 1.55, sz);
-      castIronGeos.push(post.index ? post.toNonIndexed() : post);
-      if (post.index) post.dispose();
+      postInst.setMatrixAt(i, dummy.matrix);
     });
-    group.add(signInst);
+    group.add(signInst, postInst);
+
+    breakawayGroups.push({
+      kind: 'speed_sign',
+      radius: 0.32,
+      massKg: 28,
+      spots: signSpots,
+      bindings: [{ mesh: signInst }, { mesh: postInst }],
+    });
   }
 }
 
 function buildStreetLamps(
   group: THREE.Group,
   lampMaterials: CityPBRMaterial[],
-  detailRegistry: CityDetailRegistry
+  detailRegistry: CityDetailRegistry,
+  breakawayGroups: CityBreakawayGroup[]
 ): void {
   const positions: Array<{ x: number; y: number; z: number; yaw: number }> = [];
   for (let ix = GRID_MIN; ix <= GRID_MAX; ix++) {
@@ -2270,9 +2381,20 @@ function buildStreetLamps(
     pools.setMatrixAt(i, dummy.matrix);
   });
 
+  poles.frustumCulled = false;
+  globes.frustumCulled = false;
   group.add(poles, globes, pools);
 
-  // Async upgrade all 98 SF streetlamps to decimated full-PBR street-lamp.glb (993K -> 146K tris, 2 DC!)
+  const lampBreakaway: CityBreakawayGroup = {
+    kind: 'lamp',
+    radius: 0.42,
+    massKg: 185,
+    spots: positions,
+    bindings: [{ mesh: poles }, { mesh: globes }],
+  };
+  breakawayGroups.push(lampBreakaway);
+
+  // Async upgrade all 98 SF streetlamps to decimated full-PBR street-lamp.glb (2 DC, stays knockable!)
   loadSculptedGLB('street-lamp.glb')
     .then((gltf) => {
       const bodyParts = extractInstancedPropParts(gltf.scene, 8.2, {
@@ -2290,9 +2412,11 @@ function buildStreetLamps(
         const inst = new THREE.InstancedMesh(part.geometry, part.material, positions.length);
         inst.castShadow = true;
         inst.receiveShadow = true;
+        inst.frustumCulled = false;
         return inst;
       });
       const lensInst = lensGeo ? new THREE.InstancedMesh(lensGeo, globeMat, positions.length) : null;
+      if (lensInst) lensInst.frustumCulled = false;
 
       positions.forEach((p, i) => {
         dummy.position.set(p.x, p.y, p.z);
@@ -2316,10 +2440,16 @@ function buildStreetLamps(
       globeGeo.dispose();
       for (const bm of bodyMeshes) group.add(bm);
       if (lensInst) group.add(lensInst);
+
+      lampBreakaway.bindings = [
+        ...bodyMeshes.map((mesh) => ({ mesh })),
+        ...(lensInst ? [{ mesh: lensInst }] : []),
+      ];
+      lampBreakaway.onBindingsChanged?.();
     })
     .catch(() => {});
 
-  // Full-PBR Decimated San Francisco Parking Meters (brushed steel + clearcoat LCD glass, 2 DC!)
+  // Full-PBR Decimated San Francisco Parking Meters (brushed steel + clearcoat LCD glass, knockable breakaway!)
   const meterSpots: Array<{ x: number; y: number; z: number; yaw: number }> = [];
   for (let ix = 0; ix <= 2; ix++) {
     for (let iz = -2; iz <= 1; iz++) {
@@ -2332,14 +2462,24 @@ function buildStreetLamps(
     }
   }
   if (meterSpots.length > 0) {
+    const meterBreakaway: CityBreakawayGroup = {
+      kind: 'meter',
+      radius: 0.32,
+      massKg: 55,
+      spots: meterSpots,
+      bindings: [],
+    };
+    breakawayGroups.push(meterBreakaway);
     loadSculptedGLB('parking-meter.glb')
       .then((gltf) => {
         const parts = extractInstancedPropParts(gltf.scene, 1.38, { maxOpaqueBuckets: 2 });
         const showMeter = detailRegistry.currentTier !== 'low';
+        const nextBindings: CityBreakawayGroup['bindings'] = [];
         for (const part of parts) {
           const inst = new THREE.InstancedMesh(part.geometry, part.material, meterSpots.length);
           inst.castShadow = false;
           inst.receiveShadow = true;
+          inst.frustumCulled = false;
           inst.visible = showMeter;
           meterSpots.forEach((m, i) => {
             dummy.position.set(m.x, m.y, m.z);
@@ -2351,13 +2491,16 @@ function buildStreetLamps(
           inst.instanceMatrix.needsUpdate = true;
           inst.computeBoundingSphere();
           detailRegistry.lowTierHideProps.push(inst);
+          nextBindings.push({ mesh: inst });
           group.add(inst);
         }
+        meterBreakaway.bindings = nextBindings;
+        meterBreakaway.onBindingsChanged?.();
       })
       .catch(() => {});
   }
 
-  // NEW: Full-PBR Clearcoat Teak & Cast-Iron San Francisco Park Benches along Market St sidewalks & SF Parks (1 DC!)
+  // Full-PBR Clearcoat Teak & Cast-Iron San Francisco Park Benches (knockable breakaway!)
   const benchSpots: Array<{ x: number; y: number; z: number; yaw: number }> = [];
   for (const iz of [-1, 0, 1]) {
     const bx = 2 * BLOCK_STRIDE - HALF_ROAD - 1.95;
@@ -2366,7 +2509,6 @@ function buildStreetLamps(
       benchSpots.push({ x: bx, y: getTerrainHeight(bx, bz), z: bz, yaw: Math.PI * 0.5 });
     }
   }
-  // Encircle Union Square Park (-42, 126) & Yerba Buena Park (126, -126) central plazas!
   for (const [pcx, pcz] of [
     [-0.5 * BLOCK_STRIDE, 1.5 * BLOCK_STRIDE],
     [1.5 * BLOCK_STRIDE, -1.5 * BLOCK_STRIDE],
@@ -2384,14 +2526,24 @@ function buildStreetLamps(
     }
   }
   if (benchSpots.length > 0) {
+    const benchBreakaway: CityBreakawayGroup = {
+      kind: 'bench',
+      radius: 0.85,
+      massKg: 115,
+      spots: benchSpots,
+      bindings: [],
+    };
+    breakawayGroups.push(benchBreakaway);
     loadSculptedGLB('park-bench.glb')
       .then((gltf) => {
         const parts = extractInstancedPropParts(gltf.scene, 0.86, { maxOpaqueBuckets: 1 });
         const showBench = detailRegistry.currentTier !== 'low';
+        const nextBindings: CityBreakawayGroup['bindings'] = [];
         for (const part of parts) {
           const inst = new THREE.InstancedMesh(part.geometry, part.material, benchSpots.length);
           inst.castShadow = false;
           inst.receiveShadow = true;
+          inst.frustumCulled = false;
           inst.visible = showBench;
           benchSpots.forEach((b, i) => {
             dummy.position.set(b.x, b.y, b.z);
@@ -2403,13 +2555,16 @@ function buildStreetLamps(
           inst.instanceMatrix.needsUpdate = true;
           inst.computeBoundingSphere();
           detailRegistry.lowTierHideProps.push(inst);
+          nextBindings.push({ mesh: inst });
           group.add(inst);
         }
+        benchBreakaway.bindings = nextBindings;
+        benchBreakaway.onBindingsChanged?.();
       })
       .catch(() => {});
   }
 
-  // NEW: Full-PBR San Francisco Bike-Share Docks clustered cleanly at Market St & Embarcadero transit nodes (1 DC!)
+  // Full-PBR San Francisco Bike-Share Docks clustered at Market St & Embarcadero transit nodes (knockable breakaway!)
   const dockSpots: Array<{ x: number; y: number; z: number; yaw: number }> = [];
   const dockHubs: Array<[number, number, number]> = [
     [2 * BLOCK_STRIDE + HALF_ROAD + 1.45, 24.5, -Math.PI * 0.5],
@@ -2424,14 +2579,24 @@ function buildStreetLamps(
     }
   }
   if (dockSpots.length > 0) {
+    const dockBreakaway: CityBreakawayGroup = {
+      kind: 'bike_dock',
+      radius: 0.55,
+      massKg: 90,
+      spots: dockSpots,
+      bindings: [],
+    };
+    breakawayGroups.push(dockBreakaway);
     loadSculptedGLB('bike-share-dock.glb')
       .then((gltf) => {
         const parts = extractInstancedPropParts(gltf.scene, 1.12, { maxOpaqueBuckets: 1 });
         const showDock = detailRegistry.currentTier !== 'low';
+        const nextBindings: CityBreakawayGroup['bindings'] = [];
         for (const part of parts) {
           const inst = new THREE.InstancedMesh(part.geometry, part.material, dockSpots.length);
           inst.castShadow = false;
           inst.receiveShadow = true;
+          inst.frustumCulled = false;
           inst.visible = showDock;
           dockSpots.forEach((d, i) => {
             dummy.position.set(d.x, d.y, d.z);
@@ -2443,8 +2608,11 @@ function buildStreetLamps(
           inst.instanceMatrix.needsUpdate = true;
           inst.computeBoundingSphere();
           detailRegistry.lowTierHideProps.push(inst);
+          nextBindings.push({ mesh: inst });
           group.add(inst);
         }
+        dockBreakaway.bindings = nextBindings;
+        dockBreakaway.onBindingsChanged?.();
       })
       .catch(() => {});
   }
@@ -2453,7 +2621,9 @@ function buildStreetLamps(
 function buildPerimeterWalls(
   group: THREE.Group,
   colliders: BuildingCollider[],
-  detailRegistry: CityDetailRegistry
+  colliderGrid: SpatialColliderGrid,
+  detailRegistry: CityDetailRegistry,
+  breakawayGroups: CityBreakawayGroup[]
 ): void {
   const barrierTex = loadRealPBRSet('granite', { repeatX: 40, repeatY: 1 });
   const wallMat = new THREE.MeshStandardMaterial({
@@ -2480,6 +2650,7 @@ function buildPerimeterWalls(
     minZ: CITY_MIN - 20,
     maxZ: CITY_MAX + 20,
     maxY: 60,
+    tag: 'barrier',
   });
 
   // North boundary
@@ -2493,6 +2664,7 @@ function buildPerimeterWalls(
     minZ: northZ - 4,
     maxZ: northZ + 1.5,
     maxY: 60,
+    tag: 'barrier',
   });
 
   // South boundary
@@ -2506,6 +2678,7 @@ function buildPerimeterWalls(
     minZ: southZ - 1.5,
     maxZ: southZ + 4,
     maxY: 60,
+    tag: 'barrier',
   });
 
   const mergedBarrier = mergeGeometries(barrierGeos, false);
@@ -2514,15 +2687,18 @@ function buildPerimeterWalls(
     group.add(new THREE.Mesh(mergedBarrier, wallMat));
   }
 
-  // Lived-in San Francisco street dressing: Muni Glass Transit Shelters + GPU-instanced curbside parked sculpted cars!
-  buildMuniSheltersAndParkedCars(group, detailRegistry);
+  // Lived-in San Francisco street dressing: Solid Muni Glass Transit Shelters + Solid Parked Cars + Knockable Bus Signs & Trash Cans!
+  buildMuniSheltersAndParkedCars(group, colliders, colliderGrid, detailRegistry, breakawayGroups);
 }
 
 function buildMuniSheltersAndParkedCars(
   group: THREE.Group,
-  detailRegistry: CityDetailRegistry
+  colliders: BuildingCollider[],
+  colliderGrid: SpatialColliderGrid,
+  detailRegistry: CityDetailRegistry,
+  breakawayGroups: CityBreakawayGroup[]
 ): void {
-  // 1. Muni Glass Bus Stop Shelters with illuminated ad kiosks (3 InstancedMesh draw calls total!)
+  // 1. Muni Glass Bus Stop Shelters with illuminated ad kiosks (3 InstancedMesh draw calls + solid colliders!)
   const shelterSpots: Array<{ x: number; y: number; z: number; yaw: number }> = [];
   for (let ix = GRID_MIN + 1; ix <= GRID_MAX - 1; ix++) {
     for (let iz = GRID_MIN + 1; iz < GRID_MAX - 1; iz++) {
@@ -2530,7 +2706,18 @@ function buildMuniSheltersAndParkedCars(
       const sx = ix * BLOCK_STRIDE + HALF_ROAD + 2.15;
       const sz = (iz + 0.5) * BLOCK_STRIDE + 8;
       if (sx > BAY_SHORELINE_X - 4) continue;
-      shelterSpots.push({ x: sx, y: getTerrainHeight(sx, sz), z: sz, yaw: -Math.PI / 2 });
+      const sy = getTerrainHeight(sx, sz);
+      shelterSpots.push({ x: sx, y: sy, z: sz, yaw: -Math.PI / 2 });
+      // Shelter is rotated -PI/2, so local X(4.2m) runs along world Z and local Z(1.75m) runs along world X!
+      colliders.push({
+        minX: sx - 0.9,
+        maxX: sx + 0.9,
+        minZ: sz - 2.15,
+        maxZ: sz + 2.15,
+        minY: sy - 0.5,
+        maxY: sy + 2.75,
+        tag: 'shelter',
+      });
     }
   }
 
@@ -2591,16 +2778,32 @@ function buildMuniSheltersAndParkedCars(
     });
     group.add(fInst, gInst, kInst);
 
-    // Full-PBR Decimated Bus Stop Signs standing beside each Muni shelter (preserves crisp "BUS STOP" & "42 57" alphaMode=MASK decals!)
+    // Full-PBR Decimated Bus Stop Signs standing beside each Muni shelter (knockable breakaway!)
+    const busSignSpots = shelterSpots.map((s) => ({
+      x: s.x - 0.55,
+      y: getTerrainHeight(s.x - 0.55, s.z - 2.65),
+      z: s.z - 2.65,
+      yaw: s.yaw,
+    }));
+    const busSignBreakaway: CityBreakawayGroup = {
+      kind: 'bus_sign',
+      radius: 0.34,
+      massKg: 32,
+      spots: busSignSpots,
+      bindings: [],
+    };
+    breakawayGroups.push(busSignBreakaway);
     loadSculptedGLB('bus-stop-sign.glb')
       .then((gltf) => {
         const parts = extractInstancedPropParts(gltf.scene, 2.85, { maxOpaqueBuckets: 1 });
+        const nextBindings: CityBreakawayGroup['bindings'] = [];
         for (const part of parts) {
-          const signInst = new THREE.InstancedMesh(part.geometry, part.material, shelterSpots.length);
+          const signInst = new THREE.InstancedMesh(part.geometry, part.material, busSignSpots.length);
           signInst.castShadow = false;
           signInst.receiveShadow = true;
-          shelterSpots.forEach((s, i) => {
-            dummy.position.set(s.x - 0.55, s.y, s.z - 2.65);
+          signInst.frustumCulled = false;
+          busSignSpots.forEach((s, i) => {
+            dummy.position.set(s.x, s.y, s.z);
             dummy.rotation.set(0, s.yaw, 0);
             dummy.scale.set(1, 1, 1);
             dummy.updateMatrix();
@@ -2608,24 +2811,42 @@ function buildMuniSheltersAndParkedCars(
           });
           signInst.instanceMatrix.needsUpdate = true;
           signInst.computeBoundingSphere();
+          nextBindings.push({ mesh: signInst });
           group.add(signInst);
         }
+        busSignBreakaway.bindings = nextBindings;
+        busSignBreakaway.onBindingsChanged?.();
       })
       .catch(() => {});
 
-    // Full-PBR Decimated Perforated Steel Public Sidewalk Trash Bins at downtown corners (1 DC!)
-    const binSpots = shelterSpots.slice(0, 14);
+    // Full-PBR Decimated Perforated Steel Public Sidewalk Trash Bins at downtown corners (knockable breakaway!)
+    const binSpots = shelterSpots.slice(0, 14).map((s) => ({
+      x: s.x - 0.45,
+      y: getTerrainHeight(s.x - 0.45, s.z + 2.75),
+      z: s.z + 2.75,
+      yaw: s.yaw,
+    }));
+    const binBreakaway: CityBreakawayGroup = {
+      kind: 'trash_can',
+      radius: 0.45,
+      massKg: 65,
+      spots: binSpots,
+      bindings: [],
+    };
+    breakawayGroups.push(binBreakaway);
     loadSculptedGLB('public-trash-can.glb')
       .then((gltf) => {
         const parts = extractInstancedPropParts(gltf.scene, 1.12, { maxOpaqueBuckets: 1 });
         const showBin = detailRegistry.currentTier !== 'low';
+        const nextBindings: CityBreakawayGroup['bindings'] = [];
         for (const part of parts) {
           const binInst = new THREE.InstancedMesh(part.geometry, part.material, binSpots.length);
           binInst.castShadow = false;
           binInst.receiveShadow = true;
+          binInst.frustumCulled = false;
           binInst.visible = showBin;
           binSpots.forEach((s, i) => {
-            dummy.position.set(s.x - 0.45, s.y, s.z + 2.75);
+            dummy.position.set(s.x, s.y, s.z);
             dummy.rotation.set(0, s.yaw, 0);
             dummy.scale.set(1, 1, 1);
             dummy.updateMatrix();
@@ -2634,13 +2855,16 @@ function buildMuniSheltersAndParkedCars(
           binInst.instanceMatrix.needsUpdate = true;
           binInst.computeBoundingSphere();
           detailRegistry.lowTierHideProps.push(binInst);
+          nextBindings.push({ mesh: binInst });
           group.add(binInst);
         }
+        binBreakaway.bindings = nextBindings;
+        binBreakaway.onBindingsChanged?.();
       })
       .catch(() => {});
   }
 
-  // 2. GPU-Instanced Curbside Parked Sculpted Cars (1 draw call + grounded contact AO decal; scaled by detail tier!)
+  // 2. GPU-Instanced Curbside Parked Sculpted Cars (1 DC + grounded contact AO + tier-synced solid colliders!)
   const parkedSpots: Array<{ x: number; y: number; z: number; yaw: number; color: number }> = [];
   const carPalette = [0xcbd5e1, 0x334155, 0x991b1b, 0x1e3a8a, 0xd97706, 0x475569, 0xe2e8f0, 0x065f46];
   let idx = 0;
@@ -2652,16 +2876,31 @@ function buildMuniSheltersAndParkedCars(
       const px = ix * BLOCK_STRIDE + side * (HALF_ROAD - 1.35);
       const pz = (iz + 0.5) * BLOCK_STRIDE - 10 + (idx % 3) * 9;
       if (px > BAY_SHORELINE_X - 4) continue;
+      const py = getTerrainHeight(px, pz);
       parkedSpots.push({
         x: px,
-        y: getTerrainHeight(px, pz),
+        y: py,
         z: pz,
         yaw: side > 0 ? 0 : Math.PI,
         color: carPalette[idx % carPalette.length],
       });
+      // Register solid collider in colliderGrid ONLY (kept separate from `colliders` so BVH lighting ignores small cars),
+      // and sync its `disabled` flag with `detailRegistry` so hidden low-tier cars leave ZERO invisible walls!
+      const pCol: BuildingCollider = {
+        minX: px - 0.96,
+        maxX: px + 0.96,
+        minZ: pz - 2.24,
+        maxZ: pz + 2.24,
+        minY: py - 0.4,
+        maxY: py + 1.65,
+        tag: 'parked_car',
+      };
+      colliderGrid.addBox(pCol);
+      detailRegistry.parkedCarColliders.push(pCol);
       idx++;
     }
   }
+  detailRegistry.applyTier(detailRegistry.currentTier);
 
   if (parkedSpots.length > 0) {
     loadSculptedGLB('fancy_sedan.glb')
