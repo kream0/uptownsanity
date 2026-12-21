@@ -6,7 +6,7 @@ import {
   RenderPipeline,
   RendererBackend,
 } from './engine/RenderPipeline';
-import { AudioEngine } from './engine/AudioEngine';
+import { AudioEngine, MusicCue } from './engine/AudioEngine';
 import { WeatherShaderUniforms, enhanceRoadMaterialWithWeather } from './engine/WeatherMaterials';
 import { BVHPathTracer } from './engine/BVHPathTracer';
 import { buildSanFranciscoCity } from './world/CityBuilder';
@@ -360,6 +360,7 @@ class UptownSanityGame {
     this.target.reset(2 * BLOCK_STRIDE, 0 * BLOCK_STRIDE + 34, Math.PI);
     this.target.visual.root.visible = true;
     for (const c of this.cops) c.vehicle.visual.root.visible = false;
+    this.audio.setMusicCue('showroom');
     this.audio.updateEngine(0, 0, 0, false);
   }
 
@@ -368,7 +369,13 @@ class UptownSanityGame {
     this.audio.unlock();
     this.activeConfig = { ...cfg };
     this.activeMode = cfg.mode;
-    this.audio.setMusicTrack(cfg.mode === 'blitz' || cfg.mode === 'heat' ? 1 : 0);
+    const cue: MusicCue =
+      cfg.mode === 'cruise'
+        ? 'cruise'
+        : cfg.mode === 'blitz' || cfg.mode === 'heat'
+          ? 'pursuit'
+          : 'bonnie';
+    this.audio.setMusicCue(cue);
     if (this.pipeline.settings.tod !== cfg.tod) {
       this.pipeline.applySettings({ tod: cfg.tod });
     }
@@ -436,6 +443,15 @@ class UptownSanityGame {
   }
 
   private bindKeyboard(): void {
+    // Unlock Showroom audio cleanly on first real pointer interaction inside the menu
+    document.getElementById('menu-overlay')?.addEventListener(
+      'pointerdown',
+      () => {
+        this.audio.unlock();
+      },
+      { once: true }
+    );
+
     window.addEventListener('keydown', (e) => {
       const code = e.code;
       this.keys.add(code);
@@ -453,12 +469,14 @@ class UptownSanityGame {
           this.startMission({ ...this.hud.config });
         } else if (code === 'ArrowRight') {
           e.preventDefault();
+          this.audio.unlock();
           this.hud.cycleShowroomVehicle(1, (preset) => {
             this.spawnPlayer(preset);
             this.player.reset(2 * BLOCK_STRIDE, 1 * BLOCK_STRIDE + 18, Math.PI);
           });
         } else if (code === 'ArrowLeft') {
           e.preventDefault();
+          this.audio.unlock();
           this.hud.cycleShowroomVehicle(-1, (preset) => {
             this.spawnPlayer(preset);
             this.player.reset(2 * BLOCK_STRIDE, 1 * BLOCK_STRIDE + 18, Math.PI);
@@ -596,6 +614,17 @@ class UptownSanityGame {
 
     if (this.state === 'menu' || this.state === 'paused') {
       this.particles.update(dt);
+      this.audio.updateSpatialAndMusic(
+        dt,
+        this.player.pos,
+        this.player.yaw,
+        false,
+        0.15,
+        false,
+        undefined,
+        0,
+        this.state === 'menu'
+      );
       return;
     }
 

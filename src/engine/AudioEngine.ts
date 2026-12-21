@@ -1,13 +1,19 @@
 /// <reference types="vite/client" />
 import * as THREE from 'three';
 
+export type MusicCue = 'showroom' | 'bonnie' | 'pursuit' | 'cruise';
+
+const MUSIC_CUES: readonly MusicCue[] = ['showroom', 'bonnie', 'pursuit', 'cruise'];
+
 /**
  * 100% Sample-Based AAA Spatial Web Audio Engine (Zero Synthetic Oscillators!):
  * - Real recorded Ford Mustang GT V8 dual-layer crossfaded idle + high-RPM roar loops
  * - Real recorded Ferrari F8 Tributo supercar exhaust loop & CC0 Diesel Bus motor loop
  * - Real recorded Mustang exhaust decel pop & WOT nitro surge
  * - Real recorded handbrake tire-skid loop modulated by drift slip angle
- * - Real recorded studio 70s funk chase soundtrack (Kevin MacLeod - Funkorama)
+ * - Custom 48 kHz Vertex AI Lyria 2 1968 Bullitt / Lalo Schifrin jazz-funk OST stems
+ *   with smooth equal-power crossfading across Showroom, Bonnie & Collide, Pursuit, and Cruise modes
+ *   (plus Kevin MacLeod fallback recordings intact)
  * - Real recorded urban traffic street ambience bed
  * - Real recorded metal car-crash, prop impact boom & pressurized fire-hydrant water spray
  * - 3D HRTF Spatial Panner + Doppler shift for real recorded police siren & traffic pass-by
@@ -32,13 +38,27 @@ export class AudioEngine {
   private engineFilter: BiquadFilterNode | null = null;
   private engineMasterGain: GainNode | null = null;
 
-  // Real recorded looping beds: tire skid, chase funk soundtrack, city traffic ambience, 3D HRTF police siren
+  // Real recorded looping beds: tire skid, 4-cue Lyria 2 soundtrack, city traffic ambience, 3D HRTF police siren
   private skidSrc: AudioBufferSourceNode | null = null;
   private skidGain: GainNode | null = null;
-  private musicSrc: AudioBufferSourceNode | null = null;
-  private musicGain: GainNode | null = null;
-  private music2Src: AudioBufferSourceNode | null = null;
-  private music2Gain: GainNode | null = null;
+  private musicSources: Record<MusicCue, AudioBufferSourceNode | null> = {
+    showroom: null,
+    bonnie: null,
+    pursuit: null,
+    cruise: null,
+  };
+  private musicGains: Record<MusicCue, GainNode | null> = {
+    showroom: null,
+    bonnie: null,
+    pursuit: null,
+    cruise: null,
+  };
+  private musicWeights: Record<MusicCue, number> = {
+    showroom: 0,
+    bonnie: 0,
+    pursuit: 0,
+    cruise: 0,
+  };
   private musicFilter: BiquadFilterNode | null = null;
   private ambienceGain: GainNode | null = null;
   private sirenSrc: AudioBufferSourceNode | null = null;
@@ -71,7 +91,7 @@ export class AudioEngine {
   public muted = false;
   private initialized = false;
   private vehicleProfile: 'muscle' | 'bus' | 'supercar' = 'muscle';
-  private activeMusicTrack: 0 | 1 = 0;
+  private activeMusicCue: MusicCue = 'showroom';
 
   public unlock(): void {
     if (this.initialized) {
@@ -181,6 +201,14 @@ export class AudioEngine {
       }
     };
 
+    const loadBufWithFallback = async (
+      primary: string,
+      fallback: string
+    ): Promise<AudioBuffer | null> => {
+      const buf = await loadBuf(primary);
+      return buf ?? (await loadBuf(fallback));
+    };
+
     const startLoop = (
       buf: AudioBuffer | null,
       dest: AudioNode,
@@ -203,15 +231,17 @@ export class AudioEngine {
       return { src, gain };
     };
 
-    // Load all 22 real recorded engine, music, ambience & SFX assets in parallel!
+    // Load all real recorded engine, ambience, SFX & 4 Vertex AI Lyria 2 OST tracks in parallel!
     const [
       v8IdleBuf,
       v8RoarBuf,
       supercarBuf,
       busBuf,
       skidBuf,
-      musicBuf,
-      music2Buf,
+      lyriaBonnieBuf,
+      lyriaPursuitBuf,
+      lyriaCruiseBuf,
+      lyriaShowroomBuf,
       ambienceBuf,
       sirenBuf,
       crashBuf,
@@ -233,8 +263,10 @@ export class AudioEngine {
       loadBuf('supercar-engine.wav'),
       loadBuf('bus-diesel.wav'),
       loadBuf('handbrake-skid.mp3'),
-      loadBuf('chase-music.mp3'),
-      loadBuf('chase-music-2.mp3'),
+      loadBufWithFallback('lyria-bullitt-chase.mp3', 'chase-music.mp3'),
+      loadBufWithFallback('lyria-heat-pursuit.mp3', 'chase-music-2.mp3'),
+      loadBufWithFallback('lyria-golden-cruise.mp3', 'chase-music.mp3'),
+      loadBufWithFallback('lyria-showroom.mp3', 'chase-music.mp3'),
       loadBuf('city-ambience.mp3'),
       loadBuf('police-siren.mp3'),
       loadBuf('car-crash.mp3'),
@@ -300,22 +332,26 @@ export class AudioEngine {
       }
     }
 
-    // 3. Real recorded studio funk/action chase soundtracks (Kevin MacLeod - Funkorama & Le Grand Chase)
-    if (musicBuf || music2Buf) {
+    // 3. 48 kHz Vertex AI Lyria 2 1968 Bullitt OST stems (seamless 29.66s loops + equal-power mode crossfading)
+    if (lyriaBonnieBuf || lyriaPursuitBuf || lyriaCruiseBuf || lyriaShowroomBuf) {
       const mFlt = ctx.createBiquadFilter();
       mFlt.type = 'lowpass';
       mFlt.frequency.value = 14000;
       mFlt.connect(master);
       this.musicFilter = mFlt;
-      const mus = startLoop(musicBuf, mFlt, 0, 0.06);
-      if (mus) {
-        this.musicSrc = mus.src;
-        this.musicGain = mus.gain;
-      }
-      const mus2 = startLoop(music2Buf, mFlt, 0, 0.06);
-      if (mus2) {
-        this.music2Src = mus2.src;
-        this.music2Gain = mus2.gain;
+
+      const cueBuffers: Record<MusicCue, AudioBuffer | null> = {
+        showroom: lyriaShowroomBuf,
+        bonnie: lyriaBonnieBuf,
+        pursuit: lyriaPursuitBuf,
+        cruise: lyriaCruiseBuf,
+      };
+      for (const cue of MUSIC_CUES) {
+        const loop = startLoop(cueBuffers[cue], mFlt, 0, 0);
+        if (loop) {
+          this.musicSources[cue] = loop.src;
+          this.musicGains[cue] = loop.gain;
+        }
       }
     }
 
@@ -341,8 +377,12 @@ export class AudioEngine {
     this.vehicleProfile = profile;
   }
 
+  public setMusicCue(cue: MusicCue): void {
+    this.activeMusicCue = cue;
+  }
+
   public setMusicTrack(track: 0 | 1): void {
-    this.activeMusicTrack = track;
+    this.activeMusicCue = track === 1 ? 'pursuit' : 'bonnie';
   }
 
   public setMuted(muted: boolean): void {
@@ -354,17 +394,18 @@ export class AudioEngine {
 
   /**
    * Updates urban canyon convolution reverb zone, 3D HRTF Doppler police siren,
-   * real city street ambience bed, and real studio funk chase soundtrack!
+   * real city street ambience bed, and equal-power crossfaded Vertex AI Lyria 2 OST!
    */
   public updateSpatialAndMusic(
-    _dt: number,
+    dt: number,
     playerPos: THREE.Vector3,
     playerYaw: number,
     inCanyon: boolean,
     chaseIntensity: number,
     activeGameplay: boolean,
     sirenSourcePos?: THREE.Vector3,
-    sirenRelVel = 0
+    sirenRelVel = 0,
+    inMenu = false
   ): void {
     if (!this.ctx || !this.masterGain) return;
     const now = this.ctx.currentTime;
@@ -404,21 +445,50 @@ export class AudioEngine {
       this.ambienceGain.gain.setTargetAtTime(activeGameplay ? 0.14 : 0.05, now, 0.3);
     }
 
-    // Real studio-recorded 70s funk/action chase soundtracks (Funkorama / Le Grand Chase)
+    // Equal-power crossfaded 4-mode Vertex AI Lyria 2 1968 Bullitt soundtrack
     if (this.musicFilter) {
-      const wantMusic = activeGameplay && this.musicEnabled && !this.muted;
-      const targetVol = wantMusic ? 0.18 + chaseIntensity * 0.12 : 0.0;
-      const useTrack2 = this.activeMusicTrack === 1 && !!this.music2Gain;
-      this.musicGain?.gain.setTargetAtTime(useTrack2 ? 0 : targetVol, now, 0.25);
-      this.music2Gain?.gain.setTargetAtTime(useTrack2 ? targetVol : 0, now, 0.25);
-      this.musicFilter.frequency.setTargetAtTime(
-        wantMusic ? 4200 + chaseIntensity * 11800 : 1200,
-        now,
-        0.25
-      );
-      const rate = 0.98 + chaseIntensity * 0.05;
-      this.musicSrc?.playbackRate.setTargetAtTime(rate, now, 0.4);
-      this.music2Src?.playbackRate.setTargetAtTime(rate, now, 0.4);
+      const wantMusic = (activeGameplay || inMenu) && this.musicEnabled && !this.muted;
+      const targetCue: MusicCue = inMenu ? 'showroom' : this.activeMusicCue;
+      const fadeStep = Math.min(1, Math.max(0.016, dt) * 1.65);
+
+      for (const cue of MUSIC_CUES) {
+        const targetW = wantMusic && cue === targetCue ? 1 : 0;
+        const curW = this.musicWeights[cue];
+        const nextW = curW + (targetW - curW) * fadeStep;
+        this.musicWeights[cue] = nextW < 0.001 && targetW === 0 ? 0 : nextW;
+
+        // Equal-power curve: sin(w * pi / 2) prevents mid-crossfade volume dip
+        const eqPow = Math.sin(THREE.MathUtils.clamp(this.musicWeights[cue], 0, 1) * Math.PI * 0.5);
+        const cueVol =
+          cue === 'showroom'
+            ? 0.13
+            : cue === 'cruise'
+              ? 0.21 + chaseIntensity * 0.06
+              : cue === 'pursuit'
+                ? 0.21 + chaseIntensity * 0.13
+                : 0.2 + chaseIntensity * 0.12;
+
+        const gainNode = this.musicGains[cue];
+        if (gainNode) {
+          gainNode.gain.setTargetAtTime(eqPow * cueVol, now, 0.08);
+        }
+
+        const srcNode = this.musicSources[cue];
+        if (srcNode) {
+          const rate =
+            cue === 'showroom' || cue === 'cruise' ? 1.0 : 0.985 + chaseIntensity * 0.04;
+          srcNode.playbackRate.setTargetAtTime(rate, now, 0.35);
+        }
+      }
+
+      const targetFreq = !wantMusic
+        ? 1200
+        : inMenu
+          ? 7600
+          : targetCue === 'cruise'
+            ? 9800 + chaseIntensity * 5200
+            : 4800 + chaseIntensity * 11200;
+      this.musicFilter.frequency.setTargetAtTime(targetFreq, now, 0.25);
     }
   }
 

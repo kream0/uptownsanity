@@ -585,3 +585,258 @@ export function loadModularArchKit(filename: string): Promise<ModularArchKit> {
   return promise;
 }
 
+export type InstancedPropBucketKind = 'decal' | 'glass' | 'metal' | 'gloss_coat' | 'satin_matte';
+
+export interface InstancedPropPart {
+  bucketKey: string;
+  kind: InstancedPropBucketKind;
+  geometry: THREE.BufferGeometry;
+  material: THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial;
+}
+
+interface OpaqueSubPart {
+  geo: THREE.BufferGeometry;
+  tris: number;
+  metalness: number;
+  roughness: number;
+  clearcoat: number;
+  clearcoatRoughness: number;
+}
+
+function buildVertexColoredBucket(
+  bucketKey: string,
+  kind: 'metal' | 'gloss_coat' | 'satin_matte',
+  items: OpaqueSubPart[]
+): InstancedPropPart | null {
+  if (items.length === 0) return null;
+  const geos = items.map((it) => it.geo);
+  const merged = geos.length === 1 ? geos[0] : mergeGeometries(geos, false);
+  if (geos.length > 1) geos.forEach((g) => g.dispose());
+  if (!merged) return null;
+
+  let wSum = 0;
+  let metalAcc = 0;
+  let roughAcc = 0;
+  let coatAcc = 0;
+  let coatRoughAcc = 0;
+  for (const it of items) {
+    const w = Math.max(1, it.tris);
+    wSum += w;
+    metalAcc += it.metalness * w;
+    roughAcc += it.roughness * w;
+    coatAcc += it.clearcoat * w;
+    coatRoughAcc += it.clearcoatRoughness * w;
+  }
+  const avgMetal = metalAcc / wSum;
+  const avgRough = roughAcc / wSum;
+  const avgCoat = coatAcc / wSum;
+  const avgCoatRough = coatRoughAcc / wSum;
+
+  const material =
+    avgCoat >= 0.15
+      ? new THREE.MeshPhysicalMaterial({
+          name: bucketKey,
+          color: 0xffffff,
+          vertexColors: true,
+          metalness: avgMetal,
+          roughness: avgRough,
+          clearcoat: avgCoat,
+          clearcoatRoughness: Math.max(0.06, avgCoatRough),
+        })
+      : new THREE.MeshStandardMaterial({
+          name: bucketKey,
+          color: 0xffffff,
+          vertexColors: true,
+          metalness: avgMetal,
+          roughness: avgRough,
+        });
+
+  return { bucketKey, kind, geometry: merged, material };
+}
+
+/**
+ * Extracts normalized, grounded, full-PBR instanced geometry buckets from a multi-material GLB prop
+ * (such as NVIDIA USDCraft-10K street furniture), while keeping draw calls lean:
+ *   - Textured decals (`map` / `alphaTest`) and transmissive/transparent glass keep exact dedicated
+ *     buckets with `TEXCOORD_0` (`uv`), `alphaTest`, `map`, and original PBR parameters intact.
+ *   - Untextured opaque sub-meshes collapse into at most `maxOpaqueBuckets` (default `2`) physically
+ *     distinct vertex-colored PBR buckets (`metal`, `gloss_coat`, `satin_matte`).
+ * All returned parts share the exact full-model centerXZ / groundAtZero / scale transform so a
+ * single array of `InstancedMesh` matrices aligns every bucket to the millimeter.
+ */
+export function extractInstancedPropParts(
+  root: THREE.Object3D,
+  targetHeight: number,
+  opts?: {
+    skipMatSubstr?: string[];
+    onlyMatSubstr?: string[];
+    rotateY?: number;
+    maxOpaqueBuckets?: 1 | 2 | 3;
+  }
+): InstancedPropPart[] {
+  root.updateMatrixWorld(true);
+  const fullBox = new THREE.Box3().setFromObject(root);
+  if (fullBox.isEmpty()) return [];
+
+  const fullH = Math.max(fullBox.max.y - fullBox.min.y, 0.01);
+  const scale = targetHeight / fullH;
+  const cx = (fullBox.min.x + fullBox.max.x) * 0.5;
+  const minY = fullBox.min.y;
+  const cz = (fullBox.min.z + fullBox.max.z) * 0.5;
+
+  const skip = (opts?.skipMatSubstr ?? []).map((s) => s.toLowerCase());
+  const only = (opts?.onlyMatSubstr ?? []).map((s) => s.toLowerCase());
+  const maxOpaque = opts?.maxOpaqueBuckets ?? 2;
+
+  const exactBuckets = new Map<
+    string,
+    { kind: 'decal' | 'glass'; material: THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial; geos: THREE.BufferGeometry[] }
+  >();
+  const opaqueByClass: Record<'metal' | 'gloss_coat' | 'satin_matte', OpaqueSubPart[]> = {
+    metal: [],
+    gloss_coat: [],
+    satin_matte: [],
+  };
+
+  let unnamedIdx = 0;
+
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    const rawMat = (Array.isArray(obj.material) ? obj.material[0] : obj.material) as
+      | THREE.MeshStandardMaterial
+      | THREE.MeshPhysicalMaterial
+      | undefined;
+    if (!rawMat) return;
+
+    const mNameRaw = rawMat.name || `prop_mat_${unnamedIdx++}`;
+    const mName = mNameRaw.toLowerCase();
+    if (skip.length > 0 && skip.some((s) => mName.includes(s))) return;
+    if (only.length > 0 && !only.some((s) => mName.includes(s))) return;
+
+    const phys = rawMat as THREE.MeshPhysicalMaterial;
+    const hasMap = Boolean(rawMat.map || rawMat.alphaMap);
+    const isTransmissive = (phys.transmission ?? 0) > 0.05 || rawMat.transparent;
+    const isAlphaMask = (rawMat.alphaTest ?? 0) > 0;
+
+    const baked = extractBakedFloat32Geometry(obj);
+    const nonIdx = baked.index ? baked.toNonIndexed() : baked;
+    if (nonIdx !== baked) baked.dispose();
+    if (!nonIdx.attributes.normal) nonIdx.computeVertexNormals();
+
+    if (hasMap || isAlphaMask || isTransmissive) {
+      ensureCubicUVs(nonIdx, 1.0);
+      for (const key of Object.keys(nonIdx.attributes)) {
+        if (key !== 'position' && key !== 'normal' && key !== 'uv') {
+          nonIdx.deleteAttribute(key);
+        }
+      }
+      const kind: 'decal' | 'glass' = hasMap || isAlphaMask ? 'decal' : 'glass';
+      let entry = exactBuckets.get(mNameRaw);
+      if (!entry) {
+        const cloned = rawMat.clone() as THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial;
+        if (cloned.map) {
+          cloned.map.colorSpace = THREE.SRGBColorSpace;
+        }
+        if (kind === 'decal') {
+          cloned.side = THREE.DoubleSide;
+          if (isAlphaMask && cloned.alphaTest <= 0) cloned.alphaTest = 0.5;
+        }
+        entry = { kind, material: cloned, geos: [] };
+        exactBuckets.set(mNameRaw, entry);
+      }
+      entry.geos.push(nonIdx);
+      return;
+    }
+
+    // Untextured opaque mesh -> bake linear material color into vertex colors for lean PBR bucketing
+    for (const key of Object.keys(nonIdx.attributes)) {
+      if (key !== 'position' && key !== 'normal') {
+        nonIdx.deleteAttribute(key);
+      }
+    }
+    const posAttr = nonIdx.attributes.position as THREE.BufferAttribute;
+    const count = posAttr.count;
+    const col = rawMat.color ? rawMat.color.clone() : new THREE.Color(0xcccccc);
+    const colors = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      colors[i * 3] = col.r;
+      colors[i * 3 + 1] = col.g;
+      colors[i * 3 + 2] = col.b;
+    }
+    nonIdx.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+    const metalness = rawMat.metalness ?? 0.0;
+    const roughness = rawMat.roughness ?? 0.55;
+    const clearcoat = phys.clearcoat ?? 0.0;
+    const clearcoatRoughness = phys.clearcoatRoughness ?? 0.14;
+
+    const cls: 'metal' | 'gloss_coat' | 'satin_matte' =
+      metalness >= 0.55 ? 'metal' : clearcoat >= 0.25 || roughness <= 0.30 ? 'gloss_coat' : 'satin_matte';
+
+    opaqueByClass[cls].push({
+      geo: nonIdx,
+      tris: Math.floor(count / 3),
+      metalness,
+      roughness,
+      clearcoat,
+      clearcoatRoughness,
+    });
+  });
+
+  const parts: InstancedPropPart[] = [];
+
+  // 1. Emit exact textured decal & transmissive glass buckets
+  for (const [matName, entry] of exactBuckets.entries()) {
+    const merged = entry.geos.length === 1 ? entry.geos[0] : mergeGeometries(entry.geos, false);
+    if (entry.geos.length > 1) entry.geos.forEach((g) => g.dispose());
+    if (!merged) continue;
+    parts.push({
+      bucketKey: `${entry.kind}:${matName}`,
+      kind: entry.kind,
+      geometry: merged,
+      material: entry.material,
+    });
+  }
+
+  // 2. Emit physically-grouped opaque PBR buckets honoring maxOpaqueBuckets
+  if (maxOpaque === 1) {
+    const all = [...opaqueByClass.metal, ...opaqueByClass.gloss_coat, ...opaqueByClass.satin_matte];
+    const b = buildVertexColoredBucket('opaque:combined', 'satin_matte', all);
+    if (b) parts.push(b);
+  } else {
+    if (
+      maxOpaque === 2 &&
+      opaqueByClass.metal.length > 0 &&
+      opaqueByClass.gloss_coat.length > 0 &&
+      opaqueByClass.satin_matte.length > 0
+    ) {
+      // Keep metallic parts distinct; merge smaller dielectric gloss/matte bucket into larger dielectric bucket
+      const glossTris = opaqueByClass.gloss_coat.reduce((s, x) => s + x.tris, 0);
+      const matteTris = opaqueByClass.satin_matte.reduce((s, x) => s + x.tris, 0);
+      if (glossTris >= matteTris) {
+        opaqueByClass.gloss_coat.push(...opaqueByClass.satin_matte);
+        opaqueByClass.satin_matte = [];
+      } else {
+        opaqueByClass.satin_matte.push(...opaqueByClass.gloss_coat);
+        opaqueByClass.gloss_coat = [];
+      }
+    }
+    for (const cls of ['metal', 'gloss_coat', 'satin_matte'] as const) {
+      const b = buildVertexColoredBucket(`opaque:${cls}`, cls, opaqueByClass[cls]);
+      if (b) parts.push(b);
+    }
+  }
+
+  // 3. Apply shared full-model normalization transform to EVERY bucket
+  for (const part of parts) {
+    part.geometry.translate(-cx, -minY, -cz);
+    if (opts?.rotateY) part.geometry.rotateY(opts.rotateY);
+    part.geometry.scale(scale, scale, scale);
+    part.geometry.computeBoundingBox();
+    part.geometry.computeBoundingSphere();
+  }
+
+  return parts;
+}
+
+

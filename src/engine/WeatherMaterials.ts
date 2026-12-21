@@ -188,7 +188,7 @@ export function enhanceRoadMaterialWithWeather(
     })();
   }
 
-  // 3. Road Albedo Color Node (asphalt patches, tar cracks, motor-oil drip, curb AO, cloud shadows, puddle streaks, micro-glint, Botts' dots)
+  // 3. Road Albedo Color Node (asphalt patches, tar cracks, brake rubber, crosswalk abrasion, curb grime, fallen sycamore leaves, cloud shadows, puddle streaks, Botts' dots)
   mat.colorNode = Fn(() => {
     const wp = positionWorld;
     const roadUv = uv();
@@ -202,13 +202,32 @@ export function enhanceRoadMaterialWithWeather(
     const crackN2 = wNoise(wp.xz.mul(0.36).add(vec2(crackWarp, crackWarp)));
     const tarDark = float(1.0).sub(invSmoothstep(0.005, 0.026, abs(crackN2.sub(0.5))).mul(0.42));
 
+    // World-space San Francisco 84m grid intersection & lane geometry (works identically on NS, EW & intersection meshes!)
+    const ixDist = abs(mod(wp.x.add(42.0), 84.0).sub(42.0));
+    const izDist = abs(mod(wp.z.add(42.0), 84.0).sub(42.0));
+    const axisMax = max(ixDist, izDist);
+    const axisMin = min(ixDist, izDist);
+    const wLaneU = clamp(axisMin.div(9.0), 0.0, 1.0);
+
+    const trA = wLaneU.sub(0.36).mul(8.0);
+    const trB = wLaneU.sub(0.68).mul(8.0);
+    const tireMask = clamp(exp(trA.mul(trA).negate()).add(exp(trB.mul(trB).negate())), 0.0, 1.0);
+
+    // 3a. Intersection approach brake-rubber darkening right before crosswalks (9.5m..22m from intersection center)
+    const approachZone = smoothstep(9.0, 12.2, axisMax).mul(invSmoothstep(14.5, 23.0, axisMax));
+    const brakeNoise = float(0.55).add(wNoise(wp.xz.mul(0.45)).mul(0.45));
+    const brakeRubberDark = float(1.0).sub(approachZone.mul(tireMask).mul(brakeNoise).mul(0.22));
+
+    // 3b. Curb-gutter AO + damp storm-runoff gutter grime along straight road edges
     const edgeDist = abs(fract(roadUv.x).sub(0.5));
-    const curbEdge = smoothstep(0.41, 0.5, edgeDist);
-    const curbAO = mix(1.0, 0.62, curbEdge);
+    const inRoadSeg = smoothstep(9.0, 11.2, axisMax);
+    const curbEdge = smoothstep(0.41, 0.5, edgeDist).mul(inRoadSeg);
+    const gutterNoise = float(0.62).add(wNoise(wp.xz.mul(0.38)).mul(0.38));
+    const curbAO = mix(1.0, 0.58, curbEdge.mul(gutterNoise));
 
     // Authentic city center-of-lane motor-oil drip darkening between twin tire tracks
-    const oilDelta = edgeDist.mul(2.0).sub(0.52).mul(13.5);
-    const oilCenter = exp(oilDelta.mul(oilDelta).negate());
+    const oilDelta = wLaneU.sub(0.52).mul(13.5);
+    const oilCenter = exp(oilDelta.mul(oilDelta).negate()).mul(inRoadSeg);
     const oilMottle = float(0.65).add(wNoise(wp.xz.mul(0.16)).mul(0.35));
     const oilDark = float(1.0).sub(oilCenter.mul(oilMottle).mul(0.18));
 
@@ -219,8 +238,19 @@ export function enhanceRoadMaterialWithWeather(
     const cloudDim = float(1.0).sub(smoothstep(0.45, 0.78, cShadow).mul(uCloudShadowStrength));
 
     const wetDark = mix(1.0, 0.56, uWetness.mul(0.82));
-    const darkened = baseCol.rgb.mul(
-      wearTint.mul(tarDark).mul(oilDark).mul(curbAO).mul(wetDark).mul(cloudDim)
+
+    // 3c. Realistic faded white crosswalk stripe abrasion right along twin tire tracks
+    const baseLum = dot(baseCol.rgb, vec3(0.299, 0.587, 0.114));
+    const crosswalkRing = smoothstep(5.0, 7.0, axisMax).mul(invSmoothstep(9.1, 10.4, axisMax));
+    const paintWearNoise = float(0.42).add(wNoise(wp.xz.mul(1.45)).mul(0.58));
+    const crosswalkAbrasion = smoothstep(0.44, 0.7, baseLum)
+      .mul(crosswalkRing)
+      .mul(tireMask)
+      .mul(paintWearNoise);
+    const abradedBase = mix(baseCol.rgb, vec3(0.18, 0.19, 0.21), crosswalkAbrasion.mul(0.48));
+
+    const darkened = abradedBase.mul(
+      wearTint.mul(tarDark).mul(oilDark).mul(brakeRubberDark).mul(curbAO).mul(wetDark).mul(cloudDim)
     );
 
     // Subtle grazing golden-hour warmth + shimmering wet-puddle urban reflection streaks in rain
@@ -238,9 +268,26 @@ export function enhanceRoadMaterialWithWeather(
       .add(puddleBounce.mul(wetMask).mul(roadGrazing).mul(0.42))
       .add(vec3(0.18, 0.14, 0.1).mul(roadGrazing).mul(float(1.0).sub(curbEdge)).mul(0.045));
 
-    // Subtle fine asphalt silica mineral micro-glint (no bright white confetti dots!) & California Botts' dots
+    // 3d. Subtle fallen autumn amber sycamore leaf scatter hugging sidewalk curb gutters
     const distCam = length(cameraPosition.sub(wp));
     const nearFade = invSmoothstep(6.0, 26.0, distCam);
+    const leafScaled = wp.xz.mul(4.6);
+    const leafCell = floor(leafScaled);
+    const leafLocal = fract(leafScaled).sub(0.5);
+    const leafRnd = wHash(leafCell);
+    const leafCluster = smoothstep(0.38, 0.72, wNoise(wp.xz.mul(0.15)));
+    const leafDist = length(vec2(leafLocal.x.mul(1.55), leafLocal.y.mul(0.95)));
+    const leafShape = invSmoothstep(0.11, 0.24, leafDist)
+      .mul(step(0.76, leafRnd))
+      .mul(leafCluster)
+      .mul(curbEdge)
+      .mul(nearFade);
+    const leafCol = mix(vec3(0.42, 0.23, 0.07), vec3(0.62, 0.38, 0.11), fract(leafRnd.mul(13.7))).mul(
+      wetDark
+    );
+    rgb = mix(rgb, leafCol, leafShape.mul(0.78));
+
+    // Subtle fine asphalt silica mineral micro-glint (no bright white confetti dots!) & California Botts' dots
     const silica = smoothstep(0.955, 0.995, wHash(floor(wp.xz.mul(52.0))));
     rgb = rgb.add(
       vec3(0.032, 0.03, 0.026).mul(silica).mul(nearFade).mul(float(0.35).add(roadGrazing.mul(0.85)))

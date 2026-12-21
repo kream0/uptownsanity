@@ -5,7 +5,9 @@ import {
   Fn,
   clamp,
   cos,
+  instanceColor,
   materialColor,
+  materialEmissive,
   max,
   mix,
   positionGeometry,
@@ -33,6 +35,7 @@ import {
 import {
   MaterialBucketPart,
   extractBakedFloat32Geometry,
+  extractInstancedPropParts,
   extractMergedPropGeometry,
   loadModularArchKit,
   loadRealPBRSet,
@@ -116,9 +119,8 @@ export function buildSanFranciscoCity(): CityBuildResult {
   terrainMesh.receiveShadow = true;
   group.add(terrainMesh);
 
-  // 2. Road Network using real photoscanned ambientCG Road007 & Asphalt033 PBR maps (zero Canvas Sobel stall!)
+  // 2. Road Network using real photoscanned ambientCG Road007 & Asphalt033 PBR maps (unified NS+EW road material, -1 DC!)
   const roadNS = loadRealPBRSet('road');
-  const roadEW = loadRealPBRSet('road', { rotation: Math.PI / 2 });
   const interTex = loadRealPBRSet('asphalt', { repeatX: 1, repeatY: 1 });
 
   const roadMatNS = new MeshPhysicalNodeMaterial({
@@ -127,18 +129,6 @@ export function buildSanFranciscoCity(): CityBuildResult {
     normalMap: roadNS.normalMap,
     normalScale: new THREE.Vector2(1.55, 1.55),
     roughnessMap: roadNS.roughnessMap,
-    roughness: 0.84,
-    metalness: 0.06,
-    diffuseRoughness: 0.78,
-    envMapIntensity: 0.92,
-  });
-
-  const roadMatEW = new MeshPhysicalNodeMaterial({
-    color: 0xb6bdc6,
-    map: roadEW.map,
-    normalMap: roadEW.normalMap,
-    normalScale: new THREE.Vector2(1.55, 1.55),
-    roughnessMap: roadEW.roughnessMap,
     roughness: 0.84,
     metalness: 0.06,
     diffuseRoughness: 0.78,
@@ -156,11 +146,10 @@ export function buildSanFranciscoCity(): CityBuildResult {
     diffuseRoughness: 0.78,
     envMapIntensity: 0.92,
   });
-  roadMaterials.push(roadMatNS, roadMatEW, interMat);
+  roadMaterials.push(roadMatNS, interMat);
 
   const segLength = BLOCK_STRIDE - ROAD_WIDTH;
-  const nsGeos: THREE.BufferGeometry[] = [];
-  const ewGeos: THREE.BufferGeometry[] = [];
+  const roadGeos: THREE.BufferGeometry[] = [];
   const interGeos: THREE.BufferGeometry[] = [];
 
   // North-South avenue segments
@@ -176,24 +165,25 @@ export function buildSanFranciscoCity(): CityBuildResult {
       }
       conformPlaneToTerrain(geo, cx, cz, 0.02);
       geo.translate(cx, 0, cz);
-      nsGeos.push(geo);
+      roadGeos.push(geo);
     }
   }
 
-  // East-West street segments
+  // East-West street segments (rotated 90° around Y so lane UVs, gutters & Botts' dots share roadMatNS cleanly!)
   for (let iz = GRID_MIN; iz <= GRID_MAX; iz++) {
     const cz = iz * BLOCK_STRIDE;
     for (let ix = GRID_MIN; ix < GRID_MAX; ix++) {
       const cx = (ix + 0.5) * BLOCK_STRIDE;
-      const geo = new THREE.PlaneGeometry(segLength, ROAD_WIDTH, 10, 2);
+      const geo = new THREE.PlaneGeometry(ROAD_WIDTH, segLength, 2, 10);
       geo.rotateX(-Math.PI / 2);
+      geo.rotateY(Math.PI / 2);
       const uv = geo.attributes.uv as THREE.BufferAttribute;
       for (let i = 0; i < uv.count; i++) {
-        uv.setX(i, uv.getX(i) * 3.0);
+        uv.setY(i, uv.getY(i) * 3.0);
       }
       conformPlaneToTerrain(geo, cx, cz, 0.02);
       geo.translate(cx, 0, cz);
-      ewGeos.push(geo);
+      roadGeos.push(geo);
     }
   }
 
@@ -210,12 +200,10 @@ export function buildSanFranciscoCity(): CityBuildResult {
     }
   }
 
-  const mergedNS = mergeGeometries(nsGeos, false);
-  const mergedEW = mergeGeometries(ewGeos, false);
+  const mergedRoads = mergeGeometries(roadGeos, false);
   const mergedInter = mergeGeometries(interGeos, false);
   for (const [g, mat] of [
-    [mergedNS, roadMatNS],
-    [mergedEW, roadMatEW],
+    [mergedRoads, roadMatNS],
     [mergedInter, interMat],
   ] as const) {
     if (g) {
@@ -224,62 +212,40 @@ export function buildSanFranciscoCity(): CityBuildResult {
       group.add(m);
     }
   }
-  nsGeos.forEach((g) => g.dispose());
-  ewGeos.forEach((g) => g.dispose());
+  roadGeos.forEach((g) => g.dispose());
   interGeos.forEach((g) => g.dispose());
 
-  // Authentic San Francisco street details: SFPUC cast-iron manhole covers & curb gutter storm-drain grates (2 tiny InstancedMesh draw calls!)
-  const manholeCoords: Array<{ x: number; y: number; z: number }> = [];
-  const grateCoords: Array<{ x: number; y: number; z: number }> = [];
+  // Shared cast-iron street hardware collector (manholes + storm grates + tree grates + speed-limit U-posts = 1 merged DC, saving -3 DC!)
+  const castIronGeos: THREE.BufferGeometry[] = [];
   for (let ix = GRID_MIN; ix <= GRID_MAX; ix++) {
     const cx = ix * BLOCK_STRIDE;
     for (let iz = GRID_MIN; iz < GRID_MAX; iz++) {
       const cz = (iz + 0.5) * BLOCK_STRIDE;
       const mx = cx + ((ix + iz) % 2 === 0 ? 2.6 : -2.6);
-      manholeCoords.push({ x: mx, y: getTerrainHeight(mx, cz) + 0.032, z: cz });
+      const mh = new THREE.CylinderGeometry(0.42, 0.44, 0.025, 12);
+      mh.translate(mx, getTerrainHeight(mx, cz) + 0.032, cz);
+      castIronGeos.push(mh.index ? mh.toNonIndexed() : mh);
+      if (mh.index) mh.dispose();
+
       for (const side of [-1, 1]) {
         const gx = cx + side * (HALF_ROAD - 0.68);
         const gz = cz + side * 14;
-        grateCoords.push({ x: gx, y: getTerrainHeight(gx, gz) + 0.032, z: gz });
+        const gr = new THREE.BoxGeometry(0.56, 0.025, 1.15);
+        gr.translate(gx, getTerrainHeight(gx, gz) + 0.032, gz);
+        castIronGeos.push(gr.index ? gr.toNonIndexed() : gr);
+        if (gr.index) gr.dispose();
       }
     }
   }
-  const ironMat = new THREE.MeshStandardMaterial({
-    color: 0x26292e,
-    roughness: 0.42,
-    metalness: 0.78,
-    envMapIntensity: 1.15,
-  });
-  const manholeGeo = new THREE.CylinderGeometry(0.42, 0.44, 0.025, 16);
-  const manholeInst = new THREE.InstancedMesh(manholeGeo, ironMat, manholeCoords.length);
-  manholeInst.receiveShadow = true;
-  const grateGeo = new THREE.BoxGeometry(0.56, 0.025, 1.15);
-  const grateInst = new THREE.InstancedMesh(grateGeo, ironMat, grateCoords.length);
-  grateInst.receiveShadow = true;
-  const detDummy = new THREE.Object3D();
-  manholeCoords.forEach((p, i) => {
-    detDummy.position.set(p.x, p.y, p.z);
-    detDummy.rotation.set(0, 0, 0);
-    detDummy.updateMatrix();
-    manholeInst.setMatrixAt(i, detDummy.matrix);
-  });
-  grateCoords.forEach((p, i) => {
-    detDummy.position.set(p.x, p.y, p.z);
-    detDummy.rotation.set(0, 0, 0);
-    detDummy.updateMatrix();
-    grateInst.setMatrixAt(i, detDummy.matrix);
-  });
-  group.add(manholeInst, grateInst);
 
   // 3. Real Photoscanned CC0 San Francisco Architectural PBR Materials (ambientCG + Poly Haven!)
   const fg1 = loadRealPBRSet('facade_glass_1', { hasMetal: true, hasEmissive: true });
   const fg2 = loadRealPBRSet('facade_glass_2', { hasMetal: true, hasEmissive: true });
-  const fg3 = loadRealPBRSet('facade_glass_3', { hasMetal: true });
   const ft1 = loadRealPBRSet('facade_tower_1', { hasMetal: true, hasEmissive: true });
-  const ft2 = loadRealPBRSet('facade_tower_2', { hasMetal: true });
   const brickTex = loadRealPBRSet('brick', { repeatX: 2, repeatY: 2 });
   const plasterTex = loadRealPBRSet('plaster', { repeatX: 2, repeatY: 2 });
 
+  // Consolidated distant background box materials (-4 DC; downtown blocks within 180m use 3D modular GLB bays!)
   const financialMats: MeshStandardNodeMaterial[] = [
     new MeshStandardNodeMaterial({
       map: fg1.map,
@@ -294,15 +260,6 @@ export function buildSanFranciscoCity(): CityBuildResult {
       envMapIntensity: 1.9,
     }),
     new MeshStandardNodeMaterial({
-      map: fg3.map,
-      normalMap: fg3.normalMap,
-      roughnessMap: fg3.roughnessMap,
-      metalnessMap: fg3.metalnessMap,
-      roughness: 0.38,
-      metalness: 0.55,
-      envMapIntensity: 1.8,
-    }),
-    new MeshStandardNodeMaterial({
       map: fg2.map,
       normalMap: fg2.normalMap,
       roughnessMap: fg2.roughnessMap,
@@ -315,38 +272,25 @@ export function buildSanFranciscoCity(): CityBuildResult {
       metalness: 0.78,
       envMapIntensity: 2.1,
     }),
-    new MeshStandardNodeMaterial({
-      map: ft2.map,
-      normalMap: ft2.normalMap,
-      roughnessMap: ft2.roughnessMap,
-      metalnessMap: ft2.metalnessMap,
-      roughness: 0.62,
-      metalness: 0.28,
-      envMapIntensity: 1.45,
-    }),
   ];
-  emissiveMaterials.push(financialMats[0], financialMats[2]);
+  emissiveMaterials.push(financialMats[0], financialMats[1]);
 
-  // 2 distant background Victorian box materials (-2 DC; downtown blocks within 180m use 3D modular GLB bays!)
-  const victorianTints = [0xf7efe4, 0xe8d7c9];
-  const victorianMats: MeshStandardNodeMaterial[] = victorianTints.map((tint, i) => {
-    const src = i % 2 === 0 ? ft1 : ft2;
-    const mat = new MeshStandardNodeMaterial({
-      color: tint,
-      map: src.map,
-      normalMap: src.normalMap,
-      roughnessMap: src.roughnessMap,
-      metalnessMap: src.metalnessMap,
-      ...(src.emissiveMap ? { emissiveMap: src.emissiveMap } : {}),
+  const victorianMats: MeshStandardNodeMaterial[] = [
+    new MeshStandardNodeMaterial({
+      color: 0xf4eadc,
+      map: ft1.map,
+      normalMap: ft1.normalMap,
+      roughnessMap: ft1.roughnessMap,
+      metalnessMap: ft1.metalnessMap,
+      ...(ft1.emissiveMap ? { emissiveMap: ft1.emissiveMap } : {}),
       emissive: new THREE.Color(0xffe0a8),
-      emissiveIntensity: src.emissiveMap ? 0.3 : 0.0,
+      emissiveIntensity: ft1.emissiveMap ? 0.3 : 0.0,
       roughness: 0.72,
       metalness: 0.22,
       envMapIntensity: 1.35,
-    });
-    if (src.emissiveMap) emissiveMaterials.push(mat);
-    return mat;
-  });
+    }),
+  ];
+  if (ft1.emissiveMap) emissiveMaterials.push(victorianMats[0]);
 
   const brickMats: MeshPhysicalNodeMaterial[] = [
     new MeshPhysicalNodeMaterial({
@@ -369,15 +313,6 @@ export function buildSanFranciscoCity(): CityBuildResult {
       roughness: 0.88,
       metalness: 0.05,
       diffuseRoughness: 0.82,
-    }),
-    new MeshPhysicalNodeMaterial({
-      map: plasterTex.map,
-      normalMap: plasterTex.normalMap,
-      roughnessMap: plasterTex.roughnessMap,
-      color: 0xd9cbb8,
-      roughness: 0.84,
-      metalness: 0.05,
-      diffuseRoughness: 0.78,
     }),
   ];
   emissiveMaterials.push(brickMats[0]);
@@ -421,7 +356,6 @@ export function buildSanFranciscoCity(): CityBuildResult {
   const roofGeos: THREE.BufferGeometry[] = [];
   const capGeos: THREE.BufferGeometry[] = [];
   const parkGrassGeos: THREE.BufferGeometry[] = [];
-  const parkPlazaGeos: THREE.BufferGeometry[] = [];
   const parkWaterGeos: THREE.BufferGeometry[] = [];
 
   // Pass 2 Modular 3D San Francisco Architecture placement buffers (180m hero corridor around Market St!)
@@ -513,7 +447,7 @@ export function buildSanFranciscoCity(): CityBuildResult {
       if (isPark) {
         collectParkBlock(
           parkGrassGeos,
-          parkPlazaGeos,
+          capGeos,
           parkWaterGeos,
           centerX,
           centerZ,
@@ -530,7 +464,7 @@ export function buildSanFranciscoCity(): CityBuildResult {
       }
 
       if (isPyramidBlock) {
-        buildTransamericaPyramid(group, centerX, centerZ, blockSpan, colliders, emissiveMaterials);
+        buildTransamericaPyramid(group, centerX, centerZ, blockSpan, colliders, emissiveMaterials, beaconCoords);
         continue;
       }
 
@@ -962,18 +896,6 @@ export function buildSanFranciscoCity(): CityBuildResult {
     }
     parkGrassGeos.forEach((g) => g.dispose());
   }
-  if (parkPlazaGeos.length > 0) {
-    const mergedPlazas = mergeGeometries(parkPlazaGeos, false);
-    if (mergedPlazas) {
-      const m = new THREE.Mesh(
-        mergedPlazas,
-        new THREE.MeshStandardMaterial({ color: 0xc5bfb4, roughness: 0.85 })
-      );
-      m.receiveShadow = true;
-      group.add(m);
-    }
-    parkPlazaGeos.forEach((g) => g.dispose());
-  }
   if (parkWaterGeos.length > 0) {
     const mergedWater = mergeGeometries(parkWaterGeos, false);
     if (mergedWater) {
@@ -1063,7 +985,7 @@ export function buildSanFranciscoCity(): CityBuildResult {
     group.add(beaconInst);
   }
 
-  // 4b. Stream Pass 2 Modular 3D San Francisco Architectural GLB Kits (16 instanced draw calls max citywide!)
+  // 4b. Stream Pass 2 Modular 3D San Francisco Architectural GLB Kits (14 instanced draw calls max citywide!)
   streamModularSFArchitecture(group, archPlacements, emissiveMaterials, graniteTex, plasterTex);
 
   // 5. Embarcadero Seawall, Waterfront Pier & Ferry Clocktower Silhouette
@@ -1076,13 +998,31 @@ export function buildSanFranciscoCity(): CityBuildResult {
   buildStuntRamps(group);
 
   // 8. Instanced Wind-Animated Trees (GPU vertex wind sway + low draw calls)
-  buildInstancedTrees(group, treePositions, foliageUniforms);
+  buildInstancedTrees(group, treePositions, foliageUniforms, castIronGeos);
 
-  // 9. Street Lamps around main avenues (instanced poles + emissive glow globes)
+  // 9. Street Lamps, Full-PBR Parking Meters, SF Teak Park Benches & Bike-Share Docks
   buildStreetLamps(group, streetLampMaterials);
 
-  // 9b. San Francisco Cantilevered Traffic Signals & Overhead Muni Trolley Wires
-  buildSFStreetInfrastructure(group, streetLampMaterials);
+  // 9b. San Francisco Cantilevered Traffic Signals, Speed Limit Signs & Overhead Muni Trolley Wires
+  buildSFStreetInfrastructure(group, streetLampMaterials, castIronGeos);
+
+  // 9c. Flush consolidated static cast-iron street hardware (manholes + storm grates + tree grates + sign U-posts = 1 DC!)
+  if (castIronGeos.length > 0) {
+    const mergedIron = mergeGeometries(castIronGeos, false);
+    if (mergedIron) {
+      const ironMat = new THREE.MeshStandardMaterial({
+        color: 0x262a30,
+        roughness: 0.44,
+        metalness: 0.76,
+        envMapIntensity: 1.12,
+      });
+      const ironMesh = new THREE.Mesh(mergedIron, ironMat);
+      ironMesh.castShadow = true;
+      ironMesh.receiveShadow = true;
+      group.add(ironMesh);
+    }
+    castIronGeos.forEach((g) => g.dispose());
+  }
 
   // 10. Perimeter guardrails on West/North/South city boundaries (leaving East Bay open for "Sleep with the fishes!")
   buildPerimeterWalls(group, colliders);
@@ -1236,13 +1176,14 @@ function streamModularSFArchitecture(
       .catch(() => {});
   }
 
-  // 2. Historic SF Beaux-Arts / Art Deco Granite Bays (3 DC: EON granite ashlar+trim, dark bronze frames, TSL parallax glass!)
+  // 2. Historic SF Beaux-Arts / Art Deco Granite Bays (2 DC: vertex-colored EON granite+trim+dark sashes & TSL parallax glass!)
   if (placements.beauxArts.length > 0) {
     loadModularArchKit('arch/sf_beaux_arts_bay.glb')
       .then((kit) => {
         const stoneGeo = mergeArchPartsWithVertexColors([
           { part: kit.byMaterial.get('granite_ashlar'), colorHex: 0xe4ddd2 },
           { part: kit.byMaterial.get('granite_trim'), colorHex: 0xffffff },
+          { part: kit.byMaterial.get('window_frame_dark'), colorHex: 0x221d1a },
         ]);
         if (stoneGeo) {
           const stoneMat = new MeshPhysicalNodeMaterial({
@@ -1252,23 +1193,12 @@ function streamModularSFArchitecture(
             color: 0xffffff,
             vertexColors: true,
             roughness: 0.84,
-            metalness: 0.04,
+            metalness: 0.06,
             diffuseRoughness: 0.84,
             envMapIntensity: 0.9,
           });
           enhanceMasonryWithMicroRelief(stoneMat, 0.55);
           group.add(createArchInstancedMesh(stoneGeo, stoneMat, placements.beauxArts, { tint: true }));
-        }
-
-        const sashPart = kit.byMaterial.get('window_frame_dark');
-        if (sashPart) {
-          const sashMat = new THREE.MeshStandardMaterial({
-            color: 0x26211e,
-            roughness: 0.38,
-            metalness: 0.6,
-            envMapIntensity: 1.2,
-          });
-          group.add(createArchInstancedMesh(sashPart.geometry, sashMat, placements.beauxArts));
         }
 
         const glassPart = kit.byMaterial.get('window_glass');
@@ -1348,39 +1278,26 @@ function streamModularSFArchitecture(
       .catch(() => {});
   }
 
-  // 4. Market Street Recessed 3D Storefronts (5 DC: EON granite, bronze+brass metalwork, tinted canvas awnings, physical -1.5m lit interior, reflective plate glass!)
+  // 4. Market Street Recessed 3D Storefronts (4 DC: vertex-colored stone+bronze+brass surround, tinted canvas awnings, physical -1.5m lit interior, reflective plate glass!)
   if (placements.storefront.length > 0) {
     loadModularArchKit('arch/sf_market_storefront.glb')
       .then((kit) => {
-        const stonePart = kit.byMaterial.get('storefront_stone');
-        if (stonePart) {
-          const stoneMat = new MeshPhysicalNodeMaterial({
-            map: graniteTex.map,
-            normalMap: graniteTex.normalMap,
-            roughnessMap: graniteTex.roughnessMap,
-            color: 0xd0cac0,
-            roughness: 0.8,
-            metalness: 0.05,
-            diffuseRoughness: 0.84,
-            envMapIntensity: 0.9,
-          });
-          enhanceMasonryWithMicroRelief(stoneMat, 0.5);
-          group.add(createArchInstancedMesh(stonePart.geometry, stoneMat, placements.storefront));
-        }
-
-        const metalGeo = mergeArchPartsWithVertexColors([
-          { part: kit.byMaterial.get('storefront_bronze'), colorHex: 0x2c221b },
-          { part: kit.byMaterial.get('storefront_brass'), colorHex: 0xefc45c },
+        const facadeGeo = mergeArchPartsWithVertexColors([
+          { part: kit.byMaterial.get('storefront_stone'), colorHex: 0xd0cac0 },
+          { part: kit.byMaterial.get('storefront_bronze'), colorHex: 0x261d17 },
+          { part: kit.byMaterial.get('storefront_brass'), colorHex: 0xf0c65c },
         ]);
-        if (metalGeo) {
-          const metalMat = new THREE.MeshStandardMaterial({
+        if (facadeGeo) {
+          const facadeMat = new MeshPhysicalNodeMaterial({
             color: 0xffffff,
             vertexColors: true,
-            roughness: 0.26,
-            metalness: 0.84,
-            envMapIntensity: 1.45,
+            roughness: 0.44,
+            metalness: 0.38,
+            diffuseRoughness: 0.62,
+            envMapIntensity: 1.25,
           });
-          group.add(createArchInstancedMesh(metalGeo, metalMat, placements.storefront));
+          enhanceMasonryWithMicroRelief(facadeMat, 0.5);
+          group.add(createArchInstancedMesh(facadeGeo, facadeMat, placements.storefront));
         }
 
         const awningPart = kit.byMaterial.get('storefront_awning');
@@ -1477,7 +1394,7 @@ function collectParkBlock(
   geo.translate(cx, 0, cz);
   grassGeos.push(geo);
 
-  // Central plaza stone ring & fountain
+  // Central plaza stone ring & fountain (merged into EON ashlar capGeos, -1 DC!)
   const fy = getTerrainHeight(cx, cz);
   const plaza = new THREE.CylinderGeometry(9, 9.6, 0.5, 20);
   plaza.translate(cx, fy + 0.25, cz);
@@ -1502,7 +1419,8 @@ function buildTransamericaPyramid(
   cz: number,
   span: number,
   colliders: BuildingCollider[],
-  emissiveMaterials: CityPBRMaterial[]
+  emissiveMaterials: CityPBRMaterial[],
+  beaconCoords: Array<{ x: number; y: number; z: number }>
 ): void {
   const baseY = getTerrainHeight(cx, cz);
   const pyramidTex = loadRealPBRSet('facade_glass_3', { hasMetal: true, repeatX: 2, repeatY: 6 });
@@ -1535,16 +1453,10 @@ function buildTransamericaPyramid(
   wingR.position.set(cx + 15, baseY + 43, cz);
   pyramidGroup.add(wingR);
 
-  // Spire beacon
-  const beaconMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    emissive: new THREE.Color(0xffd080),
-    emissiveIntensity: 3.0,
-  });
-  const beacon = new THREE.Mesh(new THREE.SphereGeometry(1.6, 12, 12), beaconMat);
-  beacon.position.set(cx, baseY + 153, cz);
-  pyramidGroup.add(beacon);
   group.add(batchGroupByMaterial(pyramidGroup));
+
+  // Share aviation spire beacon with batched beaconInst (-1 DC!)
+  beaconCoords.push({ x: cx, y: baseY + 153, z: cz });
 
   const half = span * 0.34;
   colliders.push({
@@ -1772,7 +1684,8 @@ function buildStuntRamps(group: THREE.Group): void {
 function buildInstancedTrees(
   group: THREE.Group,
   trees: Array<{ x: number; y: number; z: number; scale: number }>,
-  foliageUniforms: Array<{ uTime: { value: number } }>
+  foliageUniforms: Array<{ uTime: { value: number } }>,
+  castIronGeos: THREE.BufferGeometry[]
 ): void {
   if (trees.length === 0) return;
 
@@ -1895,75 +1808,44 @@ function buildInstancedTrees(
   crownInst.castShadow = true;
   crownInst.receiveShadow = true;
 
-  // Authentic San Francisco recessed dark cast-iron square sidewalk tree grates grounding every tree trunk!
-  const treeGrateGeo = new THREE.BoxGeometry(1.75, 0.05, 1.75);
-  const treeGrateMat = new THREE.MeshStandardMaterial({
-    color: 0x20242a,
-    roughness: 0.58,
-    metalness: 0.62,
-  });
-  const treeGrateInst = new THREE.InstancedMesh(treeGrateGeo, treeGrateMat, trees.length);
-  treeGrateInst.receiveShadow = true;
-
-  // Iconic San Francisco street-corner newspaper honor boxes (SF Chronicle blue, red & amber racks!)
-  const boxGeo = new THREE.BoxGeometry(0.48, 1.12, 0.42);
-  boxGeo.translate(0, 0.56, 0);
-  const boxMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    roughness: 0.36,
-    metalness: 0.32,
-  });
-  const boxInst = new THREE.InstancedMesh(boxGeo, boxMat, Math.max(1, Math.floor(trees.length * 0.5)));
-  boxInst.castShadow = true;
-  boxInst.receiveShadow = true;
-  const rackPalette = [0x1d4ed8, 0xb91c1c, 0xd97706, 0x0f766e];
-
   const dummy = new THREE.Object3D();
   const color = new THREE.Color();
-  let boxIdx = 0;
   trees.forEach((t, i) => {
     dummy.position.set(t.x, t.y - 0.15, t.z);
     dummy.rotation.set(0, (i * 2.39996) % (Math.PI * 2), 0);
     const s = t.scale * (0.86 + (i % 4) * 0.075);
-    dummy.scale.set(s * (0.94 + (i % 3) * 0.06), s * (0.95 + (i % 2) * 0.1), s * (0.94 + ((i + 1) % 3) * 0.06));
+    dummy.scale.set(
+      s * (0.94 + (i % 3) * 0.06),
+      s * (0.95 + (i % 2) * 0.1),
+      s * (0.94 + ((i + 1) % 3) * 0.06)
+    );
     dummy.updateMatrix();
     trunkInst.setMatrixAt(i, dummy.matrix);
     crownInst.setMatrixAt(i, dummy.matrix);
 
-    // Flush cast-iron tree grate around trunk base
-    dummy.position.set(t.x, t.y + 0.04, t.z);
-    dummy.rotation.set(0, 0, 0);
-    dummy.scale.set(1, 1, 1);
-    dummy.updateMatrix();
-    treeGrateInst.setMatrixAt(i, dummy.matrix);
-
-    if (i % 2 === 0 && boxIdx < boxInst.count) {
-      dummy.position.set(t.x + 1.15, t.y + 0.02, t.z + 0.65);
-      dummy.rotation.set(0, ((i % 4) * Math.PI) / 2, 0);
-      dummy.scale.set(1, 1, 1);
-      dummy.updateMatrix();
-      boxInst.setMatrixAt(boxIdx, dummy.matrix);
-      color.setHex(rackPalette[boxIdx % rackPalette.length]);
-      boxInst.setColorAt(boxIdx, color);
-      boxIdx++;
-    }
+    // Flush cast-iron tree grate merged into consolidated castIronGeos (-1 DC!)
+    const grate = new THREE.BoxGeometry(1.75, 0.05, 1.75);
+    grate.translate(t.x, t.y + 0.04, t.z);
+    castIronGeos.push(grate.index ? grate.toNonIndexed() : grate);
+    if (grate.index) grate.dispose();
 
     // Rich organic SF olive-oak / cypress foliage tonal variation per tree
     color.setHSL(0.26 + ((i * 29) % 8) * 0.008, 0.34, 0.48 + ((i * 13) % 6) * 0.03);
     crownInst.setColorAt(i, color);
   });
 
-  group.add(trunkInst, crownInst, treeGrateInst, boxInst);
+  group.add(trunkInst, crownInst);
 }
 
 /**
  * Adds authentic San Francisco street-level infrastructure:
- * - Cantilevered steel traffic signal gantries with glowing green/amber/red lenses at intersections
+ * - Cantilevered steel traffic signal gantries with glowing green/red lenses at intersections
  * - Overhead Muni trolley catenary power wires spanning avenues
  */
 function buildSFStreetInfrastructure(
   group: THREE.Group,
-  lampMaterials: CityPBRMaterial[]
+  lampMaterials: CityPBRMaterial[],
+  castIronGeos: THREE.BufferGeometry[]
 ): void {
   const signalCoords: Array<{ x: number; y: number; z: number; yaw: number }> = [];
   const wireVerts: number[] = [];
@@ -2013,74 +1895,89 @@ function buildSFStreetInfrastructure(
 
   if (signalCoords.length === 0) return;
 
-  // Cantilevered Steel Traffic Signal Mast + Arm + Backplate + Hooded Visor Signal Housing (1 draw call!)
+  // Vertex-colored Cantilevered Steel Signal Mast + Hooded Housing + MUTCD Yellow Backplate Border (1 DC instead of 2!)
+  const pushColoredGeo = (
+    target: THREE.BufferGeometry[],
+    raw: THREE.BufferGeometry,
+    colorHex: number
+  ) => {
+    const g = raw.index ? raw.toNonIndexed() : raw;
+    if (g !== raw) raw.dispose();
+    if (!g.attributes.normal) g.computeVertexNormals();
+    if (!g.attributes.uv) {
+      const cnt = g.attributes.position.count;
+      g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(cnt * 2), 2));
+    }
+    const c = new THREE.Color(colorHex);
+    const cnt = g.attributes.position.count;
+    const cols = new Float32Array(cnt * 3);
+    for (let i = 0; i < cnt; i++) {
+      cols[i * 3] = c.r;
+      cols[i * 3 + 1] = c.g;
+      cols[i * 3 + 2] = c.b;
+    }
+    g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+    target.push(g);
+  };
+
   const mastParts: THREE.BufferGeometry[] = [];
   const flange = new THREE.CylinderGeometry(0.28, 0.34, 0.38, 8);
   flange.translate(0, 0.19, 0);
-  mastParts.push(flange);
+  pushColoredGeo(mastParts, flange, 0x222931);
 
   const pole = new THREE.CylinderGeometry(0.14, 0.2, 6.7, 8);
   pole.translate(0, 3.35, 0);
-  mastParts.push(pole);
+  pushColoredGeo(mastParts, pole, 0x222931);
 
   const arm = new THREE.CylinderGeometry(0.08, 0.13, 6.4, 8);
   arm.rotateZ(Math.PI / 2);
   arm.translate(3.2, 6.32, 0);
-  mastParts.push(arm);
+  pushColoredGeo(mastParts, arm, 0x222931);
 
-  // Sculpted dual-sided SFMTA signal head with glare backplate & 3 overhanging lens visors on BOTH faces
   const backplate = new THREE.BoxGeometry(0.66, 1.36, 0.08);
   backplate.translate(5.2, 5.75, 0);
-  mastParts.push(backplate);
+  pushColoredGeo(mastParts, backplate, 0x1a2028);
 
   const housing = new THREE.BoxGeometry(0.46, 1.18, 0.44);
   housing.translate(5.2, 5.75, 0);
-  mastParts.push(housing);
+  pushColoredGeo(mastParts, housing, 0x222931);
 
   for (const vy of [5.42, 5.75, 6.08]) {
-    // Front (+Z) overhanging curved aluminum lens visor
     const visorF = new THREE.CylinderGeometry(0.155, 0.155, 0.26, 8, 1, true, -Math.PI * 0.5, Math.PI);
     visorF.rotateX(Math.PI / 2);
     visorF.translate(5.2, vy + 0.04, 0.32);
-    mastParts.push(visorF);
+    pushColoredGeo(mastParts, visorF, 0x1e242c);
 
-    // Rear (-Z) overhanging curved aluminum lens visor so oncoming drivers from both directions see real signals
     const visorB = new THREE.CylinderGeometry(0.155, 0.155, 0.26, 8, 1, true, -Math.PI * 0.5, Math.PI);
     visorB.rotateX(Math.PI / 2);
     visorB.rotateY(Math.PI);
     visorB.translate(5.2, vy + 0.04, -0.32);
-    mastParts.push(visorB);
+    pushColoredGeo(mastParts, visorB, 0x1e242c);
   }
+
+  // Authentic California MUTCD retroreflective yellow signal backplate border baked into mast mesh!
+  const topBar = new THREE.BoxGeometry(0.74, 0.055, 0.1);
+  topBar.translate(5.2, 5.75 + 0.68, 0);
+  pushColoredGeo(mastParts, topBar, 0xeab308);
+  const botBar = new THREE.BoxGeometry(0.74, 0.055, 0.1);
+  botBar.translate(5.2, 5.75 - 0.68, 0);
+  pushColoredGeo(mastParts, botBar, 0xeab308);
+  const leftBar = new THREE.BoxGeometry(0.055, 1.42, 0.1);
+  leftBar.translate(5.2 - 0.345, 5.75, 0);
+  pushColoredGeo(mastParts, leftBar, 0xeab308);
+  const rightBar = new THREE.BoxGeometry(0.055, 1.42, 0.1);
+  rightBar.translate(5.2 + 0.345, 5.75, 0);
+  pushColoredGeo(mastParts, rightBar, 0xeab308);
 
   const mastGeo = mergeGeometries(mastParts, false)!;
   mastParts.forEach((g) => g.dispose());
 
   const mastMat = new THREE.MeshStandardMaterial({
-    color: 0x222931,
-    roughness: 0.48,
-    metalness: 0.72,
+    color: 0xffffff,
+    vertexColors: true,
+    roughness: 0.46,
+    metalness: 0.62,
     envMapIntensity: 1.15,
-  });
-
-  // Authentic California MUTCD retroreflective yellow signal backplate border (1 thin frame around backplate!)
-  const borderParts: THREE.BufferGeometry[] = [];
-  const topBar = new THREE.BoxGeometry(0.74, 0.055, 0.10);
-  topBar.translate(5.2, 5.75 + 0.68, 0);
-  const botBar = new THREE.BoxGeometry(0.74, 0.055, 0.10);
-  botBar.translate(5.2, 5.75 - 0.68, 0);
-  const leftBar = new THREE.BoxGeometry(0.055, 1.42, 0.10);
-  leftBar.translate(5.2 - 0.345, 5.75, 0);
-  const rightBar = new THREE.BoxGeometry(0.055, 1.42, 0.10);
-  rightBar.translate(5.2 + 0.345, 5.75, 0);
-  borderParts.push(topBar, botBar, leftBar, rightBar);
-  const borderGeo = mergeGeometries(borderParts, false)!;
-  borderParts.forEach((g) => g.dispose());
-  const borderMat = new THREE.MeshStandardMaterial({
-    color: 0xeab308,
-    emissive: new THREE.Color(0x854d0e),
-    emissiveIntensity: 0.22,
-    roughness: 0.42,
-    metalness: 0.15,
   });
 
   // Authentic San Francisco Overhead Green Reflective Street Name Blade ("MARKET ST")
@@ -2111,60 +2008,53 @@ function buildSFStreetInfrastructure(
     envMapIntensity: 0.9,
   });
 
-  // Dual-sided glowing Emerald Green & Crimson Red signal lenses (visible from BOTH intersection directions!)
-  const makeDualLens = (y: number): THREE.BufferGeometry => {
-    const f = new THREE.CircleGeometry(0.132, 10);
-    f.translate(5.2, y, 0.235);
-    const b = new THREE.CircleGeometry(0.132, 10);
-    b.rotateY(Math.PI);
-    b.translate(5.2, y, -0.235);
-    const merged = mergeGeometries([f, b], false)!;
-    f.dispose();
-    b.dispose();
-    return merged;
-  };
-  const greenLensGeo = makeDualLens(5.42);
-  const redLensGeo = makeDualLens(6.08);
+  // Single-DC Dual-Sided Glowing Emerald Green + Crimson Red Signal Lenses via TSL `instanceColor.mul(materialEmissive)` (-1 DC!)
+  const fLens = new THREE.CircleGeometry(0.132, 10);
+  fLens.translate(5.2, 5.42, 0.235);
+  const bLens = new THREE.CircleGeometry(0.132, 10);
+  bLens.rotateY(Math.PI);
+  bLens.translate(5.2, 5.42, -0.235);
+  const lensGeo = mergeGeometries([fLens, bLens], false)!;
+  fLens.dispose();
+  bLens.dispose();
 
-  const greenMat = new THREE.MeshStandardMaterial({
-    color: 0x22c55e,
-    emissive: new THREE.Color(0x16a34a),
-    emissiveIntensity: 1.95,
+  const lensMat = new MeshStandardNodeMaterial({
+    color: 0xffffff,
+    emissive: new THREE.Color(0xffffff),
+    emissiveIntensity: 1.9,
+    roughness: 0.2,
   });
-  const redMat = new THREE.MeshStandardMaterial({
-    color: 0xef4444,
-    emissive: new THREE.Color(0xdc2626),
-    emissiveIntensity: 1.85,
-  });
-  lampMaterials.push(greenMat, redMat);
+  lensMat.emissiveNode = instanceColor.mul(materialEmissive);
+  lampMaterials.push(lensMat);
 
   const mastInst = new THREE.InstancedMesh(mastGeo, mastMat, signalCoords.length);
-  const borderInst = new THREE.InstancedMesh(borderGeo, borderMat, signalCoords.length);
   const bladeInst = new THREE.InstancedMesh(bladeGeo, bladeMat, signalCoords.length);
-  const greenInst = new THREE.InstancedMesh(greenLensGeo, greenMat, Math.ceil(signalCoords.length / 2));
-  const redInst = new THREE.InstancedMesh(redLensGeo, redMat, Math.floor(signalCoords.length / 2));
+  const lensInst = new THREE.InstancedMesh(lensGeo, lensMat, signalCoords.length);
 
   const dummy = new THREE.Object3D();
-  let gi = 0;
-  let ri = 0;
+  const greenCol = new THREE.Color(0x22c55e);
+  const redCol = new THREE.Color(0xef4444);
   signalCoords.forEach((s, i) => {
     dummy.position.set(s.x, s.y, s.z);
     dummy.rotation.set(0, s.yaw, 0);
     dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();
     mastInst.setMatrixAt(i, dummy.matrix);
-    borderInst.setMatrixAt(i, dummy.matrix);
     bladeInst.setMatrixAt(i, dummy.matrix);
-    if (i % 2 === 0 && gi < greenInst.count) {
-      greenInst.setMatrixAt(gi++, dummy.matrix);
-    } else if (ri < redInst.count) {
-      redInst.setMatrixAt(ri++, dummy.matrix);
+
+    // Even signals light bottom emerald green socket (5.42m); odd signals light top crimson red socket (+0.66m = 6.08m)!
+    if (i % 2 === 1) {
+      dummy.position.y = s.y + 0.66;
+      dummy.updateMatrix();
     }
+    lensInst.setMatrixAt(i, dummy.matrix);
+    lensInst.setColorAt(i, i % 2 === 0 ? greenCol : redCol);
   });
+  if (lensInst.instanceColor) lensInst.instanceColor.needsUpdate = true;
 
-  group.add(mastInst, borderInst, bladeInst, greenInst, redInst);
+  group.add(mastInst, bladeInst, lensInst);
 
-  // Authentic California MUTCD "SPEED LIMIT 35" Reflective Steel Street Signs along downtown intersections!
+  // Authentic California MUTCD "SPEED LIMIT 35" Reflective Steel Street Signs (1 DC sign + posts in castIronGeos, saving -6 DC!)
   const centralSignals = signalCoords.filter((s) => s.x >= -20 && s.x <= 210 && Math.abs(s.z) <= 170);
   if (centralSignals.length > 0) {
     const sc = document.createElement('canvas');
@@ -2183,7 +2073,6 @@ function buildSFStreetInfrastructure(
     sctx.fillText('LIMIT', 128, 126);
     sctx.font = 'bold 124px system-ui, sans-serif';
     sctx.fillText('35', 128, 256);
-    // Subtle corner bolt rivets & weathered micro-speckle
     sctx.fillStyle = '#64748b';
     sctx.beginPath();
     sctx.arc(128, 26, 4.5, 0, Math.PI * 2);
@@ -2193,34 +2082,32 @@ function buildSFStreetInfrastructure(
     signTex.colorSpace = THREE.SRGBColorSpace;
     signTex.anisotropy = 4;
 
-    const uPostGeo = new THREE.CylinderGeometry(0.045, 0.055, 3.1, 6);
-    uPostGeo.translate(0, 1.55, 0);
-    const uPostMat = new THREE.MeshStandardMaterial({ color: 0x6b7280, roughness: 0.45, metalness: 0.78 });
-
     const signBoardGeo = new THREE.BoxGeometry(0.68, 0.86, 0.035);
     signBoardGeo.translate(0, 2.55, 0.03);
-    const signBackMat = new THREE.MeshStandardMaterial({ color: 0x4b5563, roughness: 0.55, metalness: 0.65 });
     const signFaceMat = new THREE.MeshStandardMaterial({
       map: signTex,
       roughness: 0.34,
-      metalness: 0.12,
+      metalness: 0.14,
       envMapIntensity: 0.9,
     });
-    const signMats = [signBackMat, signBackMat, signBackMat, signBackMat, signFaceMat, signFaceMat];
 
-    const uPostInst = new THREE.InstancedMesh(uPostGeo, uPostMat, centralSignals.length);
-    const signInst = new THREE.InstancedMesh(signBoardGeo, signMats, centralSignals.length);
-    uPostInst.castShadow = true;
+    const signInst = new THREE.InstancedMesh(signBoardGeo, signFaceMat, centralSignals.length);
     signInst.castShadow = true;
     centralSignals.forEach((s, i) => {
-      dummy.position.set(s.x + (s.yaw === 0 ? -1.1 : 1.1), s.y, s.z + (s.yaw === 0 ? 1.4 : -1.4));
+      const sx = s.x + (s.yaw === 0 ? -1.1 : 1.1);
+      const sz = s.z + (s.yaw === 0 ? 1.4 : -1.4);
+      dummy.position.set(sx, s.y, sz);
       dummy.rotation.set(0, s.yaw, 0);
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
-      uPostInst.setMatrixAt(i, dummy.matrix);
       signInst.setMatrixAt(i, dummy.matrix);
+
+      const post = new THREE.CylinderGeometry(0.045, 0.055, 3.1, 6);
+      post.translate(sx, s.y + 1.55, sz);
+      castIronGeos.push(post.index ? post.toNonIndexed() : post);
+      if (post.index) post.dispose();
     });
-    group.add(uPostInst, signInst);
+    group.add(signInst);
   }
 }
 
@@ -2318,28 +2205,26 @@ function buildStreetLamps(
 
   group.add(poles, globes, pools);
 
-  // Async upgrade all SF streetlamps to sculpted NVIDIA USDCraft-10K street-lamp.glb (2 draw calls total!)
+  // Async upgrade all 98 SF streetlamps to decimated full-PBR street-lamp.glb (993K -> 146K tris, 2 DC!)
   loadSculptedGLB('street-lamp.glb')
     .then((gltf) => {
-      const bodyGeo = extractMergedPropGeometry(gltf.scene, 8.2, {
+      const bodyParts = extractInstancedPropParts(gltf.scene, 8.2, {
         skipMatSubstr: ['polycarbonate', 'photocell'],
         rotateY: Math.PI,
+        maxOpaqueBuckets: 1,
       });
       const lensGeo = extractMergedPropGeometry(gltf.scene, 8.2, {
         onlyMatSubstr: ['polycarbonate'],
         rotateY: Math.PI,
       });
-      if (!bodyGeo) return;
+      if (bodyParts.length === 0) return;
 
-      const bodyMat = new THREE.MeshStandardMaterial({
-        vertexColors: true,
-        color: 0xc2cad2,
-        roughness: 0.42,
-        metalness: 0.72,
-        envMapIntensity: 1.25,
+      const bodyMeshes = bodyParts.map((part) => {
+        const inst = new THREE.InstancedMesh(part.geometry, part.material, positions.length);
+        inst.castShadow = true;
+        inst.receiveShadow = true;
+        return inst;
       });
-      const bodyInst = new THREE.InstancedMesh(bodyGeo, bodyMat, positions.length);
-      bodyInst.castShadow = true;
       const lensInst = lensGeo ? new THREE.InstancedMesh(lensGeo, globeMat, positions.length) : null;
 
       positions.forEach((p, i) => {
@@ -2347,19 +2232,27 @@ function buildStreetLamps(
         dummy.rotation.set(0, p.yaw, 0);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
-        bodyInst.setMatrixAt(i, dummy.matrix);
+        for (const bm of bodyMeshes) bm.setMatrixAt(i, dummy.matrix);
         lensInst?.setMatrixAt(i, dummy.matrix);
       });
+      for (const bm of bodyMeshes) {
+        bm.instanceMatrix.needsUpdate = true;
+        bm.computeBoundingSphere();
+      }
+      if (lensInst) {
+        lensInst.instanceMatrix.needsUpdate = true;
+        lensInst.computeBoundingSphere();
+      }
 
       group.remove(poles, globes);
       poleGeo.dispose();
       globeGeo.dispose();
-      group.add(bodyInst);
+      for (const bm of bodyMeshes) group.add(bm);
       if (lensInst) group.add(lensInst);
     })
     .catch(() => {});
 
-  // Add authentic downtown San Francisco sculpted parking meters lining central avenues (NVIDIA USDCraft-10K, 1 draw call!)
+  // Full-PBR Decimated San Francisco Parking Meters (brushed steel + clearcoat LCD glass, 2 DC!)
   const meterSpots: Array<{ x: number; y: number; z: number; yaw: number }> = [];
   for (let ix = 0; ix <= 2; ix++) {
     for (let iz = -2; iz <= 1; iz++) {
@@ -2374,24 +2267,108 @@ function buildStreetLamps(
   if (meterSpots.length > 0) {
     loadSculptedGLB('parking-meter.glb')
       .then((gltf) => {
-        const geo = extractMergedPropGeometry(gltf.scene, 1.38);
-        if (!geo) return;
-        const mat = new THREE.MeshStandardMaterial({
-          vertexColors: true,
-          roughness: 0.45,
-          metalness: 0.65,
-          envMapIntensity: 1.15,
-        });
-        const inst = new THREE.InstancedMesh(geo, mat, meterSpots.length);
-        inst.castShadow = true;
-        meterSpots.forEach((m, i) => {
-          dummy.position.set(m.x, m.y, m.z);
-          dummy.rotation.set(0, m.yaw, 0);
-          dummy.scale.set(1, 1, 1);
-          dummy.updateMatrix();
-          inst.setMatrixAt(i, dummy.matrix);
-        });
-        group.add(inst);
+        const parts = extractInstancedPropParts(gltf.scene, 1.38, { maxOpaqueBuckets: 2 });
+        for (const part of parts) {
+          const inst = new THREE.InstancedMesh(part.geometry, part.material, meterSpots.length);
+          inst.castShadow = part.kind !== 'decal';
+          inst.receiveShadow = true;
+          meterSpots.forEach((m, i) => {
+            dummy.position.set(m.x, m.y, m.z);
+            dummy.rotation.set(0, m.yaw, 0);
+            dummy.scale.set(1, 1, 1);
+            dummy.updateMatrix();
+            inst.setMatrixAt(i, dummy.matrix);
+          });
+          inst.instanceMatrix.needsUpdate = true;
+          inst.computeBoundingSphere();
+          group.add(inst);
+        }
+      })
+      .catch(() => {});
+  }
+
+  // NEW: Full-PBR Clearcoat Teak & Cast-Iron San Francisco Park Benches along Market St sidewalks & SF Parks (1 DC!)
+  const benchSpots: Array<{ x: number; y: number; z: number; yaw: number }> = [];
+  for (const iz of [-1, 0, 1]) {
+    const bx = 2 * BLOCK_STRIDE - HALF_ROAD - 1.95;
+    for (const zOff of [-16, 26]) {
+      const bz = (iz + 0.5) * BLOCK_STRIDE + zOff;
+      benchSpots.push({ x: bx, y: getTerrainHeight(bx, bz), z: bz, yaw: Math.PI * 0.5 });
+    }
+  }
+  // Encircle Union Square Park (-42, 126) & Yerba Buena Park (126, -126) central plazas!
+  for (const [pcx, pcz] of [
+    [-0.5 * BLOCK_STRIDE, 1.5 * BLOCK_STRIDE],
+    [1.5 * BLOCK_STRIDE, -1.5 * BLOCK_STRIDE],
+  ]) {
+    for (let k = 0; k < 4; k++) {
+      const ang = (k / 4) * Math.PI * 2 + Math.PI * 0.25;
+      const bx = pcx + Math.cos(ang) * 11.4;
+      const bz = pcz + Math.sin(ang) * 11.4;
+      benchSpots.push({
+        x: bx,
+        y: getTerrainHeight(bx, bz),
+        z: bz,
+        yaw: Math.atan2(pcx - bx, pcz - bz),
+      });
+    }
+  }
+  if (benchSpots.length > 0) {
+    loadSculptedGLB('park-bench.glb')
+      .then((gltf) => {
+        const parts = extractInstancedPropParts(gltf.scene, 0.86, { maxOpaqueBuckets: 1 });
+        for (const part of parts) {
+          const inst = new THREE.InstancedMesh(part.geometry, part.material, benchSpots.length);
+          inst.castShadow = true;
+          inst.receiveShadow = true;
+          benchSpots.forEach((b, i) => {
+            dummy.position.set(b.x, b.y, b.z);
+            dummy.rotation.set(0, b.yaw, 0);
+            dummy.scale.set(1, 1, 1);
+            dummy.updateMatrix();
+            inst.setMatrixAt(i, dummy.matrix);
+          });
+          inst.instanceMatrix.needsUpdate = true;
+          inst.computeBoundingSphere();
+          group.add(inst);
+        }
+      })
+      .catch(() => {});
+  }
+
+  // NEW: Full-PBR San Francisco Bike-Share Docks clustered cleanly at Market St & Embarcadero transit nodes (1 DC!)
+  const dockSpots: Array<{ x: number; y: number; z: number; yaw: number }> = [];
+  const dockHubs: Array<[number, number, number]> = [
+    [2 * BLOCK_STRIDE + HALF_ROAD + 1.45, 24.5, -Math.PI * 0.5],
+    [2 * BLOCK_STRIDE + HALF_ROAD + 1.45, 108.5, -Math.PI * 0.5],
+    [2 * BLOCK_STRIDE + HALF_ROAD + 1.45, -57.5, -Math.PI * 0.5],
+    [1 * BLOCK_STRIDE + HALF_ROAD + 1.45, 24.5, -Math.PI * 0.5],
+  ];
+  for (const [hx, hz, yaw] of dockHubs) {
+    for (let k = 0; k < 3; k++) {
+      const dz = hz + k * 1.45;
+      dockSpots.push({ x: hx, y: getTerrainHeight(hx, dz), z: dz, yaw });
+    }
+  }
+  if (dockSpots.length > 0) {
+    loadSculptedGLB('bike-share-dock.glb')
+      .then((gltf) => {
+        const parts = extractInstancedPropParts(gltf.scene, 1.12, { maxOpaqueBuckets: 1 });
+        for (const part of parts) {
+          const inst = new THREE.InstancedMesh(part.geometry, part.material, dockSpots.length);
+          inst.castShadow = true;
+          inst.receiveShadow = true;
+          dockSpots.forEach((d, i) => {
+            dummy.position.set(d.x, d.y, d.z);
+            dummy.rotation.set(0, d.yaw, 0);
+            dummy.scale.set(1, 1, 1);
+            dummy.updateMatrix();
+            inst.setMatrixAt(i, dummy.matrix);
+          });
+          inst.instanceMatrix.needsUpdate = true;
+          inst.computeBoundingSphere();
+          group.add(inst);
+        }
       })
       .catch(() => {});
   }
@@ -2531,52 +2508,48 @@ function buildMuniSheltersAndParkedCars(group: THREE.Group): void {
     });
     group.add(fInst, gInst, kInst);
 
-    // Sculpted NVIDIA USDCraft-10K Bus Stop Signs standing beside each Muni shelter (1 draw call!)
+    // Full-PBR Decimated Bus Stop Signs standing beside each Muni shelter (preserves crisp "BUS STOP" & "42 57" alphaMode=MASK decals!)
     loadSculptedGLB('bus-stop-sign.glb')
       .then((gltf) => {
-        const geo = extractMergedPropGeometry(gltf.scene, 2.85);
-        if (!geo) return;
-        const mat = new THREE.MeshStandardMaterial({
-          vertexColors: true,
-          roughness: 0.42,
-          metalness: 0.55,
-          envMapIntensity: 1.15,
-        });
-        const signInst = new THREE.InstancedMesh(geo, mat, shelterSpots.length);
-        signInst.castShadow = true;
-        shelterSpots.forEach((s, i) => {
-          dummy.position.set(s.x - 0.55, s.y, s.z - 2.65);
-          dummy.rotation.set(0, s.yaw, 0);
-          dummy.scale.set(1, 1, 1);
-          dummy.updateMatrix();
-          signInst.setMatrixAt(i, dummy.matrix);
-        });
-        group.add(signInst);
+        const parts = extractInstancedPropParts(gltf.scene, 2.85, { maxOpaqueBuckets: 1 });
+        for (const part of parts) {
+          const signInst = new THREE.InstancedMesh(part.geometry, part.material, shelterSpots.length);
+          signInst.castShadow = part.kind !== 'decal';
+          signInst.receiveShadow = true;
+          shelterSpots.forEach((s, i) => {
+            dummy.position.set(s.x - 0.55, s.y, s.z - 2.65);
+            dummy.rotation.set(0, s.yaw, 0);
+            dummy.scale.set(1, 1, 1);
+            dummy.updateMatrix();
+            signInst.setMatrixAt(i, dummy.matrix);
+          });
+          signInst.instanceMatrix.needsUpdate = true;
+          signInst.computeBoundingSphere();
+          group.add(signInst);
+        }
       })
       .catch(() => {});
 
-    // Sculpted NVIDIA USDCraft-10K Public Sidewalk Trash Bins at downtown corners (1 draw call!)
+    // Full-PBR Decimated Perforated Steel Public Sidewalk Trash Bins at downtown corners (1 DC!)
     const binSpots = shelterSpots.slice(0, 14);
     loadSculptedGLB('public-trash-can.glb')
       .then((gltf) => {
-        const geo = extractMergedPropGeometry(gltf.scene, 1.12);
-        if (!geo) return;
-        const mat = new THREE.MeshStandardMaterial({
-          vertexColors: true,
-          roughness: 0.52,
-          metalness: 0.48,
-          envMapIntensity: 1.1,
-        });
-        const binInst = new THREE.InstancedMesh(geo, mat, binSpots.length);
-        binInst.castShadow = true;
-        binSpots.forEach((s, i) => {
-          dummy.position.set(s.x - 0.45, s.y, s.z + 2.75);
-          dummy.rotation.set(0, s.yaw, 0);
-          dummy.scale.set(1, 1, 1);
-          dummy.updateMatrix();
-          binInst.setMatrixAt(i, dummy.matrix);
-        });
-        group.add(binInst);
+        const parts = extractInstancedPropParts(gltf.scene, 1.12, { maxOpaqueBuckets: 1 });
+        for (const part of parts) {
+          const binInst = new THREE.InstancedMesh(part.geometry, part.material, binSpots.length);
+          binInst.castShadow = true;
+          binInst.receiveShadow = true;
+          binSpots.forEach((s, i) => {
+            dummy.position.set(s.x - 0.45, s.y, s.z + 2.75);
+            dummy.rotation.set(0, s.yaw, 0);
+            dummy.scale.set(1, 1, 1);
+            dummy.updateMatrix();
+            binInst.setMatrixAt(i, dummy.matrix);
+          });
+          binInst.instanceMatrix.needsUpdate = true;
+          binInst.computeBoundingSphere();
+          group.add(binInst);
+        }
       })
       .catch(() => {});
   }

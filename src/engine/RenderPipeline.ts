@@ -542,6 +542,7 @@ export class RenderPipeline {
       ssrPass.maxDistance.value = 40;
       ssrPass.thickness.value = 0.28;
       ssrPass.quality.value = 0.45;
+      ssrPass.maxLuminance.value = 3.2;
       ssrPass.intensity.value = this.computeSsrIntensity();
 
       this.activeSsrNode = ssrPass;
@@ -554,7 +555,7 @@ export class RenderPipeline {
     // Selective Bloom on MRT `emissive` buffer ONLY — sky/sun/buildings never whiteout!
     if (useBloom) {
       const emissiveTex = scenePass.getTextureNode('emissive');
-      const bloomPass = bloom(emissiveTex, 0.28, 0.36, 0.2);
+      const bloomPass = bloom(emissiveTex, 0.23, 0.34, 0.28);
       bloomPass.setResolutionScale(0.5);
       this.activePostNodes.push(bloomPass);
       colorNode = vec4(colorNode.rgb.add(bloomPass.rgb), colorNode.a);
@@ -611,9 +612,10 @@ export class RenderPipeline {
   }
 
   private computeSsrIntensity(): number {
-    if (this.settings.weather === 'rain') return 0.68;
-    if (this.settings.weather === 'foggy') return 0.42;
-    return 0.28;
+    const isTwilight = this.settings.tod === 'dusk' || this.settings.tod === 'night';
+    if (this.settings.weather === 'rain') return isTwilight ? 0.56 : 0.5;
+    if (this.settings.weather === 'foggy') return 0.34;
+    return 0.24;
   }
 
   private createCinematicGradeNode(

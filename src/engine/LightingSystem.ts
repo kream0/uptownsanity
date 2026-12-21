@@ -89,6 +89,7 @@ export class LightingSystem {
   private lampCoords: THREE.Vector3[] = [];
   private pooledLamps: THREE.PointLight[] = [];
   private lampsAttached = false;
+  private lampBaseStrength = 0;
 
   // Reusable scratch objects (zero per-frame allocations)
   private readonly tmpSunColor = new THREE.Color();
@@ -158,22 +159,40 @@ export class LightingSystem {
     this.sunGlareSprite.scale.set(48, 28, 1);
     scene.add(this.sunGlareSprite);
 
-    // 6. Precompute SF intersection streetlamp coordinates (attached ONLY at dusk/night)
+    // 6. Precompute SF streetlamp coordinates matching physical diagonal corner poles + Market St mid-block lamps
+    // (attached ONLY at dusk/night on hardware GPUs — 0 daytime PointLights, 0 on software GPU!)
     for (let ix = GRID_MIN; ix <= GRID_MAX; ix++) {
       for (let iz = GRID_MIN; iz <= GRID_MAX; iz++) {
         const cx = ix * BLOCK_STRIDE;
         const cz = iz * BLOCK_STRIDE;
-        const lx = cx + HALF_ROAD + 1.4;
-        const lz = cz + HALF_ROAD + 1.4;
-        if (lx < BAY_SHORELINE_X - 2) {
-          this.lampCoords.push(new THREE.Vector3(lx, getTerrainHeight(lx, lz) + 7.4, lz));
+        const corners: Array<[number, number]> = [
+          [cx + HALF_ROAD + 1.4, cz + HALF_ROAD + 1.4],
+          [cx - HALF_ROAD - 1.4, cz - HALF_ROAD - 1.4],
+        ];
+        for (const [lx, lz] of corners) {
+          if (lx < BAY_SHORELINE_X - 2) {
+            this.lampCoords.push(new THREE.Vector3(lx, getTerrainHeight(lx, lz) + 7.4, lz));
+          }
+        }
+        // Mid-block Market Street corridor warm storefront/curb spill pools (both sides of Market St)
+        if (ix === 2 && iz < GRID_MAX) {
+          const midZ = cz + BLOCK_STRIDE * 0.5;
+          const eastX = cx + HALF_ROAD + 1.8;
+          const westX = cx - HALF_ROAD - 1.8;
+          if (eastX < BAY_SHORELINE_X - 2) {
+            this.lampCoords.push(new THREE.Vector3(eastX, getTerrainHeight(eastX, midZ) + 5.8, midZ));
+          }
+          this.lampCoords.push(new THREE.Vector3(westX, getTerrainHeight(westX, midZ) + 5.8, midZ));
         }
       }
     }
 
-    const poolSize = isSoftwareGPU ? 0 : 2;
+    // Clustered dynamic practical streetlamps: 12 warm 2600K sodium-vapor lights on hardware GPUs, 0 on SwiftShader
+    const poolSize = isSoftwareGPU ? 0 : 12;
+    const sodiumColor = kelvinToColor(2600);
     for (let i = 0; i < poolSize; i++) {
-      const pt = new THREE.PointLight(kelvinToColor(2700), 0, 42, 1.7);
+      const pt = new THREE.PointLight(sodiumColor, 0, 36, 1.8);
+      pt.castShadow = false;
       pt.position.set(0, -100, 0);
       this.pooledLamps.push(pt);
       this.nearestIndices.push(-1);
@@ -182,6 +201,7 @@ export class LightingSystem {
   }
 
   private syncLampAttachment(active: boolean, strength: number): void {
+    this.lampBaseStrength = active ? strength : 0;
     if (this.pooledLamps.length === 0) return;
     if (active && !this.lampsAttached) {
       for (const pt of this.pooledLamps) this.scene.add(pt);
@@ -190,8 +210,10 @@ export class LightingSystem {
       for (const pt of this.pooledLamps) this.scene.remove(pt);
       this.lampsAttached = false;
     }
-    for (const pt of this.pooledLamps) {
-      pt.intensity = active ? strength : 0;
+    if (!active) {
+      for (const pt of this.pooledLamps) {
+        pt.intensity = 0;
+      }
     }
   }
 
@@ -263,7 +285,7 @@ export class LightingSystem {
     this.bounceFillLight.intensity = params.sunIntensity * 0.09;
 
     const wantLamps = this.practicalLightsEnabled && params.emissiveMult > 0.75;
-    this.syncLampAttachment(wantLamps, params.emissiveMult * 12);
+    this.syncLampAttachment(wantLamps, params.emissiveMult * 9.5);
 
     this.sunGlareSprite.visible = this.lensflareEnabled && params.sunVisible;
   }
@@ -286,7 +308,7 @@ export class LightingSystem {
   public setPracticalLightsEnabled(enabled: boolean, emissiveMult: number): void {
     this.practicalLightsEnabled = enabled;
     const wantLamps = enabled && emissiveMult > 0.75;
-    this.syncLampAttachment(wantLamps, emissiveMult * 12);
+    this.syncLampAttachment(wantLamps, emissiveMult * 9.5);
   }
 
   public setLensflareEnabled(enabled: boolean, sunVisible: boolean): void {
@@ -312,8 +334,8 @@ export class LightingSystem {
     }
 
     const poolCount = this.pooledLamps.length;
-    if (this.lampsAttached && poolCount > 0 && this.pooledLamps[0].intensity > 0.01) {
-      // Zero-allocation top-K nearest lamp search
+    if (this.lampsAttached && poolCount > 0 && this.lampBaseStrength > 0.01) {
+      // Zero-allocation top-K nearest lamp search (12 clustered sodium-vapor lights around player)
       for (let k = 0; k < poolCount; k++) {
         this.nearestIndices[k] = -1;
         this.nearestDistSq[k] = Infinity;
@@ -340,8 +362,15 @@ export class LightingSystem {
 
       for (let k = 0; k < poolCount; k++) {
         const idx = this.nearestIndices[k];
+        const pt = this.pooledLamps[k];
         if (idx >= 0) {
-          this.pooledLamps[k].position.copy(this.lampCoords[idx]);
+          pt.position.copy(this.lampCoords[idx]);
+          // Smooth radial fade beyond 55m so entering/leaving the 12-light cluster never pops
+          const dist = Math.sqrt(this.nearestDistSq[k]);
+          const fade = THREE.MathUtils.clamp(1 - (dist - 55) / 40, 0, 1);
+          pt.intensity = this.lampBaseStrength * fade;
+        } else {
+          pt.intensity = 0;
         }
       }
     }

@@ -7,7 +7,11 @@ import {
   HALF_ROAD,
   getTerrainHeight,
 } from './Terrain';
-import { extractMergedPropGeometry, loadSculptedGLB } from '../engine/RealAssetLoader';
+import {
+  InstancedPropPart,
+  extractInstancedPropParts,
+  loadSculptedGLB,
+} from '../engine/RealAssetLoader';
 
 export type PropKind = 'hydrant' | 'crate' | 'cone' | 'mailbox';
 
@@ -27,21 +31,24 @@ export interface DestructibleProp {
 const _dummy = new THREE.Object3D();
 
 /**
- * GPU-Instanced Knockable Midtown Madness Street Props (7 draw calls total, down from ~120!):
- * Fire hydrants (with erupting water geysers), striped reflective safety cones,
- * blue USPS mailboxes, and wooden stunt crates with rigid-body tumbling physics.
+ * GPU-Instanced Knockable Midtown Madness Street Props with Full-PBR Material Buckets & Decals:
+ * - Clearcoat red enamel & steel-bolt Fire Hydrants (with erupting water geysers)
+ * - Glossy reflective-collar Safety Cones
+ * - Powder-blue USPS Mailboxes with crisp embedded `"LETTERS"` WebP decals
+ * - Wooden stunt crates with rigid-body tumbling physics
  */
 export class DestructiblePropsManager {
   public readonly group = new THREE.Group();
   public readonly props: DestructibleProp[] = [];
 
-  private hydrantBodyInst!: THREE.InstancedMesh;
-  private hydrantCapInst!: THREE.InstancedMesh;
-  private mailboxInst!: THREE.InstancedMesh;
+  private hydrantInsts: THREE.InstancedMesh[] = [];
+  private mailboxInsts: THREE.InstancedMesh[] = [];
+  private coneInsts: THREE.InstancedMesh[] = [];
   private crateInst!: THREE.InstancedMesh;
-  private coneBaseInst!: THREE.InstancedMesh;
-  private coneBodyInst!: THREE.InstancedMesh;
-  private coneStripeInst!: THREE.InstancedMesh;
+
+  private hydrantCount = 1;
+  private mailboxCount = 1;
+  private coneCount = 1;
 
   constructor() {
     this.spawnCityProps();
@@ -147,87 +154,111 @@ export class DestructiblePropsManager {
       }
     }
 
-    this.hydrantBodyInst = new THREE.InstancedMesh(hydrantBodyGeo, hydrantRed, Math.max(1, hydrants.length));
-    this.hydrantCapInst = new THREE.InstancedMesh(hydrantTopGeo, hydrantCap, Math.max(1, hydrants.length));
-    this.mailboxInst = new THREE.InstancedMesh(mailboxGeo, mailboxBlue, Math.max(1, mailboxes.length));
+    this.hydrantCount = Math.max(1, hydrants.length);
+    this.mailboxCount = Math.max(1, mailboxes.length);
+    this.coneCount = Math.max(1, cones.length);
+
+    const hydrantBodyInst = new THREE.InstancedMesh(hydrantBodyGeo, hydrantRed, this.hydrantCount);
+    const hydrantCapInst = new THREE.InstancedMesh(hydrantTopGeo, hydrantCap, this.hydrantCount);
+    const mailboxInst = new THREE.InstancedMesh(mailboxGeo, mailboxBlue, this.mailboxCount);
     this.crateInst = new THREE.InstancedMesh(crateGeo, crateWood, Math.max(1, crates.length));
-    this.coneBaseInst = new THREE.InstancedMesh(coneBaseGeo, coneBaseMat, Math.max(1, cones.length));
-    this.coneBodyInst = new THREE.InstancedMesh(coneBodyGeo, coneOrange, Math.max(1, cones.length));
-    this.coneStripeInst = new THREE.InstancedMesh(coneStripeGeo, coneStripeMat, Math.max(1, cones.length));
+    const coneBaseInst = new THREE.InstancedMesh(coneBaseGeo, coneBaseMat, this.coneCount);
+    const coneBodyInst = new THREE.InstancedMesh(coneBodyGeo, coneOrange, this.coneCount);
+    const coneStripeInst = new THREE.InstancedMesh(coneStripeGeo, coneStripeMat, this.coneCount);
+
+    this.hydrantInsts = [hydrantBodyInst, hydrantCapInst];
+    this.mailboxInsts = [mailboxInst];
+    this.coneInsts = [coneBaseInst, coneBodyInst, coneStripeInst];
 
     const allInst = [
-      this.hydrantBodyInst,
-      this.hydrantCapInst,
-      this.mailboxInst,
+      ...this.hydrantInsts,
+      ...this.mailboxInsts,
       this.crateInst,
-      this.coneBaseInst,
-      this.coneBodyInst,
-      this.coneStripeInst,
+      ...this.coneInsts,
     ];
     for (const im of allInst) {
       im.frustumCulled = false;
       this.group.add(im);
     }
-    this.hydrantBodyInst.castShadow = true;
-    this.mailboxInst.castShadow = true;
+    hydrantBodyInst.castShadow = true;
+    mailboxInst.castShadow = true;
     this.crateInst.castShadow = true;
 
     this.reset();
     this.upgradeWithSculptedProps();
   }
 
+  private replaceKindWithPBRParts(
+    kind: 'hydrant' | 'mailbox' | 'cone',
+    parts: InstancedPropPart[]
+  ): void {
+    if (parts.length === 0) return;
+
+    const oldArr =
+      kind === 'hydrant'
+        ? this.hydrantInsts
+        : kind === 'mailbox'
+          ? this.mailboxInsts
+          : this.coneInsts;
+    const count =
+      kind === 'hydrant'
+        ? this.hydrantCount
+        : kind === 'mailbox'
+          ? this.mailboxCount
+          : this.coneCount;
+
+    for (const oldMesh of oldArr) {
+      this.group.remove(oldMesh);
+      oldMesh.geometry.dispose();
+    }
+
+    const nextArr: THREE.InstancedMesh[] = [];
+    for (const part of parts) {
+      const inst = new THREE.InstancedMesh(part.geometry, part.material, count);
+      inst.frustumCulled = false;
+      inst.castShadow = part.kind !== 'decal';
+      inst.receiveShadow = true;
+      this.group.add(inst);
+      nextArr.push(inst);
+    }
+
+    if (kind === 'hydrant') this.hydrantInsts = nextArr;
+    else if (kind === 'mailbox') this.mailboxInsts = nextArr;
+    else this.coneInsts = nextArr;
+
+    // Immediately sync all current prop transforms (including any already-knocked props!)
+    for (const p of this.props) {
+      if (p.kind === kind) {
+        this.writePropMatrix(p);
+      }
+    }
+    for (const inst of nextArr) {
+      inst.instanceMatrix.needsUpdate = true;
+    }
+  }
+
   private upgradeWithSculptedProps(): void {
-    // 1. Sculpted NVIDIA USDCraft-10K Traffic Cones (replaces 3 primitive meshes with 1 sculpted draw call!)
+    // 1. Full-PBR Decimated Traffic Cones (glossy reflective white collar + matte orange/rubber base, 2 DC!)
     loadSculptedGLB('traffic-cone.glb')
       .then((gltf) => {
-        const geo = extractMergedPropGeometry(gltf.scene, 0.78);
-        if (!geo) return;
-        const mat = new THREE.MeshStandardMaterial({
-          vertexColors: true,
-          roughness: 0.42,
-          metalness: 0.08,
-          envMapIntensity: 0.9,
-        });
-        this.coneBodyInst.geometry.dispose();
-        this.coneBodyInst.geometry = geo;
-        this.coneBodyInst.material = mat;
-        this.coneBaseInst.visible = false;
-        this.coneStripeInst.visible = false;
+        const parts = extractInstancedPropParts(gltf.scene, 0.78, { maxOpaqueBuckets: 2 });
+        this.replaceKindWithPBRParts('cone', parts);
       })
       .catch(() => {});
 
-    // 2. Sculpted Cast-Iron San Francisco Fire Hydrants (replaces 2 primitive meshes with 1 sculpted draw call!)
+    // 2. Full-PBR Decimated Fire Hydrants (clearcoat red enamel + metallic steel bolts/cast iron, 2 DC!)
     loadSculptedGLB('fire-hydrant.glb')
       .then((gltf) => {
-        const geo = extractMergedPropGeometry(gltf.scene, 0.96);
-        if (!geo) return;
-        const mat = new THREE.MeshStandardMaterial({
-          vertexColors: true,
-          roughness: 0.36,
-          metalness: 0.55,
-          envMapIntensity: 1.25,
-        });
-        this.hydrantBodyInst.geometry.dispose();
-        this.hydrantBodyInst.geometry = geo;
-        this.hydrantBodyInst.material = mat;
-        this.hydrantCapInst.visible = false;
+        const parts = extractInstancedPropParts(gltf.scene, 0.96, { maxOpaqueBuckets: 2 });
+        this.replaceKindWithPBRParts('hydrant', parts);
       })
       .catch(() => {});
 
-    // 3. Sculpted USPS Blue Street Mailboxes
+    // 3. Full-PBR Decimated USPS Blue Mailboxes (powder-blue/black body + crisp "LETTERS" WebP decal, 2 DC!)
     loadSculptedGLB('street-mailbox.glb')
       .then((gltf) => {
-        const geo = extractMergedPropGeometry(gltf.scene, 1.22);
-        if (!geo) return;
-        const mat = new THREE.MeshStandardMaterial({
-          vertexColors: true,
-          roughness: 0.4,
-          metalness: 0.48,
-          envMapIntensity: 1.2,
-        });
-        this.mailboxInst.geometry.dispose();
-        this.mailboxInst.geometry = geo;
-        this.mailboxInst.material = mat;
+        const parts = extractInstancedPropParts(gltf.scene, 1.22, { maxOpaqueBuckets: 1 });
+        this.replaceKindWithPBRParts('mailbox', parts);
       })
       .catch(() => {});
   }
@@ -238,27 +269,21 @@ export class DestructiblePropsManager {
     _dummy.scale.set(1, 1, 1);
     _dummy.updateMatrix();
     if (p.kind === 'hydrant') {
-      this.hydrantBodyInst.setMatrixAt(p.instIdx, _dummy.matrix);
-      this.hydrantCapInst.setMatrixAt(p.instIdx, _dummy.matrix);
+      for (const inst of this.hydrantInsts) inst.setMatrixAt(p.instIdx, _dummy.matrix);
     } else if (p.kind === 'mailbox') {
-      this.mailboxInst.setMatrixAt(p.instIdx, _dummy.matrix);
+      for (const inst of this.mailboxInsts) inst.setMatrixAt(p.instIdx, _dummy.matrix);
     } else if (p.kind === 'crate') {
       this.crateInst.setMatrixAt(p.instIdx, _dummy.matrix);
     } else {
-      this.coneBaseInst.setMatrixAt(p.instIdx, _dummy.matrix);
-      this.coneBodyInst.setMatrixAt(p.instIdx, _dummy.matrix);
-      this.coneStripeInst.setMatrixAt(p.instIdx, _dummy.matrix);
+      for (const inst of this.coneInsts) inst.setMatrixAt(p.instIdx, _dummy.matrix);
     }
   }
 
   private markAllDirty(): void {
-    this.hydrantBodyInst.instanceMatrix.needsUpdate = true;
-    this.hydrantCapInst.instanceMatrix.needsUpdate = true;
-    this.mailboxInst.instanceMatrix.needsUpdate = true;
+    for (const inst of this.hydrantInsts) inst.instanceMatrix.needsUpdate = true;
+    for (const inst of this.mailboxInsts) inst.instanceMatrix.needsUpdate = true;
+    for (const inst of this.coneInsts) inst.instanceMatrix.needsUpdate = true;
     this.crateInst.instanceMatrix.needsUpdate = true;
-    this.coneBaseInst.instanceMatrix.needsUpdate = true;
-    this.coneBodyInst.instanceMatrix.needsUpdate = true;
-    this.coneStripeInst.instanceMatrix.needsUpdate = true;
   }
 
   public reset(): void {
