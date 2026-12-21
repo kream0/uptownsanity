@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { MeshPhysicalNodeMaterial, MeshStandardNodeMaterial } from 'three/webgpu';
 import {
   Fn,
+  If,
   abs,
   cameraPosition,
   clamp,
@@ -91,7 +92,7 @@ const rainRipple = Fn(([wp, t]: [any, any]) => {
  * Enhances photoscanned road asphalt PBR materials via Three.js r187 TSL NodeMaterial with:
  * - Multi-scale world-space anti-tiling asphalt wear, polished twin tire tracks, motor-oil drip & bitumen tar seams
  * - r187 EON rough diffuse (diffuseRoughnessNode) on dry weathered asphalt transitioning smoothly into wet puddles
- * - Procedural world-space rainwater puddle masks (mirror-smooth low roughness feeding SSR) + animated raindrop ripples
+ * - Fast-path dry-weather TSL `If(uWetness > 0.01)` guards skipping puddle FBM & raindrop ripples in clear weather
  * - Drifting overhead Volumetric Cloud Shadows across Market Street
  * - Near-field silica mineral micro-sparkle & retroreflective California Botts' dots lane studs
  */
@@ -106,7 +107,7 @@ export function enhanceRoadMaterialWithWeather(
   const prevColorNode = mat.colorNode ? vec4(mat.colorNode as any) : vec4(materialColor as any);
   const prevRoughnessNode = mat.roughnessNode ? float(mat.roughnessNode as any) : materialRoughness;
 
-  // Shared procedural road mask helper evaluated per stage
+  // Shared procedural road mask helper evaluated only when uWetness > 0.01
   const computePuddleMask = (wpXZ: any) => {
     const puddleNoise = wNoise(wpXZ.mul(0.065)).mul(0.65).add(wNoise(wpXZ.mul(0.19)).mul(0.35));
     const lowEdge = float(0.56).sub(uWetness.mul(0.22));
@@ -124,7 +125,7 @@ export function enhanceRoadMaterialWithWeather(
       .mul(nearFade);
   };
 
-  // 1. Dynamic Roughness Node (matte-satin dry asphalt + subtle tire tracks + bitumen tar cracks + wet puddles & raindrop ripples)
+  // 1. Dynamic Roughness Node (matte-satin dry asphalt + tire tracks + tar cracks; fast-path skips puddles & ripples when dry!)
   mat.roughnessNode = Fn(() => {
     const wp = positionWorld;
     const roadUv = uv();
@@ -157,11 +158,15 @@ export function enhanceRoadMaterialWithWeather(
       0.96
     );
 
-    const puddleMask = computePuddleMask(wp.xz);
-    const ripple = rainRipple(wp.xz, uTime).mul(puddleMask);
-    const wetR = mix(baseR, 0.065, puddleMask.mul(0.88));
+    const outR = baseR.toVar();
+    If(uWetness.greaterThan(0.01), () => {
+      const puddleMask = computePuddleMask(wp.xz);
+      const ripple = rainRipple(wp.xz, uTime).mul(puddleMask);
+      const wetR = mix(baseR, 0.065, puddleMask.mul(0.88));
+      outR.assign(clamp(wetR.add(ripple.mul(0.14)), 0.05, 1.0));
+    });
 
-    return clamp(wetR.add(ripple.mul(0.14)), 0.05, 1.0);
+    return outR;
   })();
 
   // 2. r187 EON Rough Diffuse + Retroreflective Botts' Dots on MeshPhysicalNodeMaterial
@@ -175,10 +180,14 @@ export function enhanceRoadMaterialWithWeather(
       const dA = laneU.sub(0.36).mul(8.5);
       const dB = laneU.sub(0.68).mul(8.5);
       const tirePolish = clamp(exp(dA.mul(dA).negate()).add(exp(dB.mul(dB).negate())), 0.0, 1.0);
-      const puddleMask = computePuddleMask(wp.xz);
-      // Dry porous asphalt exhibits strong EON rough-diffuse backscatter; puddles drop toward smooth specular
+      // Dry porous asphalt exhibits strong EON rough-diffuse backscatter; skip puddle noise completely when dry!
       const dryEon = float(0.86).sub(tirePolish.mul(0.16));
-      return clamp(mix(dryEon, 0.06, puddleMask.mul(0.9)), 0.05, 0.95);
+      const outEon = clamp(dryEon, 0.05, 0.95).toVar();
+      If(uWetness.greaterThan(0.01), () => {
+        const puddleMask = computePuddleMask(wp.xz);
+        outEon.assign(clamp(mix(dryEon, 0.06, puddleMask.mul(0.9)), 0.05, 0.95));
+      });
+      return outEon;
     })();
 
     // Authentic California Botts' dots raised retroreflective lane studs
@@ -253,48 +262,53 @@ export function enhanceRoadMaterialWithWeather(
       wearTint.mul(tarDark).mul(oilDark).mul(brakeRubberDark).mul(curbAO).mul(wetDark).mul(cloudDim)
     );
 
-    // Subtle grazing golden-hour warmth + shimmering wet-puddle urban reflection streaks in rain
+    // Subtle grazing golden-hour warmth; fast-path skips puddle FBM + reflection streaks when dry!
     const viewRoad = normalize(cameraPosition.sub(wp));
     const roadGrazing = safePow(float(1.0).sub(clamp(viewRoad.y, 0.0, 1.0)), 3.6);
-    const wetMask = computePuddleMask(wp.xz);
-    const streak = wNoise(vec2(wp.x.mul(0.38), wp.z.mul(0.07).add(uTime.mul(0.12))));
-    const puddleBounce = mix(
-      vec3(0.32, 0.44, 0.64),
-      vec3(0.95, 0.64, 0.34),
-      smoothstep(0.42, 0.76, streak)
-    );
 
-    let rgb: any = darkened
-      .add(puddleBounce.mul(wetMask).mul(roadGrazing).mul(0.42))
-      .add(vec3(0.18, 0.14, 0.1).mul(roadGrazing).mul(float(1.0).sub(curbEdge)).mul(0.045));
+    const rgb = darkened
+      .add(vec3(0.18, 0.14, 0.1).mul(roadGrazing).mul(float(1.0).sub(curbEdge)).mul(0.045))
+      .toVar();
 
-    // 3d. Subtle fallen autumn amber sycamore leaf scatter hugging sidewalk curb gutters
+    If(uWetness.greaterThan(0.01), () => {
+      const wetMask = computePuddleMask(wp.xz);
+      const streak = wNoise(vec2(wp.x.mul(0.38), wp.z.mul(0.07).add(uTime.mul(0.12))));
+      const puddleBounce = mix(
+        vec3(0.32, 0.44, 0.64),
+        vec3(0.95, 0.64, 0.34),
+        smoothstep(0.42, 0.76, streak)
+      );
+      rgb.addAssign(puddleBounce.mul(wetMask).mul(roadGrazing).mul(0.42));
+    });
+
+    // 3d. Near-field fallen autumn amber sycamore leaf scatter & fine asphalt silica mineral micro-glint (skipped >28m!)
     const distCam = length(cameraPosition.sub(wp));
-    const nearFade = invSmoothstep(6.0, 26.0, distCam);
-    const leafScaled = wp.xz.mul(4.6);
-    const leafCell = floor(leafScaled);
-    const leafLocal = fract(leafScaled).sub(0.5);
-    const leafRnd = wHash(leafCell);
-    const leafCluster = smoothstep(0.38, 0.72, wNoise(wp.xz.mul(0.15)));
-    const leafDist = length(vec2(leafLocal.x.mul(1.55), leafLocal.y.mul(0.95)));
-    const leafShape = invSmoothstep(0.11, 0.24, leafDist)
-      .mul(step(0.76, leafRnd))
-      .mul(leafCluster)
-      .mul(curbEdge)
-      .mul(nearFade);
-    const leafCol = mix(vec3(0.42, 0.23, 0.07), vec3(0.62, 0.38, 0.11), fract(leafRnd.mul(13.7))).mul(
-      wetDark
-    );
-    rgb = mix(rgb, leafCol, leafShape.mul(0.78));
+    If(distCam.lessThan(28.0), () => {
+      const nearFade = invSmoothstep(6.0, 26.0, distCam);
+      const leafScaled = wp.xz.mul(4.6);
+      const leafCell = floor(leafScaled);
+      const leafLocal = fract(leafScaled).sub(0.5);
+      const leafRnd = wHash(leafCell);
+      const leafCluster = smoothstep(0.38, 0.72, wNoise(wp.xz.mul(0.15)));
+      const leafDist = length(vec2(leafLocal.x.mul(1.55), leafLocal.y.mul(0.95)));
+      const leafShape = invSmoothstep(0.11, 0.24, leafDist)
+        .mul(step(0.76, leafRnd))
+        .mul(leafCluster)
+        .mul(curbEdge)
+        .mul(nearFade);
+      const leafCol = mix(vec3(0.42, 0.23, 0.07), vec3(0.62, 0.38, 0.11), fract(leafRnd.mul(13.7))).mul(
+        wetDark
+      );
+      rgb.assign(mix(rgb, leafCol, leafShape.mul(0.78)));
 
-    // Subtle fine asphalt silica mineral micro-glint (no bright white confetti dots!) & California Botts' dots
-    const silica = smoothstep(0.955, 0.995, wHash(floor(wp.xz.mul(52.0))));
-    rgb = rgb.add(
-      vec3(0.032, 0.03, 0.026).mul(silica).mul(nearFade).mul(float(0.35).add(roadGrazing.mul(0.85)))
-    );
+      const silica = smoothstep(0.955, 0.995, wHash(floor(wp.xz.mul(52.0))));
+      rgb.addAssign(
+        vec3(0.032, 0.03, 0.026).mul(silica).mul(nearFade).mul(float(0.35).add(roadGrazing.mul(0.85)))
+      );
+    });
 
     const bottsDot = computeBottsDot(wp, roadUv);
-    rgb = mix(rgb, vec3(0.86, 0.8, 0.64), bottsDot.mul(0.62));
+    rgb.assign(mix(rgb, vec3(0.86, 0.8, 0.64), bottsDot.mul(0.62)));
 
     return vec4(rgb, baseCol.a);
   })();

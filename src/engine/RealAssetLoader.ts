@@ -54,6 +54,84 @@ const IS_SW_GPU = (() => {
   }
 })();
 
+let currentAnisotropy = IS_SW_GPU ? 1 : 4;
+const trackedTextures = new Set<THREE.Texture>();
+
+let bootTotalAssets = 0;
+let bootLoadedAssets = 0;
+const pendingBootPromises = new Set<Promise<void>>();
+
+function trackBootPromise<T>(promise: Promise<T>): Promise<T> {
+  bootTotalAssets++;
+  const settled: Promise<void> = promise
+    .then(
+      () => undefined,
+      () => undefined
+    )
+    .finally(() => {
+      bootLoadedAssets++;
+      pendingBootPromises.delete(settled);
+    });
+  pendingBootPromises.add(settled);
+  return promise;
+}
+
+/**
+ * Returns real-time startup loading progress across all GLB, HDRI, and PBR texture fetches.
+ */
+export function getBootAssetProgress(): { loaded: number; total: number; ratio: number } {
+  const total = bootTotalAssets;
+  const loaded = Math.min(bootLoadedAssets, total);
+  return {
+    loaded,
+    total,
+    ratio: total <= 0 ? 1 : Math.min(1, loaded / total),
+  };
+}
+
+/**
+ * Resolves once all currently queued boot assets (GLBs, HDRIs, PBR textures) have settled,
+ * capped cleanly by `timeoutMs` so slow networks never stall boot.
+ */
+export async function whenBootAssetsReady(timeoutMs = 6000): Promise<void> {
+  if (pendingBootPromises.size === 0) return;
+  const deadline = performance.now() + Math.max(100, timeoutMs);
+  // Loop up to 3 passes in case a loaded GLB/arch kit triggers follow-up loads immediately after city build.
+  for (let pass = 0; pass < 3; pass++) {
+    const snapshot = Array.from(pendingBootPromises);
+    if (snapshot.length === 0) return;
+    const remaining = Math.max(10, deadline - performance.now());
+    let timedOut = false;
+    await Promise.race([
+      Promise.allSettled(snapshot),
+      new Promise<void>((resolve) =>
+        setTimeout(() => {
+          timedOut = true;
+          resolve();
+        }, remaining)
+      ),
+    ]);
+    if (timedOut || pendingBootPromises.size === 0) return;
+  }
+}
+
+/**
+ * Dynamically updates anisotropic filtering across all cached and future PBR/GLB textures
+ * to match the active hardware quality tier (Ultra 8, High 4, Medium 2, Low 1).
+ */
+export function setTextureAnisotropy(level: number): void {
+  const clamped = Math.max(1, Math.min(16, Math.round(level)));
+  currentAnisotropy = IS_SW_GPU ? 1 : clamped;
+  for (const tex of trackedTextures) {
+    if (tex.anisotropy !== currentAnisotropy) {
+      tex.anisotropy = currentAnisotropy;
+      if (tex.image != null) {
+        tex.needsUpdate = true;
+      }
+    }
+  }
+}
+
 /**
  * Initializes GPU-compressed texture transcoding (Basis Universal / KTX2) for both
  * standalone textures and GLTF/GLB assets. Must be called immediately after
@@ -95,11 +173,12 @@ function configureTexture<T extends THREE.Texture>(
     tex.center.set(0.5, 0.5);
     tex.rotation = rotation;
   }
-  tex.anisotropy = IS_SW_GPU ? 1 : 8;
+  tex.anisotropy = currentAnisotropy;
   tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
   if (tex.image != null) {
     tex.needsUpdate = true;
   }
+  trackedTextures.add(tex);
   return tex;
 }
 
@@ -115,7 +194,23 @@ function loadCachedTexture(
   if (existing) return existing;
 
   const url = `${BASE}assets/textures/${relPath}`;
-  const tex = texLoader.load(url);
+  let resolveTex!: () => void;
+  const texPromise = new Promise<void>((resolve) => {
+    resolveTex = resolve;
+  });
+  trackBootPromise(texPromise);
+
+  const tex = texLoader.load(
+    url,
+    () => {
+      tex.anisotropy = currentAnisotropy;
+      resolveTex();
+    },
+    undefined,
+    () => {
+      resolveTex();
+    }
+  );
   configureTexture(tex, isColor, repeatX, repeatY, rotation);
   texCache.set(key, tex);
   return tex;
@@ -152,12 +247,14 @@ export function loadKTX2Texture(
       .loadAsync(`${BASE}assets/textures/${webpRel}`)
       .then((tex) => configureTexture(tex, isColor, rx, ry, rot));
 
-  const promise: Promise<THREE.Texture> = ktx2Initialized
-    ? ktx2Loader
-        .loadAsync(`${BASE}assets/textures/${ktx2Rel}`)
-        .then((tex) => configureTexture(tex, isColor, rx, ry, rot))
-        .catch(() => loadWebpFallback())
-    : loadWebpFallback();
+  const promise: Promise<THREE.Texture> = trackBootPromise(
+    ktx2Initialized
+      ? ktx2Loader
+          .loadAsync(`${BASE}assets/textures/${ktx2Rel}`)
+          .then((tex) => configureTexture(tex, isColor, rx, ry, rot))
+          .catch(() => loadWebpFallback())
+      : loadWebpFallback()
+  );
 
   ktx2TexCache.set(key, promise);
   return promise;
@@ -203,36 +300,38 @@ export function loadRealHDRITexture(tod: 'golden' | 'noon' | 'dusk' | 'night'): 
   if (existing) return existing;
 
   const url = `${BASE}assets/hdri/${tod}.hdr`;
-  const promise = hdrLoader.loadAsync(url).then((tex) => {
-    // Soft-knee compress extreme raw sun/moon radiance spikes (50..400+ in raw .hdr)
-    // so photographic skies stay rich without blinding bloom/anamorphic whiteouts!
-    const raw = tex.image?.data as Uint16Array | Float32Array | undefined;
-    if (raw && raw.length > 0) {
-      const knee = tod === 'night' ? 1.15 : 1.75;
-      const head = tod === 'night' ? 0.65 : 1.15;
-      if (raw instanceof Uint16Array) {
-        for (let i = 0; i < raw.length; i++) {
-          if ((i & 3) === 3) continue; // skip alpha
-          const v = THREE.DataUtils.fromHalfFloat(raw[i]);
-          if (v > knee) {
-            const c = knee + Math.tanh((v - knee) * 0.35) * head;
-            raw[i] = THREE.DataUtils.toHalfFloat(c);
+  const promise = trackBootPromise(
+    hdrLoader.loadAsync(url).then((tex) => {
+      // Soft-knee compress extreme raw sun/moon radiance spikes (50..400+ in raw .hdr)
+      // so photographic skies stay rich without blinding bloom/anamorphic whiteouts!
+      const raw = tex.image?.data as Uint16Array | Float32Array | undefined;
+      if (raw && raw.length > 0) {
+        const knee = tod === 'night' ? 1.15 : 1.75;
+        const head = tod === 'night' ? 0.65 : 1.15;
+        if (raw instanceof Uint16Array) {
+          for (let i = 0; i < raw.length; i++) {
+            if ((i & 3) === 3) continue; // skip alpha
+            const v = THREE.DataUtils.fromHalfFloat(raw[i]);
+            if (v > knee) {
+              const c = knee + Math.tanh((v - knee) * 0.35) * head;
+              raw[i] = THREE.DataUtils.toHalfFloat(c);
+            }
+          }
+        } else if (raw instanceof Float32Array) {
+          for (let i = 0; i < raw.length; i++) {
+            if ((i & 3) === 3) continue;
+            const v = raw[i];
+            if (v > knee) {
+              raw[i] = knee + Math.tanh((v - knee) * 0.35) * head;
+            }
           }
         }
-      } else if (raw instanceof Float32Array) {
-        for (let i = 0; i < raw.length; i++) {
-          if ((i & 3) === 3) continue;
-          const v = raw[i];
-          if (v > knee) {
-            raw[i] = knee + Math.tanh((v - knee) * 0.35) * head;
-          }
-        }
+        tex.needsUpdate = true;
       }
-      tex.needsUpdate = true;
-    }
-    tex.mapping = THREE.EquirectangularReflectionMapping;
-    return tex;
-  });
+      tex.mapping = THREE.EquirectangularReflectionMapping;
+      return tex;
+    })
+  );
   hdriRawCache.set(tod, promise);
   return promise;
 }
@@ -245,7 +344,25 @@ export function loadSculptedGLB(filename: string): Promise<GLTF> {
   if (existing) return existing;
 
   const url = `${BASE}assets/models/${filename}`;
-  const promise = gltfLoader.loadAsync(url);
+  const promise = trackBootPromise(
+    gltfLoader.loadAsync(url).then((gltf) => {
+      gltf.scene.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh)) return;
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          const sm = m as THREE.MeshStandardMaterial | undefined;
+          if (!sm) continue;
+          for (const t of [sm.map, sm.normalMap, sm.roughnessMap, sm.metalnessMap, sm.emissiveMap, sm.aoMap]) {
+            if (t) {
+              t.anisotropy = currentAnisotropy;
+              trackedTextures.add(t);
+            }
+          }
+        }
+      });
+      return gltf;
+    })
+  );
   glbCache.set(filename, promise);
   return promise;
 }

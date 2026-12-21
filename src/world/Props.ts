@@ -178,11 +178,10 @@ export class DestructiblePropsManager {
     ];
     for (const im of allInst) {
       im.frustumCulled = false;
+      im.castShadow = false;
+      im.receiveShadow = true;
       this.group.add(im);
     }
-    hydrantBodyInst.castShadow = true;
-    mailboxInst.castShadow = true;
-    this.crateInst.castShadow = true;
 
     this.reset();
     this.upgradeWithSculptedProps();
@@ -216,7 +215,7 @@ export class DestructiblePropsManager {
     for (const part of parts) {
       const inst = new THREE.InstancedMesh(part.geometry, part.material, count);
       inst.frustumCulled = false;
-      inst.castShadow = part.kind !== 'decal';
+      inst.castShadow = false;
       inst.receiveShadow = true;
       this.group.add(inst);
       nextArr.push(inst);

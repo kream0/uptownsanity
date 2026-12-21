@@ -21,6 +21,9 @@
   margin: 0;
   padding: 0;
   user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 html,
@@ -29,6 +32,8 @@ body,
   width: 100%;
   height: 100%;
   overflow: hidden;
+  overscroll-behavior: none;
+  touch-action: none;
   background: #080b10;
   color: var(--text-main);
   font-family: var(--font-display);
@@ -608,6 +613,8 @@ body,
   border-bottom: 1px solid rgba(100, 116, 139, 0.35);
   padding: 8px 12px 10px;
   clip-path: polygon(10px 0, 100% 0, calc(100% - 10px) 100%, 0 100%);
+  min-width: 0;
+  overflow: hidden;
 }
 
 .dock-slot:hover {
@@ -654,6 +661,12 @@ body,
   gap: 10px;
   flex: 1;
   min-width: 0;
+}
+
+.dock-readout > div {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
 }
 
 .dock-swatch {
@@ -1070,3 +1083,804 @@ body,
     width: 280px;
   }
 }
+
+/* =========================================================
+   MOTORSPORT BOOT LOADING SCREEN (Zero-Freeze First Paint)
+   ========================================================= */
+.boot-loader {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background:
+    radial-gradient(ellipse at 50% 35%, rgba(28, 39, 54, 0.72) 0%, rgba(8, 11, 16, 0.98) 70%),
+    repeating-linear-gradient(
+      -45deg,
+      rgba(255, 255, 255, 0.015) 0px,
+      rgba(255, 255, 255, 0.015) 2px,
+      transparent 2px,
+      transparent 10px
+    ),
+    #080b10;
+  opacity: 1;
+  transition: opacity 0.35s ease;
+}
+
+.boot-loader.fade-out {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.boot-panel {
+  width: min(620px, 92vw);
+  padding: 30px 36px 26px;
+  background: linear-gradient(180deg, rgba(16, 22, 31, 0.94) 0%, rgba(10, 14, 20, 0.98) 100%);
+  border: 1px solid rgba(203, 213, 225, 0.22);
+  border-top: 3px solid var(--crimson);
+  clip-path: polygon(16px 0, 100% 0, 100% calc(100% - 16px), calc(100% - 16px) 100%, 0 100%, 0 16px);
+  box-shadow: 0 28px 64px rgba(0, 0, 0, 0.75);
+}
+
+.boot-kicker {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.24em;
+  color: var(--amber);
+  margin-bottom: 4px;
+}
+
+.boot-logo {
+  font-size: clamp(30px, 4.8vw, 48px);
+  font-weight: 800;
+  font-style: italic;
+  line-height: 1.02;
+  letter-spacing: 0.03em;
+  color: #ffffff;
+  text-shadow: 0 4px 18px rgba(0, 0, 0, 0.65);
+  margin-bottom: 22px;
+  padding-right: 10px;
+  white-space: nowrap;
+}
+
+.boot-logo span {
+  color: var(--crimson);
+  margin-left: 6px;
+  text-shadow: 0 0 22px var(--crimson-glow);
+}
+
+.boot-bar-shell {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.boot-bar-track {
+  position: relative;
+  flex: 1;
+  height: 14px;
+  background: rgba(5, 8, 13, 0.95);
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  clip-path: polygon(6px 0, 100% 0, calc(100% - 6px) 100%, 0 100%);
+  overflow: hidden;
+}
+
+.boot-bar-fill {
+  height: 100%;
+  width: 4%;
+  background: linear-gradient(90deg, #b91c1c 0%, var(--crimson) 55%, var(--amber) 100%);
+  box-shadow: 0 0 16px rgba(225, 29, 46, 0.7);
+  transition: width 0.16s ease-out;
+}
+
+.boot-bar-grid {
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(
+    90deg,
+    transparent 0px,
+    transparent 14px,
+    rgba(8, 11, 16, 0.65) 14px,
+    rgba(8, 11, 16, 0.65) 17px
+  );
+  pointer-events: none;
+}
+
+.boot-pct {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  color: #f8fafc;
+  min-width: 42px;
+  text-align: right;
+}
+
+.boot-meta {
+  margin-top: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.boot-stage {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  color: var(--text-dim);
+  text-transform: uppercase;
+}
+
+.boot-hw-badge {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--cyan);
+  padding: 3px 9px;
+  background: rgba(56, 189, 248, 0.1);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  clip-path: polygon(5px 0, 100% 0, calc(100% - 5px) 100%, 0 100%);
+  text-transform: uppercase;
+}
+
+.blade-scroll {
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* =========================================================
+   MOBILE MULTI-TOUCH MOTORSPORT CONTROLS (#touch-controls)
+   ========================================================= */
+.touch-controls {
+  position: fixed;
+  inset: 0;
+  z-index: 25;
+  pointer-events: none;
+  padding:
+    calc(10px + env(safe-area-inset-top))
+    calc(12px + env(safe-area-inset-right))
+    calc(12px + env(safe-area-inset-bottom))
+    calc(12px + env(safe-area-inset-left));
+}
+
+.touch-util-bar {
+  position: absolute;
+  top: calc(52px + env(safe-area-inset-top));
+  right: calc(12px + env(safe-area-inset-right));
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  pointer-events: auto;
+}
+
+.touch-util-btn {
+  appearance: none;
+  min-width: 46px;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid rgba(186, 198, 214, 0.38);
+  border-top: 2px solid rgba(220, 227, 236, 0.55);
+  background: linear-gradient(180deg, rgba(18, 25, 35, 0.88) 0%, rgba(9, 13, 20, 0.92) 100%);
+  color: #f1f5f9;
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 800;
+  font-style: italic;
+  letter-spacing: 0.08em;
+  clip-path: polygon(7px 0, 100% 0, calc(100% - 7px) 100%, 0 100%);
+  cursor: pointer;
+  transition: transform 0.08s ease, background 0.1s ease, border-color 0.1s ease;
+}
+
+.touch-util-btn.active {
+  background: linear-gradient(135deg, rgba(14, 116, 144, 0.92), rgba(56, 189, 248, 0.85));
+  border-color: #7dd3fc;
+  color: #ffffff;
+  box-shadow: 0 0 14px rgba(56, 189, 248, 0.45);
+}
+
+.touch-util-btn.pressed {
+  transform: scale(0.94);
+  background: var(--crimson);
+  border-color: #fda4af;
+}
+
+/* Left Thumb Steering Pad */
+.touch-steer-zone {
+  position: absolute;
+  bottom: calc(14px + env(safe-area-inset-bottom));
+  left: calc(14px + env(safe-area-inset-left));
+  pointer-events: auto;
+}
+
+.touch-steer-pad {
+  position: relative;
+  width: 224px;
+  height: 92px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 16px;
+  background: linear-gradient(180deg, rgba(17, 24, 34, 0.84) 0%, rgba(9, 13, 20, 0.9) 100%);
+  border: 1px solid rgba(186, 198, 214, 0.42);
+  border-top: 2px solid var(--steel-hi);
+  border-bottom: 2px solid var(--crimson);
+  clip-path: polygon(14px 0, 100% 0, calc(100% - 14px) 100%, 0 100%);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.58);
+  touch-action: none;
+}
+
+.touch-steer-pad.pressed {
+  border-top-color: var(--amber);
+  background: linear-gradient(180deg, rgba(24, 34, 48, 0.9) 0%, rgba(12, 17, 25, 0.94) 100%);
+}
+
+.touch-steer-arrow {
+  font-size: 22px;
+  color: rgba(226, 232, 240, 0.6);
+  pointer-events: none;
+  transition: color 0.08s ease, transform 0.08s ease;
+}
+
+.touch-steer-pad.steer-left .touch-steer-arrow.left,
+.touch-steer-pad.steer-right .touch-steer-arrow.right {
+  color: var(--amber);
+  transform: scale(1.18);
+  text-shadow: 0 0 12px rgba(245, 158, 11, 0.75);
+}
+
+.touch-steer-track {
+  position: relative;
+  flex: 1;
+  height: 10px;
+  margin: 0 12px;
+  background: rgba(5, 8, 13, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 999px;
+  pointer-events: none;
+}
+
+.touch-steer-thumb {
+  position: absolute;
+  top: 50%;
+  left: calc(50% + var(--steer-offset, 0) * 44%);
+  width: 30px;
+  height: 30px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #f8fafc 0%, #cbd5e1 45%, #475569 100%);
+  border: 2px solid var(--crimson);
+  box-shadow: 0 0 12px rgba(225, 29, 46, 0.55);
+}
+
+.touch-steer-label {
+  position: absolute;
+  bottom: 5px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.22em;
+  color: rgba(154, 167, 184, 0.85);
+  pointer-events: none;
+}
+
+/* Right Thumb Pedals & Stunt Controls */
+.touch-pedal-zone {
+  position: absolute;
+  bottom: calc(14px + env(safe-area-inset-bottom));
+  right: calc(14px + env(safe-area-inset-right));
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+.touch-stunt-row,
+.touch-main-pedals {
+  display: flex;
+  gap: 10px;
+}
+
+.touch-pedal {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(203, 213, 225, 0.38);
+  background: linear-gradient(180deg, rgba(20, 28, 39, 0.88) 0%, rgba(10, 14, 21, 0.94) 100%);
+  color: #f8fafc;
+  font-family: var(--font-display);
+  clip-path: polygon(10px 0, 100% 0, calc(100% - 10px) 100%, 0 100%);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.55);
+  cursor: pointer;
+  touch-action: none;
+  transition: transform 0.06s ease, filter 0.08s ease;
+}
+
+.touch-pedal-title {
+  font-size: 18px;
+  font-weight: 800;
+  font-style: italic;
+  letter-spacing: 0.08em;
+  line-height: 1;
+  pointer-events: none;
+}
+
+.touch-pedal-sub {
+  margin-top: 2px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: #94a3b8;
+  pointer-events: none;
+}
+
+.touch-btn-nitro,
+.touch-btn-drift {
+  width: 98px;
+  height: 46px;
+}
+
+.touch-btn-nitro {
+  border-top: 2px solid var(--cyan);
+}
+.touch-btn-nitro .touch-pedal-sub {
+  color: var(--cyan);
+}
+.touch-btn-nitro.pressed {
+  transform: scale(0.95);
+  background: linear-gradient(135deg, #0284c7, #38bdf8);
+  color: #ffffff;
+}
+.touch-btn-nitro.pressed .touch-pedal-sub {
+  color: #e0f2fe;
+}
+
+.touch-btn-drift {
+  border-top: 2px solid var(--amber);
+}
+.touch-btn-drift .touch-pedal-sub {
+  color: var(--amber);
+}
+.touch-btn-drift.pressed {
+  transform: scale(0.95);
+  background: linear-gradient(135deg, #d97706, #f59e0b);
+  color: #0b0f16;
+}
+.touch-btn-drift.pressed .touch-pedal-sub {
+  color: #0b0f16;
+}
+
+.touch-btn-brake {
+  width: 92px;
+  height: 82px;
+  border-top: 2px solid #f87171;
+  border-bottom: 2px solid var(--crimson);
+}
+.touch-btn-brake.pressed {
+  transform: scale(0.95);
+  background: linear-gradient(180deg, #b91c1c, #7f1d1d);
+}
+
+.touch-btn-gas {
+  width: 108px;
+  height: 82px;
+  border-top: 2px solid #4ade80;
+  border-bottom: 2px solid #16a34a;
+  background: linear-gradient(180deg, rgba(22, 65, 42, 0.88) 0%, rgba(10, 26, 18, 0.94) 100%);
+}
+.touch-btn-gas .touch-pedal-sub {
+  color: #86efac;
+}
+.touch-btn-gas.pressed {
+  transform: scale(0.95);
+  background: linear-gradient(180deg, #16a34a, #15803d);
+}
+
+/* =========================================================
+   ZERO-OVERLAP HUD REPOSITIONING WHEN TOUCH CONTROLS ACTIVE
+   ========================================================= */
+body.mobile-controls-active .hud-bottom-left {
+  top: calc(56px + env(safe-area-inset-top));
+  bottom: auto;
+  left: calc(10px + env(safe-area-inset-left));
+  transform: scale(0.54);
+  transform-origin: top left;
+}
+
+body.mobile-controls-active .radar-location {
+  display: none;
+}
+
+body.mobile-controls-active .hud-bottom-right {
+  bottom: calc(10px + env(safe-area-inset-bottom));
+  left: 50%;
+  right: auto;
+  transform: translateX(-50%) scale(0.45);
+  transform-origin: bottom center;
+}
+
+body.mobile-controls-active .radio-banner {
+  bottom: auto;
+  top: calc(74px + env(safe-area-inset-top));
+  max-width: min(460px, 64vw);
+  padding: 5px 14px;
+}
+
+body.mobile-controls-active .radio-text {
+  font-size: 13px;
+}
+
+/* Hide desktop keybind legend on coarse-pointer / touch / narrow screens */
+@media (pointer: coarse), (max-width: 960px) {
+  .showroom-footer-keys {
+    display: none !important;
+  }
+  .dock-arrow {
+    width: 40px;
+    height: 44px;
+    font-size: 16px;
+  }
+  .step-btn {
+    width: 36px;
+    height: 36px;
+    font-size: 14px;
+  }
+  .prompt-chip {
+    min-height: 34px;
+    padding: 5px 10px;
+  }
+  .action-trigger {
+    min-height: 44px;
+  }
+}
+
+/* =========================================================
+   RESPONSIVE MOBILE LANDSCAPE (e.g. 844x390 iPhone / Android)
+   ========================================================= */
+@media (max-height: 500px) and (max-width: 1024px) {
+  .showroom-hero {
+    padding: calc(10px + env(safe-area-inset-top)) calc(18px + env(safe-area-inset-left)) 0;
+    max-width: 520px;
+  }
+  .showroom-kicker {
+    font-size: 10px;
+    margin-bottom: 2px;
+  }
+  .showroom-title {
+    font-size: clamp(32px, 5vw, 46px);
+  }
+  .showroom-mode-line {
+    margin-top: 4px;
+    font-size: 13px;
+  }
+  .showroom-brief {
+    display: none;
+  }
+  .showroom-dock {
+    padding: 0 calc(16px + env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom))
+      calc(16px + env(safe-area-inset-left));
+    gap: 7px;
+  }
+  .showroom-steppers {
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1.15fr) minmax(0, 0.8fr) minmax(0, 0.9fr);
+    gap: 6px;
+  }
+  .dock-slot {
+    padding: 4px 8px 6px;
+  }
+  .dock-stepper {
+    gap: 4px;
+  }
+  .dock-label {
+    font-size: 9px;
+    margin-bottom: 2px;
+  }
+  .dock-readout {
+    gap: 6px;
+  }
+  .dock-readout strong {
+    font-size: 14px;
+  }
+  .dock-readout span {
+    font-size: 10px;
+  }
+  .dock-arrow {
+    width: 28px;
+    height: 36px;
+  }
+  .action-trigger {
+    padding: 8px 20px;
+    font-size: 17px;
+    min-height: 44px;
+  }
+
+  /* Compact Driving HUD for Short Landscape Phones — Zero Overlap! */
+  .hud-top-left {
+    top: calc(6px + env(safe-area-inset-top));
+    transform: scale(0.76);
+    transform-origin: top left;
+  }
+  body.mobile-controls-active #hud-bonus-ribbon {
+    display: none;
+  }
+  .hud-top-center {
+    top: calc(6px + env(safe-area-inset-top));
+    transform: translateX(-50%) scale(0.72);
+    transform-origin: top center;
+  }
+  .hud-top-right {
+    top: calc(6px + env(safe-area-inset-top));
+    right: calc(10px + env(safe-area-inset-right));
+    transform: scale(0.84);
+    transform-origin: top right;
+  }
+  body.mobile-controls-active .hud-bottom-left {
+    top: calc(64px + env(safe-area-inset-top));
+    transform: scale(0.5);
+  }
+  .touch-util-bar {
+    top: calc(64px + env(safe-area-inset-top));
+    right: calc(10px + env(safe-area-inset-right));
+  }
+  body.mobile-controls-active .radio-banner {
+    top: calc(104px + env(safe-area-inset-top));
+    max-width: min(440px, 54vw);
+  }
+  .touch-util-btn {
+    min-width: 42px;
+    min-height: 32px;
+    padding: 4px 8px;
+    font-size: 12px;
+  }
+  .touch-steer-pad {
+    width: 204px;
+    height: 82px;
+  }
+  .touch-btn-nitro,
+  .touch-btn-drift {
+    width: 88px;
+    height: 40px;
+  }
+  .touch-btn-brake {
+    width: 84px;
+    height: 70px;
+  }
+  .touch-btn-gas {
+    width: 98px;
+    height: 70px;
+  }
+  .touch-pedal-title {
+    font-size: 16px;
+  }
+  .engine-blade {
+    top: 6px;
+    right: 6px;
+    bottom: 6px;
+    width: min(350px, 52vw);
+  }
+  .chamfer-modal {
+    padding: 16px 20px;
+    max-height: 92vh;
+    overflow-y: auto;
+  }
+  .chamfer-modal h2 {
+    font-size: 28px;
+  }
+  .boot-panel {
+    padding: 20px 24px 18px;
+  }
+}
+
+/* =========================================================
+   RESPONSIVE MOBILE PORTRAIT (e.g. 390x844 iPhone / Android)
+   ========================================================= */
+@media (max-width: 600px) {
+  .showroom-hero {
+    padding: calc(18px + env(safe-area-inset-top)) 16px 0;
+  }
+  .showroom-kicker {
+    font-size: 10px;
+    letter-spacing: 0.16em;
+  }
+  .showroom-title {
+    font-size: clamp(28px, 8.6vw, 44px);
+    letter-spacing: 0.02em;
+    padding-right: 6px;
+  }
+  .showroom-title span {
+    margin-left: 4px;
+  }
+  .showroom-mode-line {
+    font-size: 13px;
+    margin-top: 6px;
+  }
+  .showroom-brief {
+    font-size: 13px;
+    max-width: 100%;
+  }
+  .showroom-dock {
+    padding: 0 12px calc(16px + env(safe-area-inset-bottom));
+    gap: 10px;
+  }
+  .showroom-steppers {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .dock-slot {
+    padding: 6px 8px 8px;
+  }
+  .dock-stepper {
+    gap: 4px;
+  }
+  .dock-readout strong {
+    font-size: 13px;
+  }
+  .dock-readout span {
+    font-size: 10px;
+  }
+  .dock-swatch {
+    display: none;
+  }
+  .dock-arrow {
+    width: 26px;
+    height: 44px;
+  }
+  .showroom-actions {
+    display: grid;
+    grid-template-columns: 1.15fr 1fr;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .action-trigger {
+    justify-content: center;
+    padding: 10px 8px;
+    font-size: 15px;
+    min-height: 48px;
+    white-space: nowrap;
+  }
+  .action-key {
+    display: none;
+  }
+
+  /* Driving HUD Portrait — Zero Overlap with Touch Controls */
+  .hud-top-left {
+    display: none;
+  }
+  .hud-top-center {
+    top: calc(8px + env(safe-area-inset-top));
+    left: 10px;
+    transform: scale(0.68);
+    transform-origin: top left;
+  }
+  .hud-top-right {
+    top: calc(8px + env(safe-area-inset-top));
+    right: 8px;
+    transform: scale(0.76);
+    transform-origin: top right;
+  }
+  .console-prompts .prompt-chip:not(#btn-toggle-gfx):not(#btn-toggle-audio) {
+    display: none;
+  }
+
+  body.mobile-controls-active .hud-bottom-left,
+  .hud-bottom-left {
+    top: calc(74px + env(safe-area-inset-top));
+    bottom: auto;
+    left: 8px;
+    transform: scale(0.48);
+    transform-origin: top left;
+  }
+  .radar-location {
+    display: none;
+  }
+
+  body.mobile-controls-active .hud-bottom-right,
+  .hud-bottom-right {
+    top: calc(74px + env(safe-area-inset-top));
+    bottom: auto;
+    left: auto;
+    right: 6px;
+    transform: scale(0.48);
+    transform-origin: top right;
+  }
+
+  body.mobile-controls-active .radio-banner,
+  .radio-banner {
+    top: calc(186px + env(safe-area-inset-top));
+    bottom: auto;
+    left: 50%;
+    width: calc(100vw - 24px);
+    max-width: calc(100vw - 24px);
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    padding: 6px 14px;
+  }
+  .radio-speaker {
+    font-size: 10px;
+  }
+  .radio-text {
+    font-size: 12px;
+  }
+
+  .touch-util-bar {
+    top: auto;
+    bottom: calc(168px + env(safe-area-inset-bottom));
+    left: 10px;
+    right: 10px;
+    justify-content: space-between;
+  }
+  .touch-util-btn {
+    flex: 1;
+    min-width: 0;
+    min-height: 44px;
+    padding: 6px 4px;
+    font-size: 12px;
+  }
+  .touch-steer-zone {
+    left: 10px;
+    bottom: calc(16px + env(safe-area-inset-bottom));
+  }
+  .touch-steer-pad {
+    width: 174px;
+    height: 92px;
+    padding: 0 10px;
+  }
+  .touch-pedal-zone {
+    right: 10px;
+    bottom: calc(16px + env(safe-area-inset-bottom));
+    gap: 8px;
+  }
+  .touch-stunt-row,
+  .touch-main-pedals {
+    gap: 6px;
+  }
+  .touch-btn-nitro,
+  .touch-btn-drift {
+    width: 86px;
+    height: 46px;
+  }
+  .touch-btn-brake {
+    width: 82px;
+    height: 82px;
+  }
+  .touch-btn-gas {
+    width: 90px;
+    height: 82px;
+  }
+  .touch-pedal-title {
+    font-size: 16px;
+  }
+
+  .engine-blade {
+    top: calc(8px + env(safe-area-inset-top));
+    left: 8px;
+    right: 8px;
+    bottom: calc(8px + env(safe-area-inset-bottom));
+    width: auto;
+  }
+  .modal-stats {
+    grid-template-columns: 1fr 1fr;
+  }
+  .chamfer-modal {
+    padding: 20px 18px;
+  }
+  .chamfer-modal h2 {
+    font-size: 30px;
+  }
+  .boot-panel {
+    padding: 22px 20px 18px;
+  }
+}
+
+

@@ -3,6 +3,8 @@ import {
   ColorGradePreset,
   FrameStats,
   GraphicsSettings,
+  QualityPreset,
+  QualityTier,
   ShadowQuality,
   TimeOfDay,
   ToneMapMode,
@@ -92,6 +94,14 @@ const DIFFS: Array<{ id: 'amateur' | 'pro'; name: string; spec: string }> = [
   { id: 'pro', name: 'PRO', spec: '70 SEC CLOCK' },
 ];
 
+const QUALITY_PRESETS: Array<{ id: QualityPreset; label: string }> = [
+  { id: 'auto', label: 'AUTO' },
+  { id: 'ultra', label: 'ULTRA' },
+  { id: 'high', label: 'HIGH' },
+  { id: 'medium', label: 'MEDIUM' },
+  { id: 'low', label: 'LOW' },
+];
+
 const TODS: Array<{ id: TimeOfDay; name: string; spec: string; short: string }> = [
   { id: 'golden', name: 'GOLDEN HOUR', spec: '3800K SUNSET', short: 'GOLDEN 3800K' },
   { id: 'noon', name: 'SF HIGH NOON', spec: '5800K COASTAL', short: 'NOON 5800K' },
@@ -106,7 +116,7 @@ const WEATHERS: Array<{ id: WeatherMode; label: string }> = [
 ];
 
 const SHADOWS: Array<{ id: ShadowQuality; label: string }> = [
-  { id: 'high', label: '3-SPLIT 2048' },
+  { id: 'high', label: 'CSM 1536' },
   { id: 'med', label: 'SOFT 1024' },
   { id: 'off', label: 'OFF' },
 ];
@@ -133,7 +143,7 @@ const AAS: Array<{ id: AAMode; label: string }> = [
 const SCALES: Array<{ val: number; label: string }> = [
   { val: 1, label: '100% NATIVE' },
   { val: 0.85, label: '85% DYNAMIC' },
-  { val: 0.7, label: '70% PERF' },
+  { val: 0.72, label: '72% PERF' },
 ];
 
 const CAMERAS: Array<{ id: CameraMode; label: string }> = [
@@ -151,25 +161,27 @@ export class HUDController {
   };
 
   private tacho: TachometerCanvas;
+  private activeQualityTier: QualityTier = 'high';
   private gfxState: GraphicsSettings = {
+    qualityPreset: 'auto',
     tod: 'golden',
     weather: 'clear',
     fogDensity: 28,
-    shadows: 'high',
+    shadows: 'med',
     giProbes: true,
     practicalLights: true,
     lensflare: true,
     toneMap: 'agx',
     colorGrade: 'standard',
-    exposure: 1.08,
+    exposure: 0.9,
     autoExposure: true,
     bloom: true,
     gtao: false,
     dof: false,
-    lensFx: true,
-    aaMode: 'smaa',
+    lensFx: false,
+    aaMode: 'fxaa',
     renderScale: 1,
-    focalLengthMm: 35,
+    focalLengthMm: 28,
   };
   private cameraMode: CameraMode = 'chase';
   private minimapExpanded = false;
@@ -367,6 +379,13 @@ export class HUDController {
     };
 
     switch (setting) {
+      case 'qualityPreset': {
+        const cur = this.gfxState.qualityPreset ?? 'auto';
+        const next = cycle(QUALITY_PRESETS.map((x) => x.id), cur);
+        this.gfxState.qualityPreset = next;
+        onGraphicsChange({ qualityPreset: next });
+        break;
+      }
       case 'tod': {
         const next = cycle(TODS.map((x) => x.id), this.gfxState.tod);
         this.gfxState.tod = next;
@@ -479,6 +498,12 @@ export class HUDController {
       const el = document.getElementById(id);
       if (el) el.textContent = text;
     };
+    const preset = s.qualityPreset ?? 'auto';
+    const presetLabel =
+      preset === 'auto'
+        ? `AUTO (${this.activeQualityTier.toUpperCase()})`
+        : preset.toUpperCase();
+    set('val-qualityPreset', presetLabel);
     set('val-tod', TODS.find((x) => x.id === s.tod)?.short ?? s.tod.toUpperCase());
     set('val-weather', WEATHERS.find((x) => x.id === s.weather)?.label ?? s.weather.toUpperCase());
     set('val-fogDensity', `${Math.round(s.fogDensity)}%`);
@@ -574,8 +599,11 @@ export class HUDController {
     this.renderEngineBladeValues();
   }
 
-  public syncGraphicsControls(s: GraphicsSettings): void {
+  public syncGraphicsControls(s: GraphicsSettings, activeTier?: QualityTier): void {
     this.gfxState = { ...s };
+    if (activeTier) {
+      this.activeQualityTier = activeTier;
+    }
     this.config.tod = s.tod;
     this.renderShowroomDock();
     this.renderEngineBladeValues();

@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { MeshBasicNodeMaterial, MeshPhysicalNodeMaterial } from 'three/webgpu';
 import {
   Fn,
+  If,
   abs,
   cameraPosition,
   clamp,
@@ -238,18 +239,20 @@ export class BayWater {
       const rainSlate = vec3(0.065, 0.095, 0.125);
       const deepTint = mix(this.uDeepColor, rainSlate, this.uRainFactor.mul(0.55));
       const shallowTint = mix(this.uShallowColor, vec3(0.11, 0.19, 0.22), this.uRainFactor.mul(0.5));
-      let baseWater: any = mix(deepTint, shallowTint, absorb.mul(0.85));
+      const baseWater = mix(deepTint, shallowTint, absorb.mul(0.85)).toVar();
 
-      // Animated underwater caustics near Embarcadero piers & rocky shallows (damped in night/rain)
-      const shallowMask = invSmoothstep(0.0, 36.0, effShore).mul(float(1.0).sub(this.uNightFactor.mul(0.7)));
-      const caust = waterCaustics(wp.xz.mul(0.32), this.uTime).mul(shallowMask);
-      baseWater = baseWater.add(vec3(0.22, 0.56, 0.62).mul(caust).mul(0.36));
+      // Animated underwater caustics near Embarcadero piers & rocky shallows (fast-path skipped in open Bay!)
+      If(effShore.lessThan(38.0), () => {
+        const shallowMask = invSmoothstep(0.0, 36.0, effShore).mul(float(1.0).sub(this.uNightFactor.mul(0.7)));
+        const caust = waterCaustics(wp.xz.mul(0.32), this.uTime).mul(shallowMask);
+        baseWater.addAssign(vec3(0.22, 0.56, 0.62).mul(caust).mul(0.36));
+      });
 
       // Backlit wave-crest Pacific emerald subsurface scattering
       const L = normalize(this.uSunDir);
       const sssDot = max(dot(V, L.negate().add(N.mul(0.35))), 0.0);
       const sss = sssDot.mul(sssDot).mul(sssDot).mul(smoothstep(0.06, 0.52, vWaveHeight.add(hA0.mul(0.25))));
-      baseWater = baseWater.add(
+      baseWater.addAssign(
         vec3(0.06, 0.34, 0.38).mul(sss).mul(float(1.0).sub(this.uRainFactor.mul(0.65))).mul(0.45)
       );
 
@@ -265,7 +268,7 @@ export class BayWater {
         mix(this.uFogColor.mul(0.92), this.uSunColor.mul(0.8), horizonBand.mul(0.32)),
         horizonBand
       );
-      let col: any = mix(baseWater, reflSky, clamp(fresnel.mul(0.88), 0.0, 0.88));
+      const col = mix(baseWater, reflSky, clamp(fresnel.mul(0.88), 0.0, 0.88)).toVar();
 
       // Calibrated Golden Hour / Noon 3-lobe sun glitter trail (clamped safely to avoid highlight clipping!)
       const H = normalize(L.add(V));
@@ -280,16 +283,18 @@ export class BayWater {
         this.uSunColor.mul(specBroad.add(specMid).add(specSparkle)).mul(sunGlintAtten),
         vec3(0.88, 0.75, 0.58)
       );
-      col = col.add(sunGlitter);
+      col.addAssign(sunGlitter);
 
-      // Subtle warm amber Embarcadero city-light reflection ripples at Dusk & Night!
-      const cityProx = invSmoothstep(0.0, 145.0, shoreDist);
-      const cityRip = smoothstep(0.38, 0.82, hB0).mul(
-        smoothstep(0.25, 0.78, mhNoise(vec2(wp.z.mul(0.045), wp.x.mul(0.015))))
-      );
-      col = col.add(
-        vec3(0.78, 0.48, 0.22).mul(cityProx).mul(cityRip).mul(this.uNightFactor).mul(fresnel).mul(0.45)
-      );
+      // Subtle warm amber Embarcadero city-light reflection ripples at Dusk & Night only (fast-path skipped in daylight!)
+      If(this.uNightFactor.greaterThan(0.01), () => {
+        const cityProx = invSmoothstep(0.0, 145.0, shoreDist);
+        const cityRip = smoothstep(0.38, 0.82, hB0).mul(
+          smoothstep(0.25, 0.78, mhNoise(vec2(wp.z.mul(0.045), wp.x.mul(0.015))))
+        );
+        col.addAssign(
+          vec3(0.78, 0.48, 0.22).mul(cityProx).mul(cityRip).mul(this.uNightFactor).mul(fresnel).mul(0.45)
+        );
+      });
 
       // Organic shoreline, pier-edge, Alcatraz & wind-chop foam lace (zero regular sine stripes!)
       const foamNoise = mhNoise(wp.xz.mul(0.22).add(vec2(this.uTime.mul(0.14), this.uTime.mul(-0.1)))).mul(0.65).add(
@@ -302,12 +307,12 @@ export class BayWater {
         .mul(midDetail);
       const foam = clamp(shoreFoam.add(crestFoam), 0.0, 0.72);
       const foamCol = mix(vec3(0.84, 0.88, 0.91), this.uFogColor.mul(0.85), this.uNightFactor.mul(0.45));
-      col = mix(col, foamCol, foam.mul(0.72));
+      col.assign(mix(col, foamCol, foam.mul(0.72)));
 
       // Physically grounded coastal distance haze blend
       const fd = this.uFogDensity.mul(dist);
       const fogFactor = float(1.0).sub(exp(fd.mul(fd).negate()));
-      col = mix(col, this.uFogColor, clamp(fogFactor, 0.0, 0.9));
+      col.assign(mix(col, this.uFogColor, clamp(fogFactor, 0.0, 0.9)));
 
       return vec4(col, 1.0);
     })();

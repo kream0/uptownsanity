@@ -2,7 +2,14 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="theme-color" content="#080b10" />
     <title>Uptown Sanity — San Francisco Stunt Driving</title>
     <meta
       name="description"
@@ -26,6 +33,25 @@
   <body>
     <div id="game-root">
       <canvas id="game-canvas" aria-label="Uptown Sanity 3D Viewport"></canvas>
+
+      <!-- Motorsport Boot Loading Screen (Immediate First Paint before JS/WebGPU boot!) -->
+      <div id="boot-loader" class="boot-loader" role="status" aria-live="polite" aria-label="Loading Uptown Sanity">
+        <div class="boot-panel">
+          <div class="boot-kicker">SAN FRANCISCO &middot; 1968</div>
+          <div class="boot-logo">UPTOWN<span>SANITY</span></div>
+          <div class="boot-bar-shell">
+            <div class="boot-bar-track">
+              <div id="boot-progress-fill" class="boot-bar-fill" style="width: 4%"></div>
+              <div class="boot-bar-grid" aria-hidden="true"></div>
+            </div>
+            <span id="boot-progress-pct" class="boot-pct">4%</span>
+          </div>
+          <div class="boot-meta">
+            <span id="boot-stage" class="boot-stage">INITIALIZING RENDER ENGINE...</span>
+            <span id="boot-hw-badge" class="boot-hw-badge">DETECTING GPU</span>
+          </div>
+        </div>
+      </div>
 
       <!-- Impact / Splash Full-Screen FX -->
       <div id="screen-fx" aria-hidden="true"></div>
@@ -133,6 +159,16 @@
         </div>
 
         <div class="blade-scroll">
+          <div class="blade-section">PERFORMANCE &amp; HARDWARE TIER</div>
+          <div class="stepper-row" data-setting="qualityPreset">
+            <span class="step-label">QUALITY PRESET</span>
+            <div class="step-ctrl">
+              <button type="button" class="step-btn" data-dir="-1" aria-label="Previous">&#9666;</button>
+              <span class="step-val" id="val-qualityPreset">AUTO</span>
+              <button type="button" class="step-btn" data-dir="1" aria-label="Next">&#9656;</button>
+            </div>
+          </div>
+
           <div class="blade-section">ATMOSPHERE &amp; SKY</div>
           <div class="stepper-row" data-setting="tod">
             <span class="step-label">TIME OF DAY</span>
@@ -302,7 +338,7 @@
            FULL-BLEED 3D SHOWROOM TITLE SCREEN (Zero Web Modal Card!)
            Crystal-clear live San Francisco street & orbiting 3D car
            ========================================================= -->
-      <main id="menu-overlay" class="showroom-overlay">
+      <main id="menu-overlay" class="showroom-overlay hidden">
         <!-- Top-Left Architectural Title Lockup (Unboxed!) -->
         <section class="showroom-hero">
           <div class="showroom-kicker">GOLDEN GATE STUNT SCHOOL &middot; SAN FRANCISCO</div>

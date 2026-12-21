@@ -102,6 +102,29 @@ export class AudioEngine {
   private vehicleProfile: 'muscle' | 'bus' | 'supercar' = 'muscle';
   private activeMusicCue: MusicCue = 'showroom';
 
+  constructor() {
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && this.ctx?.state === 'suspended') {
+          void this.ctx.resume();
+        }
+      });
+      const gestureUnlock = () => {
+        this.unlock();
+      };
+      document.addEventListener('touchstart', gestureUnlock, {
+        once: true,
+        passive: true,
+        capture: true,
+      });
+      document.addEventListener('pointerdown', gestureUnlock, {
+        once: true,
+        passive: true,
+        capture: true,
+      });
+    }
+  }
+
   public unlock(): void {
     if (this.initialized) {
       if (this.ctx?.state === 'suspended') {
@@ -240,177 +263,181 @@ export class AudioEngine {
       return { src, gain };
     };
 
-    // Load all real recorded engine, ambience, SFX, 4 Vertex AI Lyria 2 OST tracks & 5 MMAudio 44.1 kHz foley MP3s in parallel!
-    const [
-      v8IdleBuf,
-      v8RoarBuf,
-      supercarBuf,
-      busBuf,
-      skidBuf,
-      lyriaBonnieBuf,
-      lyriaPursuitBuf,
-      lyriaCruiseBuf,
-      lyriaShowroomBuf,
-      ambienceBuf,
-      sirenBuf,
-      crashBuf,
-      crashShortBuf,
-      passByBuf,
-      exhaustPopBuf,
-      v8DownshiftBuf,
-      gearShiftBuf,
-      suspensionLandBuf,
-      wetTireSprayBuf,
-      bayFoghornBuf,
-      nitroBuf,
-      propSmashBuf,
-      hydrantSprayBuf,
-      checkpointBuf,
-      carHornBuf,
-      airHornBuf,
-      cableCarBellBuf,
-      engineStartBuf,
-      jumpLandBuf,
-    ] = await Promise.all([
-      loadBuf('mustang-v8-idle.wav'),
-      loadBuf('mustang-v8-roar.wav'),
-      loadBuf('supercar-engine.wav'),
-      loadBuf('bus-diesel.wav'),
-      loadBuf('handbrake-skid.mp3'),
-      loadBufWithFallback('lyria-bullitt-chase.mp3', 'chase-music.mp3'),
-      loadBufWithFallback('lyria-heat-pursuit.mp3', 'chase-music-2.mp3'),
-      loadBufWithFallback('lyria-golden-cruise.mp3', 'chase-music.mp3'),
-      loadBufWithFallback('lyria-showroom.mp3', 'chase-music.mp3'),
-      loadBuf('city-ambience.mp3'),
-      loadBuf('police-siren.mp3'),
-      loadBuf('car-crash.mp3'),
-      loadBuf('crash-short.mp3'),
-      loadBuf('passing-car.mp3'),
-      loadBuf('exhaust-pop.mp3'),
-      loadBuf('v8_downshift_burble.mp3'),
-      loadBuf('gear_shift_clunk.mp3'),
-      loadBuf('suspension_creak_land.mp3'),
-      loadBuf('wet_tire_spray.mp3'),
-      loadBuf('bay_foghorn_ambience.mp3'),
-      loadBuf('nitro-boost.mp3'),
-      loadBuf('prop-smash.mp3'),
-      loadBuf('hydrant-spray.mp3'),
-      loadBuf('checkpoint.mp3'),
-      loadBuf('car-horn.mp3'),
-      loadBuf('air-horn.mp3'),
-      loadBuf('cable-car-bell.mp3'),
-      loadBuf('engine-start.mp3'),
-      loadBuf('jump-land.mp3'),
-    ]);
+    // Create music filter & skid/spray destinations immediately so cues attach as they stream in!
+    const mFlt = ctx.createBiquadFilter();
+    mFlt.type = 'lowpass';
+    mFlt.frequency.value = 14000;
+    mFlt.connect(master);
+    this.musicFilter = mFlt;
 
-    this.crashBuf = crashBuf;
-    this.crashShortBuf = crashShortBuf;
-    this.passByBuf = passByBuf;
-    this.exhaustPopBuf = exhaustPopBuf;
-    this.v8DownshiftBuf = v8DownshiftBuf;
-    this.gearShiftBuf = gearShiftBuf;
-    this.suspensionLandBuf = suspensionLandBuf;
-    this.nitroBuf = nitroBuf;
-    this.propSmashBuf = propSmashBuf;
-    this.hydrantSprayBuf = hydrantSprayBuf;
-    this.checkpointBuf = checkpointBuf;
-    this.carHornBuf = carHornBuf;
-    this.airHornBuf = airHornBuf;
-    this.cableCarBellBuf = cableCarBellBuf;
-    this.engineStartBuf = engineStartBuf;
-    this.jumpLandBuf = jumpLandBuf;
+    const skidDest = ctx.createGain();
+    skidDest.connect(master);
+    skidDest.connect(revSend);
 
-    // 1. Sample-exact gapless real recorded vehicle engine loops
-    const v8Idle = startLoop(v8IdleBuf, engineFilter, 0);
-    if (v8Idle) {
-      this.v8IdleSrc = v8Idle.src;
-      this.v8IdleGain = v8Idle.gain;
-    }
-    const v8Roar = startLoop(v8RoarBuf, engineFilter, 0);
-    if (v8Roar) {
-      this.v8RoarSrc = v8Roar.src;
-      this.v8RoarGain = v8Roar.gain;
-    }
-    const sc = startLoop(supercarBuf, engineFilter, 0);
-    if (sc) {
-      this.supercarSrc = sc.src;
-      this.supercarGain = sc.gain;
-    }
-    const bus = startLoop(busBuf, engineFilter, 0);
-    if (bus) {
-      this.busSrc = bus.src;
-      this.busGain = bus.gain;
-    }
+    const sprayDest = ctx.createGain();
+    sprayDest.connect(master);
+    sprayDest.connect(revSend);
 
-    // 2. Real recorded handbrake tire screech loop (routed to master + canyon reverb)
-    if (skidBuf) {
-      const skidDest = ctx.createGain();
-      skidDest.connect(master);
-      skidDest.connect(revSend);
-      const sk = startLoop(skidBuf, skidDest, 0, 0.08);
-      if (sk) {
-        this.skidSrc = sk.src;
-        this.skidGain = sk.gain;
-      }
-    }
-
-    // 2b. MMAudio 44.1 kHz wet rain-asphalt tire water spray seamless loop
-    if (wetTireSprayBuf) {
-      const sprayDest = ctx.createGain();
-      sprayDest.connect(master);
-      sprayDest.connect(revSend);
-      const sp = startLoop(wetTireSprayBuf, sprayDest, 0, 0);
-      if (sp) {
-        this.wetSpraySrc = sp.src;
-        this.wetSprayGain = sp.gain;
-      }
-    }
-
-    // 3. 48 kHz Vertex AI Lyria 2 1968 Bullitt OST stems (seamless 29.66s loops + equal-power mode crossfading)
-    if (lyriaBonnieBuf || lyriaPursuitBuf || lyriaCruiseBuf || lyriaShowroomBuf) {
-      const mFlt = ctx.createBiquadFilter();
-      mFlt.type = 'lowpass';
-      mFlt.frequency.value = 14000;
-      mFlt.connect(master);
-      this.musicFilter = mFlt;
-
-      const cueBuffers: Record<MusicCue, AudioBuffer | null> = {
-        showroom: lyriaShowroomBuf,
-        bonnie: lyriaBonnieBuf,
-        pursuit: lyriaPursuitBuf,
-        cruise: lyriaCruiseBuf,
-      };
-      for (const cue of MUSIC_CUES) {
-        const loop = startLoop(cueBuffers[cue], mFlt, 0, 0);
+    // Prioritized staggered decode queue (max 3 concurrent decodeAudioData tasks)
+    // Eliminates CPU stutter on click-to-start while bringing V8 engine, active music & crash online first!
+    const tasks: Array<() => Promise<void>> = [
+      // Priority 1: Core hero Mustang V8 engine, start, active music & crash/skid
+      async () => {
+        const loop = startLoop(await loadBuf('mustang-v8-idle.wav'), engineFilter, 0);
         if (loop) {
-          this.musicSources[cue] = loop.src;
-          this.musicGains[cue] = loop.gain;
+          this.v8IdleSrc = loop.src;
+          this.v8IdleGain = loop.gain;
         }
-      }
-    }
+      },
+      async () => {
+        const loop = startLoop(await loadBuf('mustang-v8-roar.wav'), engineFilter, 0);
+        if (loop) {
+          this.v8RoarSrc = loop.src;
+          this.v8RoarGain = loop.gain;
+        }
+      },
+      async () => {
+        this.engineStartBuf = await loadBuf('engine-start.mp3');
+      },
+      async () => {
+        const buf = await loadBufWithFallback('lyria-bullitt-chase.mp3', 'chase-music.mp3');
+        const loop = startLoop(buf, mFlt, 0, 0);
+        if (loop) {
+          this.musicSources.bonnie = loop.src;
+          this.musicGains.bonnie = loop.gain;
+        }
+      },
+      async () => {
+        const buf = await loadBufWithFallback('lyria-showroom.mp3', 'chase-music.mp3');
+        const loop = startLoop(buf, mFlt, 0, 0);
+        if (loop) {
+          this.musicSources.showroom = loop.src;
+          this.musicGains.showroom = loop.gain;
+        }
+      },
+      async () => {
+        this.crashBuf = await loadBuf('car-crash.mp3');
+      },
+      async () => {
+        this.crashShortBuf = await loadBuf('crash-short.mp3');
+      },
+      async () => {
+        const loop = startLoop(await loadBuf('handbrake-skid.mp3'), skidDest, 0, 0.08);
+        if (loop) {
+          this.skidSrc = loop.src;
+          this.skidGain = loop.gain;
+        }
+      },
+      // Priority 2: Remaining Lyria OST cues, secondary vehicle engines, MMAudio foley & spatial beds
+      async () => {
+        const buf = await loadBufWithFallback('lyria-heat-pursuit.mp3', 'chase-music-2.mp3');
+        const loop = startLoop(buf, mFlt, 0, 0);
+        if (loop) {
+          this.musicSources.pursuit = loop.src;
+          this.musicGains.pursuit = loop.gain;
+        }
+      },
+      async () => {
+        const buf = await loadBufWithFallback('lyria-golden-cruise.mp3', 'chase-music.mp3');
+        const loop = startLoop(buf, mFlt, 0, 0);
+        if (loop) {
+          this.musicSources.cruise = loop.src;
+          this.musicGains.cruise = loop.gain;
+        }
+      },
+      async () => {
+        this.gearShiftBuf = await loadBuf('gear_shift_clunk.mp3');
+      },
+      async () => {
+        this.v8DownshiftBuf = await loadBuf('v8_downshift_burble.mp3');
+      },
+      async () => {
+        const loop = startLoop(await loadBuf('wet_tire_spray.mp3'), sprayDest, 0, 0);
+        if (loop) {
+          this.wetSpraySrc = loop.src;
+          this.wetSprayGain = loop.gain;
+        }
+      },
+      async () => {
+        this.suspensionLandBuf = await loadBuf('suspension_creak_land.mp3');
+      },
+      async () => {
+        const loop = startLoop(await loadBuf('city-ambience.mp3'), master, 0, 0.25);
+        if (loop) {
+          this.ambienceGain = loop.gain;
+        }
+      },
+      async () => {
+        const loop = startLoop(await loadBuf('police-siren.mp3'), sirenPanner, 0, 0.08);
+        if (loop) {
+          this.sirenSrc = loop.src;
+          this.sirenGain = loop.gain;
+        }
+      },
+      async () => {
+        const loop = startLoop(await loadBuf('bay_foghorn_ambience.mp3'), master, 0, 0);
+        if (loop) {
+          this.bayFoghornGain = loop.gain;
+        }
+      },
+      async () => {
+        const loop = startLoop(await loadBuf('supercar-engine.wav'), engineFilter, 0);
+        if (loop) {
+          this.supercarSrc = loop.src;
+          this.supercarGain = loop.gain;
+        }
+      },
+      async () => {
+        const loop = startLoop(await loadBuf('bus-diesel.wav'), engineFilter, 0);
+        if (loop) {
+          this.busSrc = loop.src;
+          this.busGain = loop.gain;
+        }
+      },
+      // Priority 3: Secondary one-shot SFX
+      async () => {
+        this.nitroBuf = await loadBuf('nitro-boost.mp3');
+      },
+      async () => {
+        this.exhaustPopBuf = await loadBuf('exhaust-pop.mp3');
+      },
+      async () => {
+        this.jumpLandBuf = await loadBuf('jump-land.mp3');
+      },
+      async () => {
+        this.propSmashBuf = await loadBuf('prop-smash.mp3');
+      },
+      async () => {
+        this.hydrantSprayBuf = await loadBuf('hydrant-spray.mp3');
+      },
+      async () => {
+        this.checkpointBuf = await loadBuf('checkpoint.mp3');
+      },
+      async () => {
+        this.passByBuf = await loadBuf('passing-car.mp3');
+      },
+      async () => {
+        this.carHornBuf = await loadBuf('car-horn.mp3');
+      },
+      async () => {
+        this.airHornBuf = await loadBuf('air-horn.mp3');
+      },
+      async () => {
+        this.cableCarBellBuf = await loadBuf('cable-car-bell.mp3');
+      },
+    ];
 
-    // 4. Real recorded urban street traffic ambience bed + MMAudio SF Bay foghorn & breeze loop
-    if (ambienceBuf) {
-      const amb = startLoop(ambienceBuf, master, 0, 0.25);
-      if (amb) {
-        this.ambienceGain = amb.gain;
+    let nextIndex = 0;
+    const MAX_CONCURRENT_DECODES = 3;
+    const worker = async (): Promise<void> => {
+      while (nextIndex < tasks.length) {
+        const idx = nextIndex++;
+        await tasks[idx]();
       }
-    }
-    if (bayFoghornBuf) {
-      const fog = startLoop(bayFoghornBuf, master, 0, 0);
-      if (fog) {
-        this.bayFoghornGain = fog.gain;
-      }
-    }
-
-    // 5. Real recorded 3D HRTF Doppler police siren
-    if (sirenBuf) {
-      const sir = startLoop(sirenBuf, sirenPanner, 0, 0.08);
-      if (sir) {
-        this.sirenSrc = sir.src;
-        this.sirenGain = sir.gain;
-      }
-    }
+    };
+    await Promise.all(
+      Array.from({ length: Math.min(MAX_CONCURRENT_DECODES, tasks.length) }, () => worker())
+    );
   }
 
   public setVehicleProfile(profile: 'muscle' | 'bus' | 'supercar'): void {

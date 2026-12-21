@@ -18,17 +18,44 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-function heightCanvasToNormalTexture(
-  heightCanvas: HTMLCanvasElement,
+/**
+ * Pure typed-array heightfield rectangle writer (zero 2D canvas readbacks — immune to Brave Shields farbling!).
+ */
+function fillRectInHeight(
+  buf: Uint8Array,
+  w: number,
+  h: number,
+  x: number,
+  y: number,
+  rw: number,
+  rh: number,
+  val: number
+): void {
+  const x0 = Math.max(0, Math.floor(x));
+  const y0 = Math.max(0, Math.floor(y));
+  const x1 = Math.min(w, Math.ceil(x + rw));
+  const y1 = Math.min(h, Math.ceil(y + rh));
+  const clamped = val < 0 ? 0 : val > 255 ? 255 : val | 0;
+  for (let py = y0; py < y1; py++) {
+    const row = py * w;
+    for (let px = x0; px < x1; px++) {
+      buf[row + px] = clamped;
+    }
+  }
+}
+
+/**
+ * Converts an in-memory Uint8Array heightfield directly into a tangent-space normal map
+ * using `createImageData` + `putImageData` (zero 2D canvas readbacks!).
+ */
+function heightArrayToNormalTexture(
+  heightBuf: Uint8Array,
+  w: number,
+  h: number,
   strength: number,
   repeatX = 1,
   repeatY = 1
 ): THREE.CanvasTexture {
-  const w = heightCanvas.width;
-  const h = heightCanvas.height;
-  const ctx = heightCanvas.getContext('2d')!;
-  const src = ctx.getImageData(0, 0, w, h).data;
-
   const outCanvas = document.createElement('canvas');
   outCanvas.width = w;
   outCanvas.height = h;
@@ -45,14 +72,14 @@ function heightCanvasToNormalTexture(
       const xm = x === 0 ? w - 1 : x - 1;
       const xp = x === w - 1 ? 0 : x + 1;
 
-      const tl = src[(ym + xm) << 2] * inv255;
-      const t = src[(ym + x) << 2] * inv255;
-      const tr = src[(ym + xp) << 2] * inv255;
-      const l = src[(y0 + xm) << 2] * inv255;
-      const r = src[(y0 + xp) << 2] * inv255;
-      const bl = src[(yp + xm) << 2] * inv255;
-      const b = src[(yp + x) << 2] * inv255;
-      const br = src[(yp + xp) << 2] * inv255;
+      const tl = heightBuf[ym + xm] * inv255;
+      const t = heightBuf[ym + x] * inv255;
+      const tr = heightBuf[ym + xp] * inv255;
+      const l = heightBuf[y0 + xm] * inv255;
+      const r = heightBuf[y0 + xp] * inv255;
+      const bl = heightBuf[yp + xm] * inv255;
+      const b = heightBuf[yp + x] * inv255;
+      const br = heightBuf[yp + xp] * inv255;
 
       const dx = (tr + 2 * r + br - (tl + 2 * l + bl)) * strength;
       const dy = (bl + 2 * b + br - (tl + 2 * t + tr)) * strength;
@@ -75,6 +102,20 @@ function heightCanvasToNormalTexture(
   return tex;
 }
 
+function parseHexRGB(hex: string): [number, number, number] {
+  const clean = hex.startsWith('#') ? hex.slice(1) : hex;
+  if (clean.length === 3) {
+    return [
+      parseInt(clean[0] + clean[0], 16) || 128,
+      parseInt(clean[1] + clean[1], 16) || 128,
+      parseInt(clean[2] + clean[2], 16) || 128,
+    ];
+  }
+  const n = parseInt(clean.slice(0, 6), 16);
+  if (Number.isNaN(n)) return [128, 128, 128];
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
 function finalizeTexture(
   canvas: HTMLCanvasElement,
   isColor: boolean,
@@ -93,7 +134,7 @@ function finalizeTexture(
 }
 
 /**
- * Photorealistic San Francisco asphalt road PBR set:
+ * Photorealistic San Francisco asphalt road PBR set (zero 2D canvas readbacks!):
  * - Multi-scale mineral aggregate + subtle resurfaced asphalt patches
  * - Polished dark tire-track wheel ruts (lower roughness so sunlight glints down lanes!)
  * - Tar-sealed pavement cracks, weathered distressed double-yellow centerlines
@@ -113,22 +154,11 @@ export function createRoadTextureSet(): PBRTextureSet {
   rough.height = size;
   const rCtx = rough.getContext('2d')!;
 
-  const height = document.createElement('canvas');
-  height.width = size;
-  height.height = size;
-  const hCtx = height.getContext('2d')!;
+  const heightBuf = new Uint8Array(size * size);
 
-  ctx.fillStyle = '#31343a';
-  ctx.fillRect(0, 0, size, size);
-  rCtx.fillStyle = '#c8c8c8';
-  rCtx.fillRect(0, 0, size, size);
-  hCtx.fillStyle = '#808080';
-  hCtx.fillRect(0, 0, size, size);
-
-  // Fine mineral asphalt aggregate + realistic micro-contrast
-  const imgA = ctx.getImageData(0, 0, size, size);
-  const imgR = rCtx.getImageData(0, 0, size, size);
-  const imgH = hCtx.getImageData(0, 0, size, size);
+  // Fine mineral asphalt aggregate + realistic micro-contrast (pure typed-array writes, zero readbacks!)
+  const imgA = ctx.createImageData(size, size);
+  const imgR = rCtx.createImageData(size, size);
   for (let i = 0; i < size * size; i++) {
     const n = (rng() - 0.5) * 24;
     const speck = rng() > 0.94 ? 20 : rng() < 0.05 ? -14 : 0;
@@ -138,9 +168,7 @@ export function createRoadTextureSet(): PBRTextureSet {
     imgA.data[px + 2] = Math.max(27, Math.min(255, 57 + n + speck * 0.55));
     imgA.data[px + 3] = 255;
 
-    const hv = Math.max(0, Math.min(255, 128 + n * 2.2 + speck));
-    imgH.data[px] = imgH.data[px + 1] = imgH.data[px + 2] = hv;
-    imgH.data[px + 3] = 255;
+    heightBuf[i] = Math.max(0, Math.min(255, 128 + n * 2.2 + speck)) | 0;
 
     const rv = Math.max(90, Math.min(242, 198 + n * 1.2));
     imgR.data[px] = imgR.data[px + 1] = imgR.data[px + 2] = rv;
@@ -148,7 +176,6 @@ export function createRoadTextureSet(): PBRTextureSet {
   }
   ctx.putImageData(imgA, 0, 0);
   rCtx.putImageData(imgR, 0, 0);
-  hCtx.putImageData(imgH, 0, 0);
 
   // Subtle asphalt patching & resurfacing tonal blotches
   for (let p = 0; p < 10; p++) {
@@ -239,8 +266,7 @@ export function createRoadTextureSet(): PBRTextureSet {
     ctx.fillRect(x, 0, w, size);
     rCtx.fillStyle = '#383838';
     rCtx.fillRect(x, 0, w, size);
-    hCtx.fillStyle = '#404040';
-    hCtx.fillRect(x - 1, 0, w + 2, size);
+    fillRectInHeight(heightBuf, size, size, x - 1, 0, w + 2, size, 0x40);
   };
   drawSteelRail(size * 0.435, 1.8);
   drawSteelRail(size * 0.56, 1.8);
@@ -263,14 +289,14 @@ export function createRoadTextureSet(): PBRTextureSet {
 
   return {
     map: finalizeTexture(albedo, true),
-    normalMap: heightCanvasToNormalTexture(height, 0.34),
+    normalMap: heightArrayToNormalTexture(heightBuf, size, size, 0.34),
     roughnessMap: finalizeTexture(rough, false),
   };
 }
 
 /**
  * Generates a photorealistic San Francisco intersection with scuffed crosswalks,
- * stop limit bars, tire turn marks, and cast-iron manhole covers.
+ * stop limit bars, tire turn marks, and cast-iron manhole covers (zero 2D canvas readbacks!).
  */
 export function createIntersectionTextureSet(): PBRTextureSet {
   const size = 256;
@@ -285,34 +311,21 @@ export function createIntersectionTextureSet(): PBRTextureSet {
   rough.width = size;
   rough.height = size;
   const rCtx = rough.getContext('2d')!;
-
-  const height = document.createElement('canvas');
-  height.width = size;
-  height.height = size;
-  const hCtx = height.getContext('2d')!;
-
-  ctx.fillStyle = '#2f3238';
-  ctx.fillRect(0, 0, size, size);
   rCtx.fillStyle = '#c4c4c4';
   rCtx.fillRect(0, 0, size, size);
-  hCtx.fillStyle = '#808080';
-  hCtx.fillRect(0, 0, size, size);
 
-  const imgA = ctx.getImageData(0, 0, size, size);
-  const imgH = hCtx.getImageData(0, 0, size, size);
+  const heightBuf = new Uint8Array(size * size);
+  const imgA = ctx.createImageData(size, size);
   for (let i = 0; i < size * size; i++) {
     const n = (rng() - 0.5) * 22;
     const px = i * 4;
-    imgA.data[px] = 48 + n;
-    imgA.data[px + 1] = 50 + n;
-    imgA.data[px + 2] = 55 + n;
+    imgA.data[px] = Math.max(0, Math.min(255, 48 + n));
+    imgA.data[px + 1] = Math.max(0, Math.min(255, 50 + n));
+    imgA.data[px + 2] = Math.max(0, Math.min(255, 55 + n));
     imgA.data[px + 3] = 255;
-    const hv = Math.max(0, Math.min(255, 128 + n * 2.0));
-    imgH.data[px] = imgH.data[px + 1] = imgH.data[px + 2] = hv;
-    imgH.data[px + 3] = 255;
+    heightBuf[i] = Math.max(0, Math.min(255, 128 + n * 2.0)) | 0;
   }
   ctx.putImageData(imgA, 0, 0);
-  hCtx.putImageData(imgH, 0, 0);
 
   // Subtle curved tire-turn darkening arcs across the intersection
   ctx.strokeStyle = 'rgba(18, 20, 24, 0.25)';
@@ -354,13 +367,13 @@ export function createIntersectionTextureSet(): PBRTextureSet {
 
   return {
     map: finalizeTexture(albedo, true),
-    normalMap: heightCanvasToNormalTexture(height, 0.36),
+    normalMap: heightArrayToNormalTexture(heightBuf, size, size, 0.36),
     roughnessMap: finalizeTexture(rough, false),
   };
 }
 
 /**
- * Generates photorealistic San Francisco architectural facades with:
+ * Generates photorealistic San Francisco architectural facades (zero 2D canvas readbacks!):
  * - Ground-floor stone commercial storefront arcade & deep street-level contact AO
  * - Varied interior room depth, Venetian window blinds, sky reflection diagonal sheen
  * - Shadow-casting stone cornices, pilasters, mullions, brick mortar courses & sill staining
@@ -384,33 +397,30 @@ export function createBuildingTextureSet(
   rough.height = h;
   const rCtx = rough.getContext('2d')!;
 
-  const height = document.createElement('canvas');
-  height.width = w;
-  height.height = h;
-  const hCtx = height.getContext('2d')!;
-
   const emissive = document.createElement('canvas');
   emissive.width = w;
   emissive.height = h;
   const eCtx = emissive.getContext('2d')!;
 
-  ctx.fillStyle = baseHex;
-  ctx.fillRect(0, 0, w, h);
   rCtx.fillStyle = style === 'financial' ? '#626262' : '#c6c6c6';
   rCtx.fillRect(0, 0, w, h);
-  hCtx.fillStyle = '#909090';
-  hCtx.fillRect(0, 0, w, h);
   eCtx.fillStyle = '#000000';
   eCtx.fillRect(0, 0, w, h);
 
-  // Realistic stone/stucco/brick micro-grain noise
-  const baseImg = ctx.getImageData(0, 0, w, h);
+  const heightBuf = new Uint8Array(w * h);
+  heightBuf.fill(0x90);
+
+  // Realistic stone/stucco/brick micro-grain noise via createImageData (zero 2D canvas readbacks!)
+  const [baseR, baseG, baseB] = parseHexRGB(baseHex);
+  const baseImg = ctx.createImageData(w, h);
+  const grainAmp = style === 'financial' ? 10 : 18;
   for (let i = 0; i < w * h; i++) {
-    const n = (rng() - 0.5) * (style === 'financial' ? 10 : 18);
+    const n = (rng() - 0.5) * grainAmp;
     const px = i * 4;
-    baseImg.data[px] = Math.max(0, Math.min(255, baseImg.data[px] + n));
-    baseImg.data[px + 1] = Math.max(0, Math.min(255, baseImg.data[px + 1] + n));
-    baseImg.data[px + 2] = Math.max(0, Math.min(255, baseImg.data[px + 2] + n));
+    baseImg.data[px] = Math.max(0, Math.min(255, baseR + n));
+    baseImg.data[px + 1] = Math.max(0, Math.min(255, baseG + n));
+    baseImg.data[px + 2] = Math.max(0, Math.min(255, baseB + n));
+    baseImg.data[px + 3] = 255;
   }
   ctx.putImageData(baseImg, 0, 0);
 
@@ -448,8 +458,7 @@ export function createBuildingTextureSet(
     const px = c * cellW;
     ctx.fillStyle = style === 'financial' ? 'rgba(22, 27, 34, 0.45)' : 'rgba(255, 252, 245, 0.16)';
     ctx.fillRect(px - 1.5, 0, 3, h);
-    hCtx.fillStyle = '#c8c8c8';
-    hCtx.fillRect(px - 1.5, 0, 3, h);
+    fillRectInHeight(heightBuf, w, h, px - 1.5, 0, 3, h, 0xc8);
   }
 
   // Horizontal spandrel slabs & cast architectural cornice shadows
@@ -462,8 +471,7 @@ export function createBuildingTextureSet(
     shGrad.addColorStop(1, 'rgba(8, 10, 14, 0)');
     ctx.fillStyle = shGrad;
     ctx.fillRect(0, y + 3, w, 6);
-    hCtx.fillStyle = '#dedede';
-    hCtx.fillRect(0, y, w, 3);
+    fillRectInHeight(heightBuf, w, h, 0, y, w, 3, 0xde);
   }
 
   // Windows with realistic interior depth, blinds, reflections, and shadow-casting headers
@@ -480,8 +488,7 @@ export function createBuildingTextureSet(
       // Exterior stone/wood frame + top lintel shadow
       ctx.fillStyle = style === 'victorian' ? '#ece6da' : style === 'financial' ? '#1c222a' : '#3a3430';
       ctx.fillRect(wx - 2, wy - 2, ww + 4, wh + 4);
-      hCtx.fillStyle = '#d8d8d8';
-      hCtx.fillRect(wx - 2, wy - 2, ww + 4, wh + 4);
+      fillRectInHeight(heightBuf, w, h, wx - 2, wy - 2, ww + 4, wh + 4, 0xd8);
 
       // Deep dark recessed room interior
       const litRoll = rng();
@@ -522,8 +529,7 @@ export function createBuildingTextureSet(
       ctx.fillRect(wx, wy, ww, 4);
 
       // Recessed height & mirror-low roughness for glass panes
-      hCtx.fillStyle = '#303030';
-      hCtx.fillRect(wx, wy, ww, wh);
+      fillRectInHeight(heightBuf, w, h, wx, wy, ww, wh, 0x30);
       rCtx.fillStyle = '#141414';
       rCtx.fillRect(wx, wy, ww, wh);
 
@@ -561,14 +567,15 @@ export function createBuildingTextureSet(
 
   return {
     map: finalizeTexture(albedo, true),
-    normalMap: heightCanvasToNormalTexture(height, 1.4),
+    normalMap: heightArrayToNormalTexture(heightBuf, w, h, 1.4),
     roughnessMap: finalizeTexture(rough, false),
     emissiveMap: finalizeTexture(emissive, true),
   };
 }
 
 /**
- * Generates weathered San Francisco concrete sidewalk slabs with joints & subtle dirt staining.
+ * Generates weathered San Francisco concrete sidewalk slabs with joints & subtle dirt staining
+ * (zero 2D canvas readbacks!).
  */
 export function createSidewalkTextureSet(): PBRTextureSet {
   const size = 256;
@@ -583,26 +590,19 @@ export function createSidewalkTextureSet(): PBRTextureSet {
   rough.width = size;
   rough.height = size;
   const rCtx = rough.getContext('2d')!;
-
-  const height = document.createElement('canvas');
-  height.width = size;
-  height.height = size;
-  const hCtx = height.getContext('2d')!;
-
-  ctx.fillStyle = '#92969b';
-  ctx.fillRect(0, 0, size, size);
   rCtx.fillStyle = '#d4d4d4';
   rCtx.fillRect(0, 0, size, size);
-  hCtx.fillStyle = '#909090';
-  hCtx.fillRect(0, 0, size, size);
 
-  const imgA = ctx.getImageData(0, 0, size, size);
+  const heightBuf = new Uint8Array(size * size);
+  heightBuf.fill(0x90);
+
+  const imgA = ctx.createImageData(size, size);
   for (let i = 0; i < size * size; i++) {
     const n = (rng() - 0.5) * 22;
     const px = i * 4;
-    imgA.data[px] = 144 + n;
-    imgA.data[px + 1] = 146 + n;
-    imgA.data[px + 2] = 148 + n;
+    imgA.data[px] = Math.max(0, Math.min(255, 144 + n));
+    imgA.data[px + 1] = Math.max(0, Math.min(255, 146 + n));
+    imgA.data[px + 2] = Math.max(0, Math.min(255, 148 + n));
     imgA.data[px + 3] = 255;
   }
   ctx.putImageData(imgA, 0, 0);
@@ -619,11 +619,9 @@ export function createSidewalkTextureSet(): PBRTextureSet {
     ctx.fillRect(bx - br, by - br, br * 2, br * 2);
   }
 
-  // Crisp concrete expansion slab seams
+  // Crisp concrete expansion slab seams (albedo + pure typed-array heightfield)
   ctx.strokeStyle = 'rgba(46, 50, 56, 0.58)';
   ctx.lineWidth = 2.5;
-  hCtx.strokeStyle = '#303030';
-  hCtx.lineWidth = 3.5;
   for (let p = 0; p <= size; p += 64) {
     ctx.beginPath();
     ctx.moveTo(p, 0);
@@ -632,17 +630,13 @@ export function createSidewalkTextureSet(): PBRTextureSet {
     ctx.lineTo(size, p);
     ctx.stroke();
 
-    hCtx.beginPath();
-    hCtx.moveTo(p, 0);
-    hCtx.lineTo(p, size);
-    hCtx.moveTo(0, p);
-    hCtx.lineTo(size, p);
-    hCtx.stroke();
+    fillRectInHeight(heightBuf, size, size, p - 2, 0, 4, size, 0x30);
+    fillRectInHeight(heightBuf, size, size, 0, p - 2, size, 4, 0x30);
   }
 
   return {
     map: finalizeTexture(albedo, true, 1, 1),
-    normalMap: heightCanvasToNormalTexture(height, 0.9, 1, 1),
+    normalMap: heightArrayToNormalTexture(heightBuf, size, size, 0.9, 1, 1),
     roughnessMap: finalizeTexture(rough, false, 1, 1),
   };
 }
@@ -694,8 +688,11 @@ export function createTreeFoliageTexture(): THREE.CanvasTexture {
       const h = layer.hues[0] + rng() * (layer.hues[1] - layer.hues[0]);
       const s = layer.sat[0] + rng() * (layer.sat[1] - layer.sat[0]);
       // Subtle top-sunlight shading bias inside each foliage card
-      const sunBias = (cy - ly) / size * 9;
-      const l = Math.max(10, Math.min(48, layer.light[0] + rng() * (layer.light[1] - layer.light[0]) + sunBias));
+      const sunBias = ((cy - ly) / size) * 9;
+      const l = Math.max(
+        10,
+        Math.min(48, layer.light[0] + rng() * (layer.light[1] - layer.light[0]) + sunBias)
+      );
 
       ctx.save();
       ctx.translate(lx, ly);

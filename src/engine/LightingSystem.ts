@@ -89,6 +89,8 @@ export class LightingSystem {
   private lampCoords: THREE.Vector3[] = [];
   private pooledLamps: THREE.PointLight[] = [];
   private lampsAttached = false;
+  private attachedLampCount = 0;
+  private maxPracticalLamps: number;
   private lampBaseStrength = 0;
 
   // Reusable scratch objects (zero per-frame allocations)
@@ -115,6 +117,7 @@ export class LightingSystem {
     this.scene = scene;
     this.isSoftwareGPU = isSoftwareGPU;
     this.csmEnabled = !isSoftwareGPU;
+    this.maxPracticalLamps = isSoftwareGPU ? 0 : 10;
 
     // 1. Native r187 SunLight with 2-cascade CSM atlas (SunLightShadow + SunShadowNode)
     kelvinToColor(3800, this.tmpSunColor);
@@ -123,7 +126,7 @@ export class LightingSystem {
     this.sunLight.castShadow = !isSoftwareGPU;
     this.sunLight.shadow.mapSize.set(initialShadowSize, initialShadowSize);
     this.sunLight.shadow.camera.near = 0.5;
-    this.sunLight.shadow.camera.far = 220;
+    this.sunLight.shadow.camera.far = 150;
     this.sunLight.shadow.bias = -0.0005;
     this.sunLight.shadow.normalBias = 0.045;
     this.sunLight.shadow.radius = 2;
@@ -187,7 +190,7 @@ export class LightingSystem {
       }
     }
 
-    // Clustered dynamic practical streetlamps: 12 warm 2600K sodium-vapor lights on hardware GPUs, 0 on SwiftShader
+    // Clustered dynamic practical streetlamps: up to 12 warm 2600K sodium-vapor lights on hardware GPUs, 0 on SwiftShader
     const poolSize = isSoftwareGPU ? 0 : 12;
     const sodiumColor = kelvinToColor(2600);
     for (let i = 0; i < poolSize; i++) {
@@ -202,19 +205,30 @@ export class LightingSystem {
 
   private syncLampAttachment(active: boolean, strength: number): void {
     this.lampBaseStrength = active ? strength : 0;
+    const desiredCount = active ? this.maxPracticalLamps : 0;
     if (this.pooledLamps.length === 0) return;
-    if (active && !this.lampsAttached) {
-      for (const pt of this.pooledLamps) this.scene.add(pt);
-      this.lampsAttached = true;
-    } else if (!active && this.lampsAttached) {
-      for (const pt of this.pooledLamps) this.scene.remove(pt);
-      this.lampsAttached = false;
-    }
-    if (!active) {
-      for (const pt of this.pooledLamps) {
+
+    for (let i = 0; i < this.pooledLamps.length; i++) {
+      const pt = this.pooledLamps[i];
+      const shouldAttach = i < desiredCount;
+      if (shouldAttach && !pt.parent) {
+        this.scene.add(pt);
+      } else if (!shouldAttach && pt.parent) {
+        this.scene.remove(pt);
         pt.intensity = 0;
       }
     }
+    this.attachedLampCount = desiredCount;
+    this.lampsAttached = desiredCount > 0;
+  }
+
+  public setMaxPracticalLamps(count: number): void {
+    const clamped = this.isSoftwareGPU
+      ? 0
+      : Math.max(0, Math.min(this.pooledLamps.length, Math.floor(count)));
+    if (clamped === this.maxPracticalLamps) return;
+    this.maxPracticalLamps = clamped;
+    this.syncLampAttachment(this.lampBaseStrength > 0.01 && clamped > 0, this.lampBaseStrength);
   }
 
   /**
@@ -290,12 +304,22 @@ export class LightingSystem {
     this.sunGlareSprite.visible = this.lensflareEnabled && params.sunVisible;
   }
 
-  public setShadowQuality(mode: 'high' | 'med' | 'off'): void {
+  public setShadowQuality(
+    mode: 'high' | 'med' | 'off',
+    opts?: { mapSize?: number; maxFar?: number }
+  ): void {
     this.csmEnabled = mode !== 'off' && !this.isSoftwareGPU;
-    const size = mode === 'high' ? 2048 : 1024;
+    const size = opts?.mapSize ?? (mode === 'high' ? 1536 : 1024);
+    const farDist = opts?.maxFar ?? (mode === 'high' ? 150 : 115);
     this.sunLight.castShadow = this.csmEnabled;
-    if (this.csmEnabled && this.sunLight.shadow.mapSize.x !== size) {
-      this.sunLight.shadow.mapSize.set(size, size);
+    if (this.csmEnabled) {
+      if (this.sunLight.shadow.mapSize.x !== size) {
+        this.sunLight.shadow.mapSize.set(size, size);
+      }
+      if (this.sunLight.shadow.camera.far !== farDist) {
+        this.sunLight.shadow.camera.far = farDist;
+        this.sunLight.shadow.camera.updateProjectionMatrix();
+      }
     }
   }
 
@@ -333,9 +357,9 @@ export class LightingSystem {
       );
     }
 
-    const poolCount = this.pooledLamps.length;
+    const poolCount = this.attachedLampCount;
     if (this.lampsAttached && poolCount > 0 && this.lampBaseStrength > 0.01) {
-      // Zero-allocation top-K nearest lamp search (12 clustered sodium-vapor lights around player)
+      // Zero-allocation top-K nearest lamp search (up to maxPracticalLamps around player)
       for (let k = 0; k < poolCount; k++) {
         this.nearestIndices[k] = -1;
         this.nearestDistSq[k] = Infinity;
@@ -365,7 +389,7 @@ export class LightingSystem {
         const pt = this.pooledLamps[k];
         if (idx >= 0) {
           pt.position.copy(this.lampCoords[idx]);
-          // Smooth radial fade beyond 55m so entering/leaving the 12-light cluster never pops
+          // Smooth radial fade beyond 55m so entering/leaving the cluster never pops
           const dist = Math.sqrt(this.nearestDistSq[k]);
           const fade = THREE.MathUtils.clamp(1 - (dist - 55) / 40, 0, 1);
           pt.intensity = this.lampBaseStrength * fade;

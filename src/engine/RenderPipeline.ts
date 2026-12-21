@@ -17,7 +17,6 @@ import {
   normalView,
   output,
   pass,
-  pow,
   renderOutput,
   roughness,
   screenUV,
@@ -48,8 +47,110 @@ export type ShadowQuality = 'high' | 'med' | 'off';
 export type ColorGradePreset = 'standard' | 'bullitt68' | 'caligold' | 'baynoir';
 export type AAMode = 'smaa' | 'fxaa' | 'traa' | 'off';
 export type RendererBackend = 'webgpu' | 'webgl2';
+export type QualityTier = 'ultra' | 'high' | 'medium' | 'low';
+export type QualityPreset = 'auto' | QualityTier;
+
+export interface HardwareProfile {
+  tier: QualityTier;
+  gpuName: string;
+  isSoftwareGPU: boolean;
+  isMobile: boolean;
+  cores: number;
+  memoryGB: number;
+  rawDpr: number;
+}
+
+export interface TierSpec {
+  tier: QualityTier;
+  dprCap: number;
+  maxPixels: number;
+  renderScale: number;
+  shadows: ShadowQuality;
+  shadowMapSize: number;
+  shadowFar: number;
+  bloom: boolean;
+  ssrMode: 'rain-only' | 'off';
+  lensFx: boolean;
+  aaMode: AAMode;
+  maxLamps: number;
+  atmosphere: boolean;
+  cameraFar: number;
+  anisotropy: number;
+}
+
+export const TIER_SPECS: Record<QualityTier, TierSpec> = {
+  ultra: {
+    tier: 'ultra',
+    dprCap: 1.5,
+    maxPixels: 2_600_000,
+    renderScale: 1.0,
+    shadows: 'high',
+    shadowMapSize: 1536,
+    shadowFar: 150,
+    bloom: true,
+    ssrMode: 'rain-only',
+    lensFx: true,
+    aaMode: 'fxaa',
+    maxLamps: 10,
+    atmosphere: true,
+    cameraFar: 1400,
+    anisotropy: 8,
+  },
+  high: {
+    tier: 'high',
+    dprCap: 1.25,
+    maxPixels: 1_850_000,
+    renderScale: 1.0,
+    shadows: 'med',
+    shadowMapSize: 1024,
+    shadowFar: 115,
+    bloom: true,
+    ssrMode: 'off',
+    lensFx: false,
+    aaMode: 'fxaa',
+    maxLamps: 6,
+    atmosphere: true,
+    cameraFar: 1350,
+    anisotropy: 4,
+  },
+  medium: {
+    tier: 'medium',
+    dprCap: 1.0,
+    maxPixels: 1_250_000,
+    renderScale: 0.85,
+    shadows: 'med',
+    shadowMapSize: 1024,
+    shadowFar: 90,
+    bloom: false,
+    ssrMode: 'off',
+    lensFx: false,
+    aaMode: 'off',
+    maxLamps: 4,
+    atmosphere: false,
+    cameraFar: 1200,
+    anisotropy: 2,
+  },
+  low: {
+    tier: 'low',
+    dprCap: 1.0,
+    maxPixels: 780_000,
+    renderScale: 0.72,
+    shadows: 'off',
+    shadowMapSize: 1024,
+    shadowFar: 80,
+    bloom: false,
+    ssrMode: 'off',
+    lensFx: false,
+    aaMode: 'off',
+    maxLamps: 0,
+    atmosphere: false,
+    cameraFar: 950,
+    anisotropy: 1,
+  },
+};
 
 export interface GraphicsSettings {
+  qualityPreset?: QualityPreset;
   tod: TimeOfDay;
   weather: WeatherMode;
   fogDensity: number; // 0..100
@@ -68,7 +169,7 @@ export interface GraphicsSettings {
   giProbes: boolean;
   practicalLights: boolean;
   lensflare: boolean;
-  renderScale: number; // 0.7..1.0
+  renderScale: number; // 0.6..1.0
 }
 
 export interface FrameStats {
@@ -204,6 +305,128 @@ interface DisposableNode {
   dispose?: () => void;
 }
 
+function classifyHardwareTier(
+  rawGpuName: string,
+  isSoftwareGPU: boolean,
+  isMobile: boolean,
+  cores: number,
+  memoryGB: number
+): QualityTier {
+  if (isSoftwareGPU) return 'low';
+  const g = rawGpuName.toLowerCase();
+
+  // Explicit Ultra-class discrete GPUs and Apple Pro/Max/Ultra workstation silicon
+  if (
+    /rtx\s*[3-5]\d{3}|rx\s*[6-9]\d{3}|radeon\s*pro\s*w[6-7]|quadro\s*rtx\s*[5-8]|apple\s*m[2-5]\s*(pro|max|ultra)/i.test(
+      g
+    )
+  ) {
+    return 'ultra';
+  }
+
+  // Low-end integrated / legacy Intel HD/UHD / budget mobile GPUs
+  if (
+    /intel.*(hd|uhd)\s*(graphics)?\s*([2-6]\d{2}|4\d{3}|5\d{3})|intel.*hd\s*graphics\b|mali-t|mali-g[3-6]\d|adreno\s*[3-5]\d{2}|powervr|geforce\s*(gt|mx)\s*[1-9]\d{2}/i.test(
+      g
+    ) ||
+    (isMobile && memoryGB > 0 && memoryGB <= 4) ||
+    (cores > 0 && cores <= 2)
+  ) {
+    return 'low';
+  }
+
+  // High-tier: Apple M1/M2/M3/M4 base Silicon (Safari/Chrome often report "Apple M4" or "Apple GPU"),
+  // GTX 16xx / RTX 20xx, RX 5000, Radeon 780M/890M, Intel Arc
+  if (/apple\s*m[2-5]\b/i.test(g)) {
+    return 'high';
+  }
+  if (/apple\s*m1\b/i.test(g)) {
+    return memoryGB > 0 && memoryGB <= 8 ? 'medium' : 'high';
+  }
+  if (/apple\s*gpu\b/i.test(g)) {
+    if (isMobile) return 'medium';
+    return memoryGB > 0 && memoryGB <= 8 && cores <= 8 ? 'medium' : 'high';
+  }
+  if (
+    /rtx\s*20\d{2}|gtx\s*16\d{2}|rx\s*5\d{3}|radeon\s*(780m|880m|890m)|intel.*arc/i.test(g)
+  ) {
+    return 'high';
+  }
+
+  // Medium-tier: Intel Iris Xe / Iris Plus, GTX 9xx/10xx, AMD Vega, mid-range laptops
+  if (/iris|gtx\s*(9|10)\d{2}|vega\s*[6-9]|rx\s*[4-5]\d{2}|adreno\s*[6-8]\d{2}/i.test(g)) {
+    return 'medium';
+  }
+
+  // Heuristic fallback when browser masks GPU strings
+  if (isMobile) return 'medium';
+  if (cores >= 10 && memoryGB >= 16) return 'high';
+  return 'medium';
+}
+
+function cleanGpuDisplayName(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return 'Unknown GPU';
+
+  // ANGLE Vulkan: "ANGLE (Vendor, Vulkan 1.3.x (Actual Device Name (0x...)), driver)"
+  const vulkanMatch = trimmed.match(/Vulkan\s+[\d.]+\s*\(([^()]+)/i);
+  if (vulkanMatch && vulkanMatch[1].trim()) {
+    return vulkanMatch[1].trim();
+  }
+
+  // ANGLE Metal: "ANGLE (Apple, ANGLE Metal Renderer: Apple M4, Unspecified Version)"
+  const metalMatch = trimmed.match(/ANGLE\s+Metal\s+Renderer:\s*([^,)]+)/i);
+  if (metalMatch && metalMatch[1].trim()) {
+    return metalMatch[1].trim();
+  }
+
+  // Generic ANGLE (D3D11 / OpenGL): "ANGLE (Vendor, Renderer Direct3D11 ..., ...)"
+  const angleMatch = trimmed.match(/ANGLE\s*\([^,]*,\s*([^,]+)/i);
+  if (angleMatch && angleMatch[1].trim()) {
+    return angleMatch[1]
+      .replace(/\s*Direct3D\d*.*$/i, '')
+      .replace(/\s*\(0x[0-9a-f]+\)/gi, '')
+      .replace(/\)+$/, '')
+      .trim();
+  }
+
+  return trimmed.replace(/\s*\(0x[0-9a-f]+\)/gi, '').trim();
+}
+
+export function detectHardwareProfile(extraGpuName?: string): HardwareProfile {
+  let rawGpuStr = extraGpuName?.trim() || '';
+  if (!rawGpuStr) {
+    try {
+      const probe = document.createElement('canvas');
+      probe.width = 1;
+      probe.height = 1;
+      const gl = probe.getContext('webgl2') || probe.getContext('webgl');
+      if (gl) {
+        const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+        rawGpuStr = dbg
+          ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL))
+          : String(gl.getParameter(gl.RENDERER));
+        const lose = gl.getExtension('WEBGL_lose_context');
+        if (lose) lose.loseContext();
+      }
+    } catch {
+      rawGpuStr = 'Unknown GPU';
+    }
+  }
+  if (!rawGpuStr) rawGpuStr = 'Unknown GPU';
+
+  const gpuName = cleanGpuDisplayName(rawGpuStr);
+  // Always classify against the FULL raw string so Vulkan/ANGLE wrappers never hide SwiftShader or RTX/Apple GPU names!
+  const isSoftwareGPU = /swiftshader|llvmpipe|software|mesa offscreen|basic render/i.test(rawGpuStr);
+  const isMobile = /android|iphone|ipad|ipod|mobile/i.test(navigator.userAgent || '');
+  const cores = navigator.hardwareConcurrency || 4;
+  const memoryGB = (navigator as unknown as { deviceMemory?: number }).deviceMemory || 8;
+  const rawDpr = window.devicePixelRatio || 1;
+  const tier = classifyHardwareTier(rawGpuStr, isSoftwareGPU, isMobile, cores, memoryGB);
+
+  return { tier, gpuName, isSoftwareGPU, isMobile, cores, memoryGB, rawDpr };
+}
+
 export class RenderPipeline {
   public readonly renderer: THREE.WebGPURenderer;
   public readonly scene: THREE.Scene;
@@ -214,9 +437,12 @@ export class RenderPipeline {
   public readonly sunColor = new THREE.Color(0xffc88a);
   public readonly isSoftwareGPU: boolean;
 
+  public hardwareProfile: HardwareProfile;
+  public activeTier: QualityTier;
   public backend: RendererBackend = 'webgl2';
   public initialized = false;
 
+  private dprCap = 1.25;
   private postPipeline: THREE.RenderPipeline | null = null;
   private usePostPipeline = false;
   private postGraphKey = '';
@@ -238,10 +464,7 @@ export class RenderPipeline {
 
   private pmrem: THREE.PMREMGenerator | null = null;
   private envRT: THREE.RenderTarget | null = null;
-  private vehicleCubeRT: THREE.CubeRenderTarget | null = null;
-  private vehicleCubeCam: THREE.CubeCamera | null = null;
-  private probeFrameCounter = 0;
-  private lastProbePos = new THREE.Vector3(1e9, 1e9, 1e9);
+  private initialHdriPromise: Promise<void> | null = null;
 
   private stars: THREE.Points;
   private rainMesh: THREE.LineSegments;
@@ -249,7 +472,7 @@ export class RenderPipeline {
   private rainEnabled = false;
   private adaptedExposure = 0.9;
 
-  // Persistent tiny 64x36 2D canvas for zero-stall WebGPU/WebGL2 luminance QA telemetry
+  // Persistent tiny 64x36 2D canvas for on-demand QA luminance telemetry ONLY (never run in loop()!)
   private readonly lumCanvas: HTMLCanvasElement;
   private readonly lumCtx: CanvasRenderingContext2D | null;
   private lastLuminance: LuminanceMetrics = { meanLuminance: 0, pctClipped98: 0 };
@@ -261,6 +484,7 @@ export class RenderPipeline {
   private hdriRequestId = 0;
 
   public settings: GraphicsSettings = {
+    qualityPreset: 'auto',
     tod: 'golden',
     weather: 'clear',
     fogDensity: 28,
@@ -270,7 +494,7 @@ export class RenderPipeline {
     colorGrade: 'standard',
     bloom: false,
     gtao: false,
-    ssr: false,
+    ssr: undefined,
     dof: false,
     focalLengthMm: 28,
     lensFx: false,
@@ -285,28 +509,24 @@ export class RenderPipeline {
   private smoothedFrameMs = 16.6;
   private onEnvironmentChangedCallbacks: Array<(emissiveMult: number, wetness: number) => void> =
     [];
-
-  private static detectSoftwareGPU(): boolean {
-    try {
-      const probe = document.createElement('canvas');
-      probe.width = 1;
-      probe.height = 1;
-      const gl = probe.getContext('webgl2') || probe.getContext('webgl');
-      if (!gl) return false;
-      const dbg = gl.getExtension('WEBGL_debug_renderer_info');
-      const rendererStr = dbg
-        ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL))
-        : String(gl.getParameter(gl.RENDERER));
-      const lose = gl.getExtension('WEBGL_lose_context');
-      if (lose) lose.loseContext();
-      return /swiftshader|llvmpipe|software|mesa offscreen|basic render/i.test(rendererStr);
-    } catch {
-      return false;
-    }
-  }
+  private onTierChangedCallbacks: Array<(tier: QualityTier, spec: TierSpec) => void> = [];
 
   constructor(canvas: HTMLCanvasElement) {
-    this.isSoftwareGPU = RenderPipeline.detectSoftwareGPU();
+    this.hardwareProfile = detectHardwareProfile();
+    this.isSoftwareGPU = this.hardwareProfile.isSoftwareGPU;
+    this.activeTier = this.hardwareProfile.tier;
+
+    const spec = TIER_SPECS[this.activeTier];
+    this.dprCap = spec.dprCap;
+    this.settings.qualityPreset = 'auto';
+    this.settings.shadows = spec.shadows;
+    this.settings.renderScale = this.isSoftwareGPU ? 0.65 : spec.renderScale;
+    this.settings.bloom = spec.bloom;
+    this.settings.ssr = undefined; // Auto (rain-only on ultra, off on high/med/low)
+    this.settings.lensFx = spec.lensFx;
+    this.settings.gtao = false;
+    this.settings.dof = false;
+    this.settings.aaMode = spec.aaMode;
 
     this.renderer = new THREE.WebGPURenderer({
       canvas,
@@ -317,32 +537,12 @@ export class RenderPipeline {
     });
     this.renderer.info.autoReset = false;
 
-    if (this.isSoftwareGPU) {
-      // Safe fast path on software GPUs (headless Chrome SwiftShader) so frames never stall
-      this.settings.shadows = 'off';
-      this.settings.renderScale = 0.65;
-      this.settings.bloom = false;
-      this.settings.ssr = false;
-      this.settings.lensFx = false;
-      this.settings.gtao = false;
-      this.settings.dof = false;
-      this.settings.aaMode = 'off';
-    } else {
-      // Hardware GPU: r187 SunLight 2-cascade CSM, MRT selective bloom, half-res SSR, TSL filmic grade & AgX
-      this.settings.shadows = 'high';
-      this.settings.gtao = false;
-      this.settings.bloom = true;
-      this.settings.ssr = true;
-      this.settings.lensFx = true;
-      this.settings.aaMode = 'smaa';
-    }
-
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5) * this.settings.renderScale);
+    this.renderer.setPixelRatio(this.getEffectiveDpr());
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.AgXToneMapping;
     this.renderer.toneMappingExposure = this.settings.exposure;
-    this.renderer.shadowMap.enabled = !this.isSoftwareGPU;
+    this.renderer.shadowMap.enabled = spec.shadows !== 'off' && !this.isSoftwareGPU;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     this.scene = new THREE.Scene();
@@ -352,7 +552,7 @@ export class RenderPipeline {
       62,
       window.innerWidth / window.innerHeight,
       0.35,
-      1400
+      spec.cameraFar
     );
 
     // Physical Sky Atmosphere (Three.js r187 WebGPU/TSL SkyMesh)
@@ -368,8 +568,12 @@ export class RenderPipeline {
     this.scene.add(this.stars);
 
     // AAA r187 LightingSystem: SunLight 2-cascade CSM + Analytical SH GI + Pooled Lamps + Sun Glare
-    const initShadowSize = this.settings.shadows === 'high' ? 2048 : 1024;
-    this.lighting = new LightingSystem(this.scene, this.camera, initShadowSize, this.isSoftwareGPU);
+    this.lighting = new LightingSystem(this.scene, this.camera, spec.shadowMapSize, this.isSoftwareGPU);
+    this.lighting.setShadowQuality(spec.shadows, {
+      mapSize: spec.shadowMapSize,
+      maxFar: spec.shadowFar,
+    });
+    this.lighting.setMaxPracticalLamps(spec.maxLamps);
 
     // Rain particle system
     const { lines, positions } = this.createRainSystem();
@@ -378,30 +582,35 @@ export class RenderPipeline {
     this.rainMesh.visible = false;
     this.scene.add(this.rainMesh);
 
-    // Real-time dynamic SF skyscraper/sky reflection probe for hero vehicle paint & smoked glass (hardware GPUs only)
-    if (!this.isSoftwareGPU) {
-      this.vehicleCubeRT = new THREE.CubeRenderTarget(128, {
-        generateMipmaps: true,
-        minFilter: THREE.LinearMipmapLinearFilter,
-        type: THREE.HalfFloatType,
-      });
-      this.vehicleCubeCam = new THREE.CubeCamera(0.7, 360, this.vehicleCubeRT);
-      this.scene.add(this.vehicleCubeCam);
-    }
-
-    // Persistent 64x36 offscreen 2D canvas for zero-stall luminance/clipping metrics
+    // Persistent 64x36 offscreen 2D canvas for on-demand QA luminance telemetry ONLY
     this.lumCanvas = document.createElement('canvas');
     this.lumCanvas.width = LUM_SAMPLE_W;
     this.lumCanvas.height = LUM_SAMPLE_H;
     this.lumCtx = this.lumCanvas.getContext('2d', { willReadFrequently: true });
 
     window.addEventListener('resize', this.handleResize);
+    window.addEventListener('orientationchange', this.handleResize);
+    window.visualViewport?.addEventListener('resize', this.handleResize);
+  }
+
+  public getEffectiveDpr(): number {
+    const rawDpr = window.devicePixelRatio || 1;
+    const w = Math.max(1, window.innerWidth);
+    const h = Math.max(1, window.innerHeight);
+    const maxPixels = TIER_SPECS[this.activeTier].maxPixels;
+    const pixelBudgetDpr = Math.sqrt(maxPixels / (w * h));
+    const capped = Math.min(rawDpr, this.dprCap, pixelBudgetDpr);
+    return Number(Math.max(0.5, capped * this.settings.renderScale).toFixed(3));
+  }
+
+  public onTierChange(cb: (tier: QualityTier, spec: TierSpec) => void): void {
+    this.onTierChangedCallbacks.push(cb);
   }
 
   /**
-   * Initializes WebGPURenderer (with automatic WebGL2 fallback), wires KTX2/asset loaders,
-   * sets up PMREMGenerator + TSL RenderPipeline, and builds initial atmosphere/IBL.
-   * Must be awaited before starting the animation loop!
+   * Initializes WebGPURenderer (with automatic WebGL2 fallback), refines hardware profile via
+   * WebGPU adapter.info if available, wires KTX2/asset loaders, sets up PMREMGenerator + TSL
+   * RenderPipeline, and builds initial atmosphere/IBL.
    */
   public async init(): Promise<RendererBackend> {
     if (this.initialized) return this.backend;
@@ -411,8 +620,35 @@ export class RenderPipeline {
     const backendObj = this.renderer.backend as {
       isWebGPUBackend?: boolean;
       isWebGLBackend?: boolean;
+      device?: {
+        adapterInfo?: { vendor?: string; architecture?: string; device?: string; description?: string };
+      };
+      adapter?: {
+        info?: { vendor?: string; architecture?: string; device?: string; description?: string };
+      };
     };
     this.backend = backendObj?.isWebGPUBackend ? 'webgpu' : 'webgl2';
+
+    // Enrich hardware detection with WebGPU adapter.info (e.g. "Apple M4", "NVIDIA RTX 4080")
+    const info = backendObj?.device?.adapterInfo ?? backendObj?.adapter?.info;
+    if (info) {
+      const adapterLabel = [info.description, info.vendor, info.architecture, info.device]
+        .filter((s): s is string => Boolean(s && s.trim()))
+        .join(' ')
+        .trim();
+      if (adapterLabel) {
+        const refined = detectHardwareProfile(adapterLabel);
+        // Preserve software GPU detection if WebGL probe caught SwiftShader/llvmpipe
+        if (this.isSoftwareGPU) {
+          refined.isSoftwareGPU = true;
+          refined.tier = 'low';
+        }
+        this.hardwareProfile = refined;
+        if (this.settings.qualityPreset === 'auto') {
+          this.activeTier = refined.tier;
+        }
+      }
+    }
 
     initAssetLoaders(this.renderer);
 
@@ -422,8 +658,82 @@ export class RenderPipeline {
     this.postPipeline = new THREE.RenderPipeline(this.renderer);
     this.initialized = true;
 
-    this.applySettings(this.settings);
+    this.applyQualityTier(this.activeTier, this.settings.qualityPreset ?? 'auto');
     return this.backend;
+  }
+
+  /**
+   * Applies a hardware quality tier cleanly across DPR cap, render scale, CSM shadow size/range,
+   * MRT post-processing, practical lights, camera far plane, and notifies world/texture listeners.
+   */
+  public applyQualityTier(tier: QualityTier, presetMode: QualityPreset = tier): void {
+    this.activeTier = tier;
+    this.settings.qualityPreset = presetMode;
+    const spec = TIER_SPECS[tier];
+    this.dprCap = spec.dprCap;
+
+    if (this.camera.far !== spec.cameraFar) {
+      this.camera.far = spec.cameraFar;
+      this.camera.updateProjectionMatrix();
+    }
+
+    this.lighting.setMaxPracticalLamps(spec.maxLamps);
+    const shadowsEnabled = spec.shadows !== 'off' && !this.isSoftwareGPU;
+    this.renderer.shadowMap.enabled = shadowsEnabled;
+    this.lighting.setShadowQuality(spec.shadows, {
+      mapSize: spec.shadowMapSize,
+      maxFar: spec.shadowFar,
+    });
+
+    this.applySettings({
+      shadows: spec.shadows,
+      renderScale: this.isSoftwareGPU ? 0.65 : spec.renderScale,
+      bloom: spec.bloom,
+      ssr: undefined, // Reset to tier auto behavior (rain-only on ultra, off otherwise)
+      lensFx: spec.lensFx,
+      gtao: false,
+      dof: false,
+      aaMode: spec.aaMode,
+    });
+    this.handleResize();
+
+    for (const cb of this.onTierChangedCallbacks) {
+      cb(tier, spec);
+    }
+  }
+
+  /**
+   * Waits for the initial Poly Haven HDRI to finish loading (capped by timeoutMs so offline/slow
+   * networks never stall startup).
+   */
+  public async waitForInitialHDRI(timeoutMs = 3000): Promise<void> {
+    if (!this.initialHdriPromise) return;
+    await Promise.race([
+      this.initialHdriPromise,
+      new Promise<void>((resolve) => window.setTimeout(resolve, timeoutMs)),
+    ]);
+  }
+
+  /**
+   * Pre-warms WebGPU/Metal or WebGL2 shader pipelines behind the boot loading screen so
+   * first camera rotation / driving frames never hitch on PSO compilation.
+   */
+  public async prewarmShaders(): Promise<void> {
+    if (!this.initialized) return;
+    try {
+      const compiler = this.renderer as unknown as {
+        compileAsync?: (scene: THREE.Scene, camera: THREE.Camera) => Promise<void>;
+      };
+      if (typeof compiler.compileAsync === 'function') {
+        await compiler.compileAsync(this.scene, this.camera);
+      }
+    } catch {
+      // Safe fallback: warm-up renders below still trigger pipeline compilation
+    }
+    // 2 silent warm-up renders behind #boot-loader to warm MRT/shadow/render-target caches
+    this.render(16.6);
+    await new Promise<void>((r) => requestAnimationFrame(() => r()));
+    this.render(16.6);
   }
 
   private disposePostGraph(): void {
@@ -437,23 +747,26 @@ export class RenderPipeline {
     this.postGraphKey = '';
   }
 
+  private isSsrActive(): boolean {
+    if (this.isSoftwareGPU) return false;
+    if (typeof this.settings.ssr === 'boolean') return this.settings.ssr;
+    const spec = TIER_SPECS[this.activeTier];
+    return spec.ssrMode === 'rain-only' && this.settings.weather === 'rain';
+  }
+
   /**
    * Builds (or updates) the r187 TSL THREE.RenderPipeline post-processing node graph:
-   * - Single-pass MRT ({ output, emissive, normalView, metalrough [, velocity] })
-   * - Half-res GTAONode wired via builtinAOContext (darkens indirect lighting only)
-   * - Half-res SSRNode ({ reflectNonMetals: true }) for wet roads & glass
-   * - Selective half-res BloomNode on MRT `emissive` only (sky/sun NEVER whiteout)
-   * - Optional DepthOfFieldNode
-   * - TSL filmic color grading (standard / bullitt68 / caligold / baynoir), speed radial blur,
-   *   subtle chromatic aberration, vignette & fine film grain
-   * - TRAA / SMAA / FXAA + AgX tone mapping
+   * - Strict on-demand MRT: attaches `emissive` ONLY if bloom is enabled, and `normalView` +
+   *   `metalrough` ONLY if SSR is active (saving 2-3 full-screen RGBA16F render targets!).
+   * - When `needsPost === false` (medium/low tiers or MSAA direct), bypasses THREE.RenderPipeline
+   *   completely and renders straight to the native hardware MSAA canvas!
    */
   private rebuildPostGraph(): void {
     if (!this.initialized || !this.postPipeline) return;
 
     const useBloom = this.settings.bloom;
     const useGtao = this.settings.gtao;
-    const useSsr = Boolean(this.settings.ssr) && !this.isSoftwareGPU;
+    const useSsr = this.isSsrActive();
     const useDof = this.settings.dof;
     const useLens = this.settings.lensFx || this.settings.colorGrade !== 'standard';
     const aaMode = this.settings.aaMode;
@@ -479,17 +792,24 @@ export class RenderPipeline {
     const scenePass = pass(this.scene, this.camera);
     this.activePostNodes.push(scenePass);
 
-    // Single-pass MRT: output, emissive (selective bloom), normalView + metalrough (SSR)
-    const mrtTargets: Record<string, ReturnType<typeof vec2> | typeof output | typeof emissive | typeof normalView | typeof velocity> = {
-      output,
-      emissive,
-      normalView,
-      metalrough: vec2(metalness, roughness),
-    };
+    // Strict on-demand MRT: zero wasted full-screen render targets when features are off!
+    const mrtTargets: Record<
+      string,
+      ReturnType<typeof vec2> | typeof output | typeof emissive | typeof normalView | typeof velocity
+    > = { output };
+    if (useBloom) {
+      mrtTargets.emissive = emissive;
+    }
+    if (useSsr) {
+      mrtTargets.normalView = normalView;
+      mrtTargets.metalrough = vec2(metalness, roughness);
+    }
     if (aaMode === 'traa') {
       mrtTargets.velocity = velocity;
     }
-    scenePass.setMRT(mrt(mrtTargets));
+    if (Object.keys(mrtTargets).length > 1) {
+      scenePass.setMRT(mrt(mrtTargets));
+    }
 
     // Half-res GTAO wired via builtinAOContext so AO darkens indirect lighting only
     if (useGtao) {
@@ -512,7 +832,7 @@ export class RenderPipeline {
     const scenePassColor = scenePass.getTextureNode('output');
     let colorNode: THREE.Node<'vec4'> = scenePassColor;
 
-    // Half-res SSR for wet roads, puddles, car clearcoat & smoked glass
+    // Lightweight rain-focused SSR (0.35 scale, 26m range, 0.3 quality) — zero dry-weather cost!
     if (useSsr) {
       const scenePassDepth = scenePass.getTextureNode('depth');
       const scenePassNormal = scenePass.getTextureNode('normalView');
@@ -538,10 +858,10 @@ export class RenderPipeline {
           stochastic: false,
         }
       );
-      ssrPass.resolutionScale = 0.5;
-      ssrPass.maxDistance.value = 40;
+      ssrPass.resolutionScale = 0.35;
+      ssrPass.maxDistance.value = 26;
       ssrPass.thickness.value = 0.28;
-      ssrPass.quality.value = 0.45;
+      ssrPass.quality.value = 0.3;
       ssrPass.maxLuminance.value = 3.2;
       ssrPass.intensity.value = this.computeSsrIntensity();
 
@@ -772,6 +1092,18 @@ export class RenderPipeline {
   }
 
   public applySettings(partial: Partial<GraphicsSettings>): void {
+    // Handle top-level Quality Preset selection cleanly (with or without additional overrides)
+    if (partial.qualityPreset !== undefined) {
+      const targetTier: QualityTier =
+        partial.qualityPreset === 'auto' ? this.hardwareProfile.tier : partial.qualityPreset;
+      const { qualityPreset, ...rest } = partial;
+      this.applyQualityTier(targetTier, qualityPreset);
+      if (Object.keys(rest).length > 0) {
+        this.applySettings(rest);
+      }
+      return;
+    }
+
     const prevTod = this.settings.tod;
     const prevScale = this.settings.renderScale;
     const prevShadows = this.settings.shadows;
@@ -808,7 +1140,11 @@ export class RenderPipeline {
     if (partial.shadows !== undefined && partial.shadows !== prevShadows) {
       const enabled = this.settings.shadows !== 'off' && !this.isSoftwareGPU;
       this.renderer.shadowMap.enabled = enabled;
-      this.lighting.setShadowQuality(this.settings.shadows);
+      const spec = TIER_SPECS[this.activeTier];
+      this.lighting.setShadowQuality(this.settings.shadows, {
+        mapSize: this.settings.shadows === 'high' ? 1536 : 1024,
+        maxFar: this.settings.shadows === 'high' ? 150 : Math.min(spec.shadowFar, 115),
+      });
     }
 
     // Atmosphere, SkyMesh & Lighting
@@ -925,6 +1261,7 @@ export class RenderPipeline {
   /**
    * Builds an instant 2ms fallback IBL on Frame 0, then asynchronously upgrades both
    * scene.environment AND scene.background to a real 16-bit unclipped CC0 Poly Haven San Francisco HDRI.
+   * Zero live CubeCamera rendering -> 0.00ms/frame reflections!
    */
   private rebuildEnvironmentIBL(): void {
     if (!this.pmrem) return;
@@ -979,7 +1316,7 @@ export class RenderPipeline {
     eqTex.dispose();
 
     // 3. Stream real 16-bit unclipped Poly Haven San Francisco HDRI asynchronously
-    loadRealHDRITexture(tod)
+    const hdriPromise = loadRealHDRITexture(tod)
       .then((hdrTex) => {
         if (!this.pmrem) return;
         const compiledRT = this.pmrem.fromEquirectangular(hdrTex);
@@ -991,6 +1328,10 @@ export class RenderPipeline {
       .catch(() => {
         // Keep procedural fallback if offline
       });
+
+    if (!this.initialHdriPromise) {
+      this.initialHdriPromise = hdriPromise;
+    }
   }
 
   private applyRealHDRI(
@@ -1007,7 +1348,6 @@ export class RenderPipeline {
     this.scene.backgroundRotation.set(0, rotY, 0);
     this.scene.environmentRotation.set(0, rotY, 0);
     this.sky.visible = false;
-    this.lastProbePos.set(1e9, 1e9, 1e9);
   }
 
   public updateFocusTarget(
@@ -1015,55 +1355,10 @@ export class RenderPipeline {
     dt: number,
     speedNorm: number,
     impactAmount: number,
-    heroCarRoot?: THREE.Object3D,
+    _heroCarRoot?: THREE.Object3D,
     bvhInShadow = false
   ): void {
     this.lighting.update(dt, targetPos, this.sunDirection);
-
-    // Real-time dynamic CubeCamera reflection probe around hero vehicle (hardware GPUs only)
-    if (
-      this.initialized &&
-      !this.isSoftwareGPU &&
-      this.vehicleCubeCam &&
-      this.vehicleCubeRT &&
-      heroCarRoot
-    ) {
-      this.probeFrameCounter++;
-      const movedFar = this.lastProbePos.distanceToSquared(targetPos) > 12;
-      const shouldCapture =
-        this.probeFrameCounter <= 2 ||
-        (this.probeFrameCounter % 12 === 0 && (movedFar || speedNorm > 0.05));
-      if (shouldCapture) {
-        const prevShadow = this.renderer.shadowMap.enabled;
-        this.renderer.shadowMap.enabled = false;
-        heroCarRoot.visible = false;
-        this.vehicleCubeCam.position.set(targetPos.x, targetPos.y + 1.18, targetPos.z);
-        this.vehicleCubeCam.update(this.renderer, this.scene);
-        heroCarRoot.visible = true;
-        this.renderer.shadowMap.enabled = prevShadow;
-        this.lastProbePos.copy(targetPos);
-      }
-
-      // Bind live cubemap texture to hero car reflective materials (supports both MeshPhysicalMaterial & MeshPhysicalNodeMaterial)
-      const cubeTex = this.vehicleCubeRT.texture;
-      heroCarRoot.traverse((obj) => {
-        if (!(obj instanceof THREE.Mesh)) return;
-        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-        for (const m of mats) {
-          const mat = m as THREE.Material & {
-            isMeshPhysicalMaterial?: boolean;
-            envMap?: THREE.Texture | null;
-          };
-          if (
-            (mat.isMeshPhysicalMaterial || mat.userData?.useDynamicProbe) &&
-            mat.envMap !== cubeTex
-          ) {
-            mat.envMap = cubeTex;
-            mat.needsUpdate = true;
-          }
-        }
-      });
-    }
 
     // Physical Auto-Exposure / Eye Adaptation (EV100) driven by live BVH Sun-Ray Occlusion Query
     if (this.settings.autoExposure) {
@@ -1117,7 +1412,8 @@ export class RenderPipeline {
 
   /**
    * Samples mean Rec. 709 luminance and % of clipped highlights (>= 0.98) using a tiny
-   * 64x36 2D canvas draw of the renderer canvas — zero WebGL readPixels stall, works on WebGPU & WebGL2!
+   * 64x36 2D canvas draw of the renderer canvas — called ONLY on demand by QA getStats(),
+   * NEVER inside the live render loop (eliminating GPU->CPU swapchain readback stalls!).
    */
   public sampleLuminance(): LuminanceMetrics {
     const ctx = this.lumCtx;
@@ -1194,18 +1490,18 @@ export class RenderPipeline {
   private handleResize = (): void => {
     const w = window.innerWidth;
     const h = window.innerHeight;
-    const scale = this.settings.renderScale;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.lighting.updateFrustums();
 
-    const pr = Math.min(window.devicePixelRatio, 1.5) * scale;
-    this.renderer.setPixelRatio(pr);
+    this.renderer.setPixelRatio(this.getEffectiveDpr());
     this.renderer.setSize(w, h, false);
   };
 
   public dispose(): void {
     window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('orientationchange', this.handleResize);
+    window.visualViewport?.removeEventListener('resize', this.handleResize);
     this.disposePostGraph();
     this.postPipeline?.dispose();
     this.postPipeline = null;
@@ -1216,8 +1512,6 @@ export class RenderPipeline {
       entry.bgTex.dispose();
     }
     this.realHdriCache.clear();
-    this.vehicleCubeRT?.dispose();
-    this.vehicleCubeRT = null;
     this.pmrem?.dispose();
     this.pmrem = null;
     this.sky.geometry.dispose();

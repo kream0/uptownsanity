@@ -3,13 +3,20 @@ import * as THREE from 'three';
 import {
   FrameStats,
   GraphicsSettings,
+  QualityTier,
   RenderPipeline,
   RendererBackend,
+  TIER_SPECS,
 } from './engine/RenderPipeline';
+import {
+  getBootAssetProgress,
+  setTextureAnisotropy,
+  whenBootAssetsReady,
+} from './engine/RealAssetLoader';
 import { AudioEngine, MusicCue } from './engine/AudioEngine';
 import { WeatherShaderUniforms, enhanceRoadMaterialWithWeather } from './engine/WeatherMaterials';
 import { BVHPathTracer } from './engine/BVHPathTracer';
-import { buildSanFranciscoCity } from './world/CityBuilder';
+import { CityBuildResult, buildSanFranciscoCityAsync } from './world/CityBuilder';
 import { BayWater } from './world/Water';
 import { VolumetricAtmosphere } from './world/VolumetricAtmosphere';
 import { SanFranciscoLandmarks } from './world/SanFranciscoLandmarks';
@@ -30,6 +37,7 @@ import { ParticleSystem } from './vfx/ParticleSystem';
 import { CameraMode, GameFeelRig } from './vfx/GameFeel';
 import { Minimap } from './ui/Minimap';
 import { HUDController, MissionConfig } from './ui/HUDController';
+import { TouchControls } from './ui/TouchControls';
 
 type GameState = 'menu' | 'countdown' | 'playing' | 'cruise' | 'paused' | 'ended';
 type QAShotId = 'showroom' | 'chase' | 'intersection' | 'dusk_rain' | 'skyline';
@@ -44,6 +52,10 @@ interface QAStats {
   textures: number;
   meanLuminance: number;
   pctClipped98: number;
+  qualityTier: QualityTier;
+  gpuName: string;
+  dpr: number;
+  bootMs: number;
 }
 
 interface UptownQABridge {
@@ -52,27 +64,45 @@ interface UptownQABridge {
   setShot: (shot: QAShotId) => QAStats;
   clearShot: () => void;
   applySettings: (partial: Partial<GraphicsSettings>) => void;
+  setMobileUI: (forced: boolean | null) => void;
 }
+
+const nextFrame = (): Promise<void> =>
+  new Promise((resolve) => requestAnimationFrame(() => resolve()));
 
 class UptownSanityGame {
   private pipeline: RenderPipeline;
   private audio = new AudioEngine();
-  private water = new BayWater();
-  private atmosphere = new VolumetricAtmosphere();
-  private landmarks = new SanFranciscoLandmarks();
-  private props = new DestructiblePropsManager();
-  private pedestrians = new PedestrianManager();
-  private particles = new ParticleSystem();
+  private water!: BayWater;
+  private atmosphere!: VolumetricAtmosphere;
+  private landmarks!: SanFranciscoLandmarks;
+  private props!: DestructiblePropsManager;
+  private pedestrians!: PedestrianManager;
+  private particles!: ParticleSystem;
   private gameFeel = new GameFeelRig();
   private beacon = new CheckpointBeacon();
   private minimap: Minimap;
   private hud: HUDController;
+  private touchControls: TouchControls;
+  private qaMobileForced: boolean | null = null;
+  private readonly tmpInput: VehicleInput = {
+    throttle: 0,
+    steer: 0,
+    brake: false,
+    handbrake: false,
+    nitro: false,
+  };
 
-  private city = buildSanFranciscoCity();
-  private bvh = new BVHPathTracer(this.city.colliders);
+  private city!: CityBuildResult;
+  private bvh!: BVHPathTracer;
   private photoOverlayEl = document.getElementById('photo-overlay')!;
   private rtCanvasEl = document.getElementById('rt-preview-canvas') as HTMLCanvasElement;
   private photoBvhInfoEl = document.getElementById('photo-bvh-info')!;
+  private bootLoaderEl = document.getElementById('boot-loader');
+  private bootFillEl = document.getElementById('boot-progress-fill');
+  private bootPctEl = document.getElementById('boot-progress-pct');
+  private bootStageEl = document.getElementById('boot-stage');
+  private bootHwBadgeEl = document.getElementById('boot-hw-badge');
   private prePhotoState: GameState = 'playing';
 
   private wetness = 0;
@@ -118,11 +148,29 @@ class UptownSanityGame {
   private smokeAccum = 0;
   private skidAccum = 0;
   private frameCount = 0;
-  private slowFrameStreak = 0;
 
-  // Reusable scratch vectors (zero per-frame allocations)
+  // Boot & Closed-Loop 60+ FPS Auto-Governor state
+  private bootComplete = false;
+  private bootMs = 0;
+  private governorRung = 2;
+  private governorBaseRung = 2;
+  private govWindowMs = 0;
+  private govWindowFrames = 0;
+  private govLowStreak = 0;
+  private govFastStreak = 0;
+  private govLastAdjustMs = 0;
+
+  // Reusable scratch vectors (zero per-frame allocations inside stepSimulation/loop!)
   private readonly tmpSunQuery = new THREE.Vector3();
   private readonly tmpObjPos = new THREE.Vector3();
+  private readonly tmpRearL = new THREE.Vector3();
+  private readonly tmpRearR = new THREE.Vector3();
+  private readonly tmpBackDir = new THREE.Vector3();
+  private readonly tmpExhaust = new THREE.Vector3();
+  private readonly tmpHoodPos = new THREE.Vector3();
+  private readonly tmpSparkPos = new THREE.Vector3();
+  private readonly tmpToCop = new THREE.Vector3();
+  private readonly tmpRelVel = new THREE.Vector3();
 
   // Deterministic QA camera lock & telemetry state
   private qaCameraLock: {
@@ -148,23 +196,181 @@ class UptownSanityGame {
     this.pipeline = new RenderPipeline(canvas);
     this.minimap = new Minimap(document.getElementById('minimap-canvas') as HTMLCanvasElement);
 
-    // Assemble San Francisco World
-    this.pipeline.scene.add(this.city.group);
-    this.pipeline.scene.add(this.water.mesh);
-    if (!this.pipeline.isSoftwareGPU) {
-      this.pipeline.scene.add(this.atmosphere.group);
+    // Wire HUD & controls immediately (zero blocking world creation in constructor!)
+    this.hud = new HUDController({
+      onStartMission: (cfg) => this.startMission(cfg),
+      onStartCruise: (cfg) => this.startMission({ ...cfg, mode: 'cruise' }),
+      onRetry: () => this.startMission(this.activeConfig),
+      onBackMenu: () => this.returnToMenu(),
+      onPreviewVehicle: (preset) => {
+        if (!this.bootComplete) return;
+        this.spawnPlayer(preset);
+        this.player.reset(2 * BLOCK_STRIDE, 1 * BLOCK_STRIDE + 18, Math.PI);
+      },
+      onGraphicsChange: (partial) => {
+        this.pipeline.applySettings(partial);
+        this.hud.syncGraphicsControls(this.pipeline.settings, this.pipeline.activeTier);
+        if (partial.qualityPreset === 'auto') {
+          this.syncGovernorFromTier(this.pipeline.activeTier);
+        }
+      },
+      onCameraChange: (mode) => {
+        this.gameFeel.mode = mode;
+      },
+      onToggleAudio: () => {
+        this.audio.unlock();
+        this.audio.setMuted(!this.audio.muted);
+        return this.audio.muted;
+      },
+      onToggleMusic: () => {
+        this.audio.unlock();
+        this.audio.musicEnabled = !this.audio.musicEnabled;
+        return this.audio.musicEnabled;
+      },
+      onOpenPhotoMode: () => this.togglePhotoMode(),
+    });
+
+    const gameRoot = document.getElementById('game-root')!;
+    this.touchControls = new TouchControls(gameRoot, {
+      onCam: () => this.cycleCamera(),
+      onHorn: () => this.triggerHorn(),
+      onReset: () => this.resetCarPosition(),
+      onPause: () => this.togglePause(),
+      onFirstTouch: () => this.audio.unlock(),
+    });
+
+    this.bindPhotoModeUI();
+    this.bindKeyboard();
+    this.installQABridge();
+
+    (window as unknown as { __UPTOWN_PERF__: Record<string, number | boolean | string> }).__UPTOWN_PERF__ = {
+      isSoftwareGPU: this.pipeline.isSoftwareGPU,
+      backend: this.pipeline.backend,
+      qualityTier: this.pipeline.activeTier,
+      gpuName: this.pipeline.hardwareProfile.gpuName,
+      lastRenderMs: 0,
+      drawCalls: 0,
+      triangles: 0,
+      startMissionMs: 0,
+    };
+
+    window.addEventListener('beforeunload', this.handleUnload);
+  }
+
+  private syncTouchControls(): void {
+    const photoHidden = this.photoOverlayEl.classList.contains('hidden');
+    const liveDriving =
+      this.bootComplete &&
+      photoHidden &&
+      (this.state === 'playing' || this.state === 'cruise' || this.state === 'countdown');
+    const qaMobilePreview =
+      this.bootComplete &&
+      photoHidden &&
+      this.qaMobileForced === true &&
+      this.state !== 'menu' &&
+      this.state !== 'ended';
+    const active = liveDriving || qaMobilePreview;
+
+    this.touchControls.setDrivingActive(active);
+    if (!active) {
+      this.touchControls.resetInputs();
     }
+    const visibleNow = active && this.touchControls.isEnabled();
+    document.body.classList.toggle('mobile-controls-active', visibleNow);
+  }
+
+  private setBootProgress(pct: number, stage: string, hwBadge?: string): void {
+    const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+    if (this.bootFillEl) this.bootFillEl.style.width = `${clamped}%`;
+    if (this.bootPctEl) this.bootPctEl.textContent = `${clamped}%`;
+    if (this.bootStageEl) this.bootStageEl.textContent = stage;
+    if (hwBadge && this.bootHwBadgeEl) this.bootHwBadgeEl.textContent = hwBadge;
+  }
+
+  private syncGovernorFromTier(tier: QualityTier): void {
+    const rung = tier === 'ultra' ? 0 : tier === 'high' ? 2 : tier === 'medium' ? 4 : 5;
+    this.governorRung = rung;
+    this.governorBaseRung = rung;
+    this.govWindowMs = 0;
+    this.govWindowFrames = 0;
+    this.govLowStreak = 0;
+    this.govFastStreak = 0;
+  }
+
+  private applyWorldDetailForTier(tier: QualityTier): void {
+    const spec = TIER_SPECS[tier];
+    setTextureAnisotropy(spec.anisotropy);
+    if (this.city) {
+      this.city.setDetailTier(tier);
+    }
+    if (this.atmosphere) {
+      const wantAtmo = spec.atmosphere && !this.pipeline.isSoftwareGPU;
+      if (wantAtmo && !this.atmosphere.group.parent) {
+        this.pipeline.scene.add(this.atmosphere.group);
+      } else if (!wantAtmo && this.atmosphere.group.parent) {
+        this.pipeline.scene.remove(this.atmosphere.group);
+      }
+      this.atmosphere.group.visible = wantAtmo;
+    }
+  }
+
+  public async start(): Promise<void> {
+    const bootT0 = performance.now();
+    this.setBootProgress(6, 'INITIALIZING WEBGPU ENGINE...');
+    await nextFrame();
+
+    // 1. Initialize WebGPURenderer (auto WebGL2 fallback) + refine hardware tier
+    await this.pipeline.init();
+    const hw = this.pipeline.hardwareProfile;
+    const shortGpu = hw.gpuName.length > 26 ? `${hw.gpuName.slice(0, 26)}…` : hw.gpuName;
+    const hwBadge = `${this.pipeline.backend.toUpperCase()} · ${shortGpu} · ${this.pipeline.activeTier.toUpperCase()}`;
+    this.setBootProgress(15, 'BUILDING SAN FRANCISCO STREETS...', hwBadge);
+    setTextureAnisotropy(TIER_SPECS[this.pipeline.activeTier].anisotropy);
+    this.syncGovernorFromTier(this.pipeline.activeTier);
+
+    const perfObj = (window as unknown as { __UPTOWN_PERF__?: Record<string, number | boolean | string> }).__UPTOWN_PERF__;
+    if (perfObj) {
+      perfObj.backend = this.pipeline.backend;
+      perfObj.qualityTier = this.pipeline.activeTier;
+      perfObj.gpuName = hw.gpuName;
+    }
+    await nextFrame();
+
+    // 2. Non-blocking chunked city build (yields between roads, buildings, trees/lamps & street props)
+    this.city = await buildSanFranciscoCityAsync((pct, label) => {
+      this.setBootProgress(15 + pct * 0.35, label.toUpperCase());
+    });
+    this.pipeline.scene.add(this.city.group);
+    for (const roadMat of this.city.roadMaterials) {
+      enhanceRoadMaterialWithWeather(roadMat, this.weatherUniforms);
+    }
+
+    // 3. Assemble Bay Water, Atmosphere, Landmarks, Props, Pedestrians & Particles (chunked yields!)
+    this.setBootProgress(54, 'ASSEMBLING BAY WATER & LANDMARKS...');
+    await nextFrame();
+    this.water = new BayWater();
+    this.atmosphere = new VolumetricAtmosphere();
+    this.landmarks = new SanFranciscoLandmarks();
+    this.pipeline.scene.add(this.water.mesh);
     this.pipeline.scene.add(this.landmarks.group);
+
+    await nextFrame();
+    this.props = new DestructiblePropsManager();
+    this.pedestrians = new PedestrianManager();
+    this.particles = new ParticleSystem();
     this.pipeline.scene.add(this.props.group);
     this.pipeline.scene.add(this.pedestrians.group);
     this.pipeline.scene.add(this.particles.group);
     this.pipeline.scene.add(this.beacon.group);
     this.pipeline.scene.add(this.gameFeel.compassArrow);
 
-    // Wire dynamic weather TSL uniforms onto city road materials
-    for (const roadMat of this.city.roadMaterials) {
-      enhanceRoadMaterialWithWeather(roadMat, this.weatherUniforms);
-    }
+    // Sync world detail & texture anisotropy whenever quality tier changes
+    this.pipeline.onTierChange((tier) => {
+      this.applyWorldDetailForTier(tier);
+      this.hud.syncGraphicsControls(this.pipeline.settings, tier);
+      if (perfObj) perfObj.qualityTier = tier;
+    });
+    this.applyWorldDetailForTier(this.pipeline.activeTier);
 
     // Sync city emissive windows, streetlamps, neon signs, and wet road roughness when lighting/weather changes
     this.pipeline.onEnvironmentChange((emissiveMult, wetness) => {
@@ -207,77 +413,77 @@ class UptownSanityGame {
       }
     });
 
-    // Spawn vehicles
+    // 4. Build spatial BVH & spawn hero/rival/police/traffic vehicles (yielding between steps)
+    this.setBootProgress(62, 'INDEXING SPATIAL BVH...');
+    await nextFrame();
+    this.bvh = new BVHPathTracer(this.city.colliders);
+
+    this.setBootProgress(68, 'SPAWNING 1968 SF FLEET...');
+    await nextFrame();
     this.spawnPlayer('mustang');
     this.spawnTarget();
     this.spawnPolice();
     this.spawnTraffic();
 
-    // Wire HUD & controls
-    this.hud = new HUDController({
-      onStartMission: (cfg) => this.startMission(cfg),
-      onStartCruise: (cfg) => this.startMission({ ...cfg, mode: 'cruise' }),
-      onRetry: () => this.startMission(this.activeConfig),
-      onBackMenu: () => this.returnToMenu(),
-      onPreviewVehicle: (preset) => {
-        this.spawnPlayer(preset);
-        this.player.reset(2 * BLOCK_STRIDE, 1 * BLOCK_STRIDE + 18, Math.PI);
-      },
-      onGraphicsChange: (partial) => this.pipeline.applySettings(partial),
-      onCameraChange: (mode) => {
-        this.gameFeel.mode = mode;
-      },
-      onToggleAudio: () => {
-        this.audio.unlock();
-        this.audio.setMuted(!this.audio.muted);
-        return this.audio.muted;
-      },
-      onToggleMusic: () => {
-        this.audio.unlock();
-        this.audio.musicEnabled = !this.audio.musicEnabled;
-        return this.audio.musicEnabled;
-      },
-      onOpenPhotoMode: () => this.togglePhotoMode(),
+    // Apply current atmosphere/environment callbacks once all city/vehicle materials are attached
+    this.pipeline.applySettings({
+      tod: this.pipeline.settings.tod,
+      weather: this.pipeline.settings.weather,
     });
+    this.hud.syncGraphicsControls(this.pipeline.settings, this.pipeline.activeTier);
 
-    this.bindPhotoModeUI();
-    this.hud.syncGraphicsControls(this.pipeline.settings);
-    this.bindKeyboard();
-    this.returnToMenu();
-    this.installQABridge();
-
-    (window as unknown as { __UPTOWN_PERF__: Record<string, number | boolean | string> }).__UPTOWN_PERF__ = {
-      isSoftwareGPU: this.pipeline.isSoftwareGPU,
-      backend: this.pipeline.backend,
-      lastRenderMs: 0,
-      drawCalls: 0,
-      triangles: 0,
-      startMissionMs: 0,
-    };
-
-    window.addEventListener('beforeunload', this.handleUnload);
-  }
-
-  public async start(): Promise<void> {
-    await this.pipeline.init();
-    const perfObj = (window as unknown as { __UPTOWN_PERF__?: Record<string, number | boolean | string> }).__UPTOWN_PERF__;
-    if (perfObj) {
-      perfObj.backend = this.pipeline.backend;
+    // 5. Wait for initial HDRI + core boot GLBs/textures with smooth progress polling (6s cap)
+    this.setBootProgress(72, 'STREAMING PBR MODELS & HDRI SKY...');
+    let assetsDone = false;
+    const assetGate = Promise.all([
+      this.pipeline.waitForInitialHDRI(3500),
+      whenBootAssetsReady(6000),
+    ]).finally(() => {
+      assetsDone = true;
+    });
+    while (!assetsDone) {
+      const p = getBootAssetProgress();
+      const stagePct = 72 + p.ratio * 16;
+      const countText = p.total > 0 ? ` (${p.loaded}/${p.total})` : '';
+      this.setBootProgress(stagePct, `STREAMING PBR MODELS & HDRI SKY${countText}...`);
+      await nextFrame();
     }
-    this.hud.syncGraphicsControls(this.pipeline.settings);
+    await assetGate;
+
+    // 6. Position Showroom camera & pre-warm WebGPU/WebGL2 shaders behind #boot-loader
+    this.setBootProgress(92, 'PRE-WARMING SHADERS & PIPELINE...');
+    this.returnToMenu(false);
+    this.stepSimulation(0);
+    this.gameFeel.updateCamera(0.016, this.player, null, this.pipeline.camera, true);
+    await nextFrame();
+    await this.pipeline.prewarmShaders();
+
+    // 7. Reveal Showroom & smoothly cross-fade out #boot-loader (350ms)
+    this.bootMs = Math.round(performance.now() - bootT0);
+    this.setBootProgress(100, `READY · ${this.bootMs}MS`);
 
     if (this.pendingQAShot) {
       const shot = this.pendingQAShot;
       this.pendingQAShot = null;
       this.setQAShot(shot);
+    } else {
+      this.hud.showMenu();
     }
 
+    if (this.bootLoaderEl) {
+      this.bootLoaderEl.classList.add('fade-out');
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 360));
+      this.bootLoaderEl.classList.add('hidden');
+    }
+
+    this.bootComplete = true;
     this.timer.reset();
     this.loop();
   }
 
   private handleUnload = (): void => {
     window.removeEventListener('beforeunload', this.handleUnload);
+    this.touchControls.dispose();
     this.timer.dispose();
     this.pipeline.dispose();
   };
@@ -350,10 +556,12 @@ class UptownSanityGame {
     });
   }
 
-  private returnToMenu(): void {
+  private returnToMenu(revealUI = true): void {
     this.qaCameraLock = null;
     this.state = 'menu';
-    this.hud.showMenu();
+    if (revealUI) {
+      this.hud.showMenu();
+    }
     this.hud.setCountdown(null);
     this.beacon.hide();
     this.player.reset(2 * BLOCK_STRIDE, 1 * BLOCK_STRIDE + 18, Math.PI);
@@ -362,9 +570,11 @@ class UptownSanityGame {
     for (const c of this.cops) c.vehicle.visual.root.visible = false;
     this.audio.setMusicCue('showroom');
     this.audio.updateEngine(0, 0, 0, false);
+    this.syncTouchControls();
   }
 
   private startMission(cfg: MissionConfig): void {
+    if (!this.bootComplete) return;
     this.qaCameraLock = null;
     this.audio.unlock();
     this.activeConfig = { ...cfg };
@@ -440,9 +650,71 @@ class UptownSanityGame {
             : "The Heat Is On! Outrun both SFPD Interceptors and reach the Embarcadero Safehouse!";
       this.hud.showRadio(introLine, 5000);
     }
+    this.syncTouchControls();
+  }
+
+  private cycleCamera(): void {
+    const order: CameraMode[] = ['chase', 'hood', 'cinematic'];
+    const next = order[(order.indexOf(this.gameFeel.mode) + 1) % order.length];
+    this.gameFeel.mode = next;
+    this.hud.syncCameraSelector(next);
+    this.hud.showCallout(`CAM: ${next.toUpperCase()}`);
+  }
+
+  private triggerHorn(): void {
+    if (this.state === 'playing' || this.state === 'cruise') {
+      this.audio.unlock();
+      this.audio.playHorn();
+    }
+  }
+
+  private resetCarPosition(): void {
+    if (this.state === 'playing' || this.state === 'cruise') {
+      const rx = Math.round(this.player.pos.x / BLOCK_STRIDE) * BLOCK_STRIDE;
+      const rz = Math.round(this.player.pos.z / BLOCK_STRIDE) * BLOCK_STRIDE;
+      this.player.pos.set(rx, this.player.pos.y + 0.5, rz);
+      this.player.vel.set(0, 0, 0);
+      this.player.yawVel = 0;
+      this.hud.showCallout('CAR RESET');
+    }
+  }
+
+  private togglePause(): void {
+    if (this.state !== 'playing' && this.state !== 'cruise' && this.state !== 'paused') {
+      return;
+    }
+    if (!this.photoOverlayEl.classList.contains('hidden')) {
+      this.togglePhotoMode();
+      return;
+    }
+    if (this.state === 'paused') {
+      this.state = this.activeMode === 'cruise' ? 'cruise' : 'playing';
+      this.hud.hideResult();
+    } else {
+      this.state = 'paused';
+      this.audio.updateEngine(0, 0, 0, false);
+      this.hud.showResult({
+        victory: true,
+        badge: 'PAUSED',
+        title: 'CAMERAS ON HOLD',
+        description: 'Tap outside or press P / ESC to resume driving, or restart the run.',
+        elapsedSec: this.elapsedTime,
+        hits: this.totalHits,
+        peakImpactMph: this.peakImpactMph,
+        chassisPct: (this.player.hp / this.player.spec.maxHp) * 100,
+      });
+    }
+    this.syncTouchControls();
   }
 
   private bindKeyboard(): void {
+    // Allow tapping backdrop of PAUSED overlay on mobile to resume immediately
+    document.getElementById('result-overlay')?.addEventListener('click', (e) => {
+      if (e.target === e.currentTarget && this.state === 'paused') {
+        this.togglePause();
+      }
+    });
+
     // Unlock Showroom audio cleanly on first real pointer interaction inside the menu
     document.getElementById('menu-overlay')?.addEventListener(
       'pointerdown',
@@ -453,6 +725,7 @@ class UptownSanityGame {
     );
 
     window.addEventListener('keydown', (e) => {
+      if (!this.bootComplete) return;
       const code = e.code;
       this.keys.add(code);
 
@@ -492,45 +765,13 @@ class UptownSanityGame {
       } else if (code === 'KeyM') {
         this.hud.toggleMinimapExpanded();
       } else if (code === 'KeyC') {
-        const order: CameraMode[] = ['chase', 'hood', 'cinematic'];
-        const next = order[(order.indexOf(this.gameFeel.mode) + 1) % order.length];
-        this.gameFeel.mode = next;
-        this.hud.syncCameraSelector(next);
-        this.hud.showCallout(`CAM: ${next.toUpperCase()}`);
-      } else if (code === 'KeyH' && (this.state === 'playing' || this.state === 'cruise')) {
-        this.audio.playHorn();
-      } else if (code === 'KeyR' && (this.state === 'playing' || this.state === 'cruise')) {
-        const rx = Math.round(this.player.pos.x / BLOCK_STRIDE) * BLOCK_STRIDE;
-        const rz = Math.round(this.player.pos.z / BLOCK_STRIDE) * BLOCK_STRIDE;
-        this.player.pos.set(rx, this.player.pos.y + 0.5, rz);
-        this.player.vel.set(0, 0, 0);
-        this.player.yawVel = 0;
-        this.hud.showCallout('CAR RESET');
-      } else if (
-        (code === 'KeyP' || code === 'Escape') &&
-        (this.state === 'playing' || this.state === 'cruise' || this.state === 'paused')
-      ) {
-        if (!this.photoOverlayEl.classList.contains('hidden')) {
-          this.togglePhotoMode();
-          return;
-        }
-        if (this.state === 'paused') {
-          this.state = this.activeMode === 'cruise' ? 'cruise' : 'playing';
-          this.hud.hideResult();
-        } else {
-          this.state = 'paused';
-          this.audio.updateEngine(0, 0, 0, false);
-          this.hud.showResult({
-            victory: true,
-            badge: 'PAUSED',
-            title: 'CAMERAS ON HOLD',
-            description: 'Press P or ESC to resume driving, or restart the run.',
-            elapsedSec: this.elapsedTime,
-            hits: this.totalHits,
-            peakImpactMph: this.peakImpactMph,
-            chassisPct: (this.player.hp / this.player.spec.maxHp) * 100,
-          });
-        }
+        this.cycleCamera();
+      } else if (code === 'KeyH') {
+        this.triggerHorn();
+      } else if (code === 'KeyR') {
+        this.resetCarPosition();
+      } else if (code === 'KeyP' || code === 'Escape') {
+        this.togglePause();
       }
     });
 
@@ -546,8 +787,23 @@ class UptownSanityGame {
     const right = this.keys.has('KeyD') || this.keys.has('ArrowRight');
     let throttle = (up ? 1 : 0) - (down ? 1 : 0);
     let steer = (left ? 1 : 0) - (right ? 1 : 0);
+    let brake = false;
     let handbrake = this.keys.has('Space');
     let nitro = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+
+    // Merge multi-touch mobile controls (zero per-frame allocations!)
+    const touchIn = this.touchControls.getInput();
+    if (touchIn.brake) {
+      brake = true;
+      if (throttle === 0) throttle = touchIn.throttle;
+    } else if (touchIn.throttle !== 0 && throttle === 0) {
+      throttle = touchIn.throttle;
+    }
+    if (Math.abs(touchIn.steer) > Math.abs(steer)) {
+      steer = touchIn.steer;
+    }
+    if (touchIn.handbrake) handbrake = true;
+    if (touchIn.nitro) nitro = true;
 
     // Gamepad API support (triggers, left stick, A/B buttons)
     if (navigator.getGamepads) {
@@ -563,11 +819,17 @@ class UptownSanityGame {
       }
     }
 
-    return { throttle, steer, brake: false, handbrake, nitro };
+    this.tmpInput.throttle = throttle;
+    this.tmpInput.steer = steer;
+    this.tmpInput.brake = brake;
+    this.tmpInput.handbrake = handbrake;
+    this.tmpInput.nitro = nitro;
+    return this.tmpInput;
   }
 
   private finishMission(victory: boolean, badge: string, title: string, description: string): void {
     this.state = 'ended';
+    this.syncTouchControls();
     this.audio.updateEngine(0, 0, 0, false);
     if (victory) this.audio.playVictory();
     this.hud.showResult({
@@ -684,7 +946,8 @@ class UptownSanityGame {
         const jumpDist = Math.round(this.player.pos.distanceTo(this.airStartPos));
         if (jumpDist >= 16) {
           this.hud.showCallout(`BIG AIR! ${jumpDist}m JUMP!`);
-          this.particles.emitSparks(this.player.pos.clone().add(new THREE.Vector3(0, 0.2, 0)), 14, 0.8);
+          this.tmpSparkPos.set(this.player.pos.x, this.player.pos.y + 0.2, this.player.pos.z);
+          this.particles.emitSparks(this.tmpSparkPos, 14, 0.8);
         }
       }
     }
@@ -851,41 +1114,44 @@ class UptownSanityGame {
         const cz = Math.cos(this.player.yaw);
         const halfTrack = this.player.spec.width * 0.42;
         const back = this.player.spec.length * 0.32;
-        const rearL = new THREE.Vector3(
+        this.tmpRearL.set(
           this.player.pos.x - sx * back + cz * halfTrack,
           this.player.pos.y + 0.22,
           this.player.pos.z - cz * back - sx * halfTrack
         );
-        const rearR = new THREE.Vector3(
+        this.tmpRearR.set(
           this.player.pos.x - sx * back - cz * halfTrack,
           this.player.pos.y + 0.22,
           this.player.pos.z - cz * back + sx * halfTrack
         );
-        this.particles.emitTireSmoke(rearL, this.player.vel);
-        this.particles.emitTireSmoke(rearR, this.player.vel);
+        this.particles.emitTireSmoke(this.tmpRearL, this.player.vel);
+        this.particles.emitTireSmoke(this.tmpRearR, this.player.vel);
       }
       if (playerInput.nitro && this.player.nitro > 2 && playerInput.throttle > 0.1) {
         this.audio.playNitro();
-        const backDir = new THREE.Vector3(-Math.sin(this.player.yaw), 0, -Math.cos(this.player.yaw));
+        this.tmpBackDir.set(-Math.sin(this.player.yaw), 0, -Math.cos(this.player.yaw));
         const rX = Math.cos(this.player.yaw);
         const rZ = -Math.sin(this.player.yaw);
+        const tailLen = this.player.spec.length * 0.51;
         for (const side of [-0.46, 0.46]) {
-          const exhaust = this.player.pos
-            .clone()
-            .addScaledVector(backDir, this.player.spec.length * 0.51);
-          exhaust.x += rX * side;
-          exhaust.z += rZ * side;
-          exhaust.y += 0.3;
-          this.particles.emitNitroFlame(exhaust, backDir);
+          this.tmpExhaust
+            .copy(this.player.pos)
+            .addScaledVector(this.tmpBackDir, tailLen);
+          this.tmpExhaust.x += rX * side;
+          this.tmpExhaust.z += rZ * side;
+          this.tmpExhaust.y += 0.3;
+          this.particles.emitNitroFlame(this.tmpExhaust, this.tmpBackDir);
         }
       }
       for (const car of activeRamCars) {
         const hpRatio = car.hp / car.spec.maxHp;
         if (hpRatio < 0.75) {
-          const hoodPos = car.pos
-            .clone()
-            .add(new THREE.Vector3(Math.sin(car.yaw) * 1.4, 1.15, Math.cos(car.yaw) * 1.4));
-          this.particles.emitDamagePlume(hoodPos, hpRatio);
+          this.tmpHoodPos.set(
+            car.pos.x + Math.sin(car.yaw) * 1.4,
+            car.pos.y + 1.15,
+            car.pos.z + Math.cos(car.yaw) * 1.4
+          );
+          this.particles.emitDamagePlume(this.tmpHoodPos, hpRatio);
         }
         if (car === this.target && hpRatio < 0.55 && car.speedMps > 2 && Math.random() < 0.45) {
           this.particles.stampOilSlick(car.pos.x, car.pos.z);
@@ -931,8 +1197,8 @@ class UptownSanityGame {
           ? activeCops[0]
           : activeCops[1];
       sirenPos = nearest.pos;
-      const toCop = nearest.pos.clone().sub(this.player.pos).normalize();
-      sirenRelVel = this.player.vel.clone().sub(nearest.vel).dot(toCop);
+      this.tmpToCop.copy(nearest.pos).sub(this.player.pos).normalize();
+      sirenRelVel = this.tmpRelVel.copy(this.player.vel).sub(nearest.vel).dot(this.tmpToCop);
       chaseIntensity = THREE.MathUtils.clamp(1 - nearest.pos.distanceTo(this.player.pos) / 90, 0.4, 1.0);
     } else if (this.activeMode === 'blitz') {
       chaseIntensity = THREE.MathUtils.clamp(this.player.speedMps / 48, 0.35, 1.0);
@@ -1004,7 +1270,8 @@ class UptownSanityGame {
 
       if (this.activeMode === 'bonnie') {
         if (this.target.hp <= 0) {
-          this.particles.emitSparks(this.target.pos.clone().add(new THREE.Vector3(0, 1, 0)), 48, 1.6);
+          this.tmpSparkPos.set(this.target.pos.x, this.target.pos.y + 1, this.target.pos.z);
+          this.particles.emitSparks(this.tmpSparkPos, 48, 1.6);
           this.finishMission(
             true,
             'BONNIE & COLLIDE CLEARED',
@@ -1093,7 +1360,7 @@ class UptownSanityGame {
 
   private installQABridge(): void {
     const bridge: UptownQABridge = {
-      isReady: () => this.pipeline.initialized && this.frameCount > 0,
+      isReady: () => this.bootComplete && this.pipeline.initialized && this.frameCount > 0,
       getStats: () => this.getQAStats(),
       setShot: (shot: QAShotId) => this.setQAShot(shot),
       clearShot: () => {
@@ -1101,14 +1368,19 @@ class UptownSanityGame {
       },
       applySettings: (partial: Partial<GraphicsSettings>) => {
         this.pipeline.applySettings(partial);
-        this.hud.syncGraphicsControls(this.pipeline.settings);
+        this.hud.syncGraphicsControls(this.pipeline.settings, this.pipeline.activeTier);
+      },
+      setMobileUI: (forced: boolean | null) => {
+        this.qaMobileForced = forced;
+        this.touchControls.setForcedVisible(forced);
+        this.syncTouchControls();
       },
     };
     (window as unknown as { __UPTOWN_QA__: UptownQABridge }).__UPTOWN_QA__ = bridge;
   }
 
   private getQAStats(): QAStats {
-    if (this.pipeline.initialized) {
+    if (this.pipeline.initialized && this.bootComplete) {
       this.applyLockedQACamera();
       this.lastStats = this.pipeline.render(Math.max(1, this.lastStats.frameMs || 16.6));
     }
@@ -1124,11 +1396,15 @@ class UptownSanityGame {
       textures: mem.textures,
       meanLuminance: lum.meanLuminance,
       pctClipped98: lum.pctClipped98,
+      qualityTier: this.pipeline.activeTier,
+      gpuName: this.pipeline.hardwareProfile.gpuName,
+      dpr: this.pipeline.getEffectiveDpr(),
+      bootMs: this.bootMs,
     };
   }
 
   private setQAShot(shot: QAShotId): QAStats {
-    if (!this.pipeline.initialized) {
+    if (!this.pipeline.initialized || !this.player) {
       this.pendingQAShot = shot;
       return this.getQAStats();
     }
@@ -1253,7 +1529,8 @@ class UptownSanityGame {
       };
     }
 
-    this.hud.syncGraphicsControls(this.pipeline.settings);
+    this.hud.syncGraphicsControls(this.pipeline.settings, this.pipeline.activeTier);
+    this.syncTouchControls();
     this.applyLockedQACamera();
     this.stepSimulation(0);
 
@@ -1269,6 +1546,86 @@ class UptownSanityGame {
     );
 
     return this.getQAStats();
+  }
+
+  /**
+   * Closed-loop 60+ FPS dynamic quality governor rung ladder (active ONLY in 'auto' mode on hardware GPUs):
+   *   0: ultra (rain-only SSR, lensFx, FXAA, bloom, high shadows, scale 1.0)
+   *   1: SSR off
+   *   2: high (lensFx off, FXAA, bloom, med shadows, scale 1.0)
+   *   3: renderScale 0.85 (with high post)
+   *   4: medium (direct forward MSAA, bloom/FXAA off, med shadows, scale 0.85)
+   *   5: low (shadows off, scale 0.72, low city detail, 0 practical lamps)
+   */
+  private applyGovernorRung(rung: number): void {
+    if (rung <= 0) {
+      this.pipeline.applyQualityTier('ultra', 'auto');
+    } else if (rung === 1) {
+      this.pipeline.applySettings({ ssr: false });
+    } else if (rung === 2) {
+      this.pipeline.applyQualityTier('high', 'auto');
+    } else if (rung === 3) {
+      this.pipeline.applySettings({
+        ssr: false,
+        lensFx: false,
+        renderScale: 0.85,
+      });
+    } else if (rung === 4) {
+      this.pipeline.applyQualityTier('medium', 'auto');
+    } else {
+      this.pipeline.applyQualityTier('low', 'auto');
+    }
+    this.hud.syncGraphicsControls(this.pipeline.settings, this.pipeline.activeTier);
+  }
+
+  private updateAutoGovernor(rawDtMs: number): void {
+    if (
+      this.pipeline.isSoftwareGPU ||
+      this.qaCameraLock !== null ||
+      !this.bootComplete ||
+      (this.pipeline.settings.qualityPreset ?? 'auto') !== 'auto'
+    ) {
+      return;
+    }
+    // Ignore tab-switch / background pauses (>500ms)
+    if (rawDtMs <= 0 || rawDtMs > 500) return;
+
+    this.govWindowMs += rawDtMs;
+    this.govWindowFrames++;
+    if (this.govWindowMs < 1500) return;
+
+    const avgFrameMs = this.govWindowMs / Math.max(1, this.govWindowFrames);
+    const windowFps = 1000 / Math.max(1, avgFrameMs);
+    this.govWindowMs = 0;
+    this.govWindowFrames = 0;
+
+    const nowMs = performance.now();
+    if (windowFps < 52) {
+      this.govLowStreak++;
+      this.govFastStreak = 0;
+      if (this.govLowStreak >= 2 && nowMs - this.govLastAdjustMs >= 4000 && this.governorRung < 5) {
+        this.govLowStreak = 0;
+        this.govLastAdjustMs = nowMs;
+        this.governorRung++;
+        this.applyGovernorRung(this.governorRung);
+      }
+    } else if (avgFrameMs < 11.5) {
+      this.govFastStreak++;
+      this.govLowStreak = 0;
+      if (
+        this.govFastStreak >= 4 &&
+        nowMs - this.govLastAdjustMs >= 6000 &&
+        this.governorRung > this.governorBaseRung
+      ) {
+        this.govFastStreak = 0;
+        this.govLastAdjustMs = nowMs;
+        this.governorRung--;
+        this.applyGovernorRung(this.governorRung);
+      }
+    } else {
+      this.govLowStreak = 0;
+      this.govFastStreak = 0;
+    }
   }
 
   private loop = (): void => {
@@ -1311,43 +1668,17 @@ class UptownSanityGame {
     this.lastStats = stats;
     this.frameCount++;
 
-    // Sample luminance periodically (every 20 frames) for live telemetry without overhead
-    if (this.frameCount === 1 || this.frameCount % 20 === 0) {
-      this.pipeline.sampleLuminance();
-    }
-
     const perfObj = (window as unknown as { __UPTOWN_PERF__?: Record<string, number | boolean | string> }).__UPTOWN_PERF__;
     if (perfObj) {
       perfObj.backend = this.pipeline.backend;
+      perfObj.qualityTier = this.pipeline.activeTier;
       perfObj.lastRenderMs = Math.round(renderMs * 10) / 10;
       perfObj.drawCalls = stats.drawCalls;
       perfObj.triangles = stats.triangles;
     }
 
-    // Adaptive Frame Budget Protection: only step down if 4 consecutive post-warmup frames exceed 220ms
-    if (this.frameCount > 6 && renderMs > 220) {
-      this.slowFrameStreak++;
-      if (
-        this.slowFrameStreak >= 4 &&
-        (this.pipeline.settings.bloom ||
-          this.pipeline.settings.ssr ||
-          this.pipeline.settings.shadows !== 'off' ||
-          this.pipeline.settings.renderScale > 0.65)
-      ) {
-        this.slowFrameStreak = 0;
-        this.pipeline.applySettings({
-          bloom: false,
-          ssr: false,
-          lensFx: false,
-          aaMode: 'off',
-          shadows: 'off',
-          renderScale: 0.6,
-        });
-        this.hud.syncGraphicsControls(this.pipeline.settings);
-      }
-    } else if (renderMs < 120) {
-      this.slowFrameStreak = 0;
-    }
+    // Closed-loop 60+ FPS dynamic Auto-Governor (zero GPU readbacks, smooth 1.5s windows!)
+    this.updateAutoGovernor(rawDtMs);
 
     if (this.state !== 'menu') {
       const cpMapPos =
@@ -1406,7 +1737,8 @@ class UptownSanityGame {
       });
     }
 
-    if (this.pipeline.isSoftwareGPU || renderMs > 120) {
+    // Throttle ONLY on software GPUs (SwiftShader); hardware GPUs run full uncapped rAF!
+    if (this.pipeline.isSoftwareGPU) {
       window.setTimeout(() => requestAnimationFrame(this.loop), 140);
     } else {
       requestAnimationFrame(this.loop);
@@ -1444,6 +1776,7 @@ class UptownSanityGame {
         this.runBVHPathTrace();
       }
     }
+    this.syncTouchControls();
   }
 
   private runBVHPathTrace(): void {
@@ -1487,10 +1820,9 @@ class UptownSanityGame {
 
 const _studioParam = new URLSearchParams(window.location.search).get('studio');
 if (_studioParam) {
+  document.getElementById('boot-loader')?.classList.add('hidden');
   import('./engine/StudioMode').then(({ launchModelStudio }) => void launchModelStudio(_studioParam));
 } else {
-  window.setTimeout(() => {
-    const game = new UptownSanityGame();
-    void game.start();
-  }, 0);
+  const game = new UptownSanityGame();
+  void game.start();
 }
