@@ -614,6 +614,10 @@ class UptownSanityGame {
 
     if (this.state === 'menu' || this.state === 'paused') {
       this.particles.update(dt);
+      const bayProx = Math.max(
+        THREE.MathUtils.clamp((this.player.pos.x - 140) / 135, 0, 1),
+        this.pipeline.settings.weather === 'foggy' ? 0.55 : 0
+      );
       this.audio.updateSpatialAndMusic(
         dt,
         this.player.pos,
@@ -623,7 +627,8 @@ class UptownSanityGame {
         false,
         undefined,
         0,
-        this.state === 'menu'
+        this.state === 'menu',
+        bayProx
       );
       return;
     }
@@ -933,11 +938,19 @@ class UptownSanityGame {
       chaseIntensity = THREE.MathUtils.clamp(this.player.speedMps / 48, 0.35, 1.0);
     }
 
+    const bayProximity = Math.max(
+      THREE.MathUtils.clamp((this.player.pos.x - 140) / 135, 0, 1),
+      this.pipeline.settings.weather === 'foggy' ? 0.55 : 0
+    );
+
     this.audio.updateEngine(
       this.player.rpm,
       playerInput.throttle,
       this.player.slipAmount,
-      this.state === 'playing' || this.state === 'cruise'
+      this.state === 'playing' || this.state === 'cruise',
+      this.player.gear,
+      this.wetness,
+      this.player.grounded ? this.player.speedMps : 0
     );
     this.audio.updateSpatialAndMusic(
       dt,
@@ -947,7 +960,9 @@ class UptownSanityGame {
       chaseIntensity,
       this.state === 'playing' || this.state === 'cruise',
       sirenPos,
-      sirenRelVel
+      sirenRelVel,
+      false,
+      bayProximity
     );
 
     // Mode Win / Fail Rules

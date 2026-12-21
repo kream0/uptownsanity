@@ -1423,7 +1423,7 @@ function pickGlbForPreset(preset: VehiclePresetId): string {
     case 'panoz':
       return 'grand_tourer.glb';
     case 'interceptor':
-      return 'police_sedan.glb';
+      return 'sfpd_cruiser_68.glb';
     case 'cab':
       return 'taxi_sedan.glb';
     case 'bus':
@@ -1521,7 +1521,9 @@ function upgradeVehicleWithSculptedGLB(
 ): void {
   const filename = pickGlbForPreset(preset);
   const isMultiPartHero = filename === 'hero_mustang_68.glb' || filename === 'rival_charger_68.glb';
+  const isSfpdCruiser = filename === 'sfpd_cruiser_68.glb';
   const preserveLivery =
+    filename === 'sfpd_cruiser_68.glb' ||
     filename === 'police_sedan.glb' ||
     filename === 'taxi_sedan.glb' ||
     filename === 'city_bus.glb' ||
@@ -1743,6 +1745,57 @@ function upgradeVehicleWithSculptedGLB(
             }
           }
 
+          // Dedicated 1968 SFPD Patrol Cruiser material routing (preserves 1024px WebP black-and-white PBR livery + matte black steelies + chrome dog-dish hubcaps!)
+          if (isSfpdCruiser) {
+            if (mName === 'sfpd_livery_pbr' && m.map) {
+              m.map.colorSpace = THREE.SRGBColorSpace;
+              const cloned = m.clone();
+              cloned.roughness = Math.min(cloned.roughness ?? 0.48, 0.34);
+              cloned.metalness = Math.max(cloned.metalness ?? 0.14, 0.22);
+              cloned.envMapIntensity = 1.35;
+              cloned.userData.useDynamicProbe = true;
+              matCache.set(rawMat, cloned);
+              return cloned;
+            }
+            if (mName === 'wheelwell_dark') {
+              const wl = new THREE.MeshStandardMaterial({
+                color: 0x0e1014,
+                roughness: 0.94,
+                metalness: 0.02,
+              });
+              matCache.set(rawMat, wl);
+              return wl;
+            }
+            if (mName === 'tire_rubber') {
+              const tr = new THREE.MeshStandardMaterial({
+                color: 0x1e2024,
+                roughness: 0.88,
+                metalness: 0.0,
+              });
+              matCache.set(rawMat, tr);
+              return tr;
+            }
+            if (mName === 'rim_black_steel') {
+              const rs = new THREE.MeshStandardMaterial({
+                color: 0x16191e,
+                roughness: 0.54,
+                metalness: 0.28,
+              });
+              matCache.set(rawMat, rs);
+              return rs;
+            }
+            if (mName === 'chrome_dog_dish') {
+              const cd = new THREE.MeshStandardMaterial({
+                color: 0xd8e0e8,
+                roughness: 0.08,
+                metalness: 0.95,
+                envMapIntensity: 1.65,
+              });
+              matCache.set(rawMat, cd);
+              return cd;
+            }
+          }
+
           // Textured vehicles (SFPD, Taxi, Muni Bus, Fancy Sedan, Muscle Coupe): preserve baked livery + boost clearcoat sheen
           if (m.map) {
             m.map.colorSpace = THREE.SRGBColorSpace;
@@ -1907,6 +1960,37 @@ function upgradeVehicleWithSculptedGLB(
           halos.push(halo);
         }
         built.brakeHalos = halos;
+      } else if (isSfpdCruiser) {
+        // 1968 SFPD Patrol Cruiser: reactive alternating red/blue roof gum-ball flash + flush SFPD plate + reactive brake lights!
+        if (built.sirenRed && built.sirenBlue) {
+          const redDome = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), built.sirenRed);
+          redDome.position.set(0.007, 1.735, -0.042);
+          const blueFlash = new THREE.Mesh(new THREE.SphereGeometry(0.085, 8, 6), built.sirenBlue);
+          blueFlash.position.set(0.007, 1.755, -0.042);
+          wrapper.add(redDome, blueFlash);
+        }
+
+        const sfpdPlate = new THREE.Mesh(
+          new THREE.PlaneGeometry(0.3, 0.12),
+          new THREE.MeshStandardMaterial({
+            map: createLicensePlateTexture('SFPD 68'),
+            roughness: 0.36,
+            metalness: 0.22,
+          })
+        );
+        sfpdPlate.position.set(0, 0.442, -2.432);
+        sfpdPlate.rotation.y = Math.PI;
+        wrapper.add(sfpdPlate);
+
+        const tlParts: THREE.BufferGeometry[] = [];
+        for (const sx of [-0.654, 0.654]) {
+          const tl = new THREE.BoxGeometry(0.24, 0.09, 0.03);
+          tl.translate(sx, 0.654, -2.403);
+          tlParts.push(tl);
+        }
+        const mergedTl = mergeGeometries(tlParts, false);
+        tlParts.forEach((g) => g.dispose());
+        if (mergedTl) wrapper.add(new THREE.Mesh(mergedTl, brakeLightMat));
       }
     })
     .catch(() => {
@@ -1926,7 +2010,11 @@ function bindSculptedGLBWheels(
   model.traverse((obj) => {
     const n = obj.name || '';
     const nl = n.toLowerCase();
-    if (filename === 'hero_mustang_68.glb' || filename === 'rival_charger_68.glb') {
+    if (
+      filename === 'hero_mustang_68.glb' ||
+      filename === 'rival_charger_68.glb' ||
+      filename === 'sfpd_cruiser_68.glb'
+    ) {
       if (nl === 'wheel_fl' || nl === 'wheel_fr' || nl === 'wheel_rl' || nl === 'wheel_rr') {
         wheelSet.add(obj);
       }

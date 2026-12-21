@@ -61,15 +61,21 @@ export class AudioEngine {
   };
   private musicFilter: BiquadFilterNode | null = null;
   private ambienceGain: GainNode | null = null;
+  private wetSpraySrc: AudioBufferSourceNode | null = null;
+  private wetSprayGain: GainNode | null = null;
+  private bayFoghornGain: GainNode | null = null;
   private sirenSrc: AudioBufferSourceNode | null = null;
   private sirenGain: GainNode | null = null;
   private sirenPanner: PannerNode | null = null;
 
-  // Real recorded one-shot SFX buffers
+  // Real recorded & MMAudio 44.1 kHz studio one-shot SFX buffers
   private crashBuf: AudioBuffer | null = null;
   private crashShortBuf: AudioBuffer | null = null;
   private passByBuf: AudioBuffer | null = null;
   private exhaustPopBuf: AudioBuffer | null = null;
+  private v8DownshiftBuf: AudioBuffer | null = null;
+  private gearShiftBuf: AudioBuffer | null = null;
+  private suspensionLandBuf: AudioBuffer | null = null;
   private nitroBuf: AudioBuffer | null = null;
   private propSmashBuf: AudioBuffer | null = null;
   private hydrantSprayBuf: AudioBuffer | null = null;
@@ -81,7 +87,10 @@ export class AudioEngine {
   private jumpLandBuf: AudioBuffer | null = null;
 
   private prevThrottle = 0;
+  private lastGear = 1;
   private lastPopTime = 0;
+  private lastBurbleTime = 0;
+  private lastShiftTime = 0;
   private lastPassByTime = 0;
   private lastNitroTime = 0;
   private lastHornTime = 0;
@@ -231,7 +240,7 @@ export class AudioEngine {
       return { src, gain };
     };
 
-    // Load all real recorded engine, ambience, SFX & 4 Vertex AI Lyria 2 OST tracks in parallel!
+    // Load all real recorded engine, ambience, SFX, 4 Vertex AI Lyria 2 OST tracks & 5 MMAudio 44.1 kHz foley MP3s in parallel!
     const [
       v8IdleBuf,
       v8RoarBuf,
@@ -248,6 +257,11 @@ export class AudioEngine {
       crashShortBuf,
       passByBuf,
       exhaustPopBuf,
+      v8DownshiftBuf,
+      gearShiftBuf,
+      suspensionLandBuf,
+      wetTireSprayBuf,
+      bayFoghornBuf,
       nitroBuf,
       propSmashBuf,
       hydrantSprayBuf,
@@ -273,6 +287,11 @@ export class AudioEngine {
       loadBuf('crash-short.mp3'),
       loadBuf('passing-car.mp3'),
       loadBuf('exhaust-pop.mp3'),
+      loadBuf('v8_downshift_burble.mp3'),
+      loadBuf('gear_shift_clunk.mp3'),
+      loadBuf('suspension_creak_land.mp3'),
+      loadBuf('wet_tire_spray.mp3'),
+      loadBuf('bay_foghorn_ambience.mp3'),
       loadBuf('nitro-boost.mp3'),
       loadBuf('prop-smash.mp3'),
       loadBuf('hydrant-spray.mp3'),
@@ -288,6 +307,9 @@ export class AudioEngine {
     this.crashShortBuf = crashShortBuf;
     this.passByBuf = passByBuf;
     this.exhaustPopBuf = exhaustPopBuf;
+    this.v8DownshiftBuf = v8DownshiftBuf;
+    this.gearShiftBuf = gearShiftBuf;
+    this.suspensionLandBuf = suspensionLandBuf;
     this.nitroBuf = nitroBuf;
     this.propSmashBuf = propSmashBuf;
     this.hydrantSprayBuf = hydrantSprayBuf;
@@ -332,6 +354,18 @@ export class AudioEngine {
       }
     }
 
+    // 2b. MMAudio 44.1 kHz wet rain-asphalt tire water spray seamless loop
+    if (wetTireSprayBuf) {
+      const sprayDest = ctx.createGain();
+      sprayDest.connect(master);
+      sprayDest.connect(revSend);
+      const sp = startLoop(wetTireSprayBuf, sprayDest, 0, 0);
+      if (sp) {
+        this.wetSpraySrc = sp.src;
+        this.wetSprayGain = sp.gain;
+      }
+    }
+
     // 3. 48 kHz Vertex AI Lyria 2 1968 Bullitt OST stems (seamless 29.66s loops + equal-power mode crossfading)
     if (lyriaBonnieBuf || lyriaPursuitBuf || lyriaCruiseBuf || lyriaShowroomBuf) {
       const mFlt = ctx.createBiquadFilter();
@@ -355,11 +389,17 @@ export class AudioEngine {
       }
     }
 
-    // 4. Real recorded urban street traffic ambience bed
+    // 4. Real recorded urban street traffic ambience bed + MMAudio SF Bay foghorn & breeze loop
     if (ambienceBuf) {
       const amb = startLoop(ambienceBuf, master, 0, 0.25);
       if (amb) {
         this.ambienceGain = amb.gain;
+      }
+    }
+    if (bayFoghornBuf) {
+      const fog = startLoop(bayFoghornBuf, master, 0, 0);
+      if (fog) {
+        this.bayFoghornGain = fog.gain;
       }
     }
 
@@ -405,7 +445,8 @@ export class AudioEngine {
     activeGameplay: boolean,
     sirenSourcePos?: THREE.Vector3,
     sirenRelVel = 0,
-    inMenu = false
+    inMenu = false,
+    bayProximity = 0
   ): void {
     if (!this.ctx || !this.masterGain) return;
     const now = this.ctx.currentTime;
@@ -443,6 +484,13 @@ export class AudioEngine {
     // Real recorded city street traffic ambience bed
     if (this.ambienceGain) {
       this.ambienceGain.gain.setTargetAtTime(activeGameplay ? 0.14 : 0.05, now, 0.3);
+    }
+
+    // MMAudio 44.1 kHz SF Bay foghorn & coastal breeze bed near Embarcadero or in coastal fog
+    if (this.bayFoghornGain) {
+      const bayAmt = THREE.MathUtils.clamp(bayProximity, 0, 1);
+      const bayTarget = bayAmt > 0.02 ? (activeGameplay ? 0.16 : 0.09) * bayAmt : 0;
+      this.bayFoghornGain.gain.setTargetAtTime(bayTarget, now, 0.45);
     }
 
     // Equal-power crossfaded 4-mode Vertex AI Lyria 2 1968 Bullitt soundtrack
@@ -493,15 +541,26 @@ export class AudioEngine {
   }
 
   /**
-   * Drives multi-layer crossfaded real recorded vehicle engine audio + real tire screech loop!
+   * Drives multi-layer crossfaded real recorded vehicle engine audio, Hurst gearshift clunk,
+   * V8 downshift burble, handbrake tire screech & wet rain-asphalt tire spray loop!
    */
-  public updateEngine(rpm: number, throttle: number, slip: number, active: boolean): void {
+  public updateEngine(
+    rpm: number,
+    throttle: number,
+    slip: number,
+    active: boolean,
+    gear = this.lastGear,
+    wetness = 0,
+    speedMps = 0
+  ): void {
     if (!this.ctx || !this.engineMasterGain || !this.engineFilter) return;
     const now = this.ctx.currentTime;
 
     if (!active) {
       this.engineMasterGain.gain.setTargetAtTime(0.0, now, 0.08);
       this.skidGain?.gain.setTargetAtTime(0.0, now, 0.06);
+      this.wetSprayGain?.gain.setTargetAtTime(0.0, now, 0.08);
+      this.lastGear = gear;
       return;
     }
 
@@ -551,7 +610,35 @@ export class AudioEngine {
       }
     }
 
-    // Real recorded Mustang exhaust rev/pop on high-RPM throttle lift-off!
+    // MMAudio 44.1 kHz heavy mechanical Hurst 4-speed gearshift clunk + V8 downshift burble!
+    if (gear !== this.lastGear) {
+      const isDownshift = gear < this.lastGear;
+      this.lastGear = gear;
+      if (!isBus && now - this.lastShiftTime > 0.28) {
+        this.lastShiftTime = now;
+        this.playOneShot(
+          this.gearShiftBuf,
+          0.42,
+          isDownshift ? 0.94 : 1.05 + Math.random() * 0.04,
+          true,
+          0,
+          0.65
+        );
+        if (isDownshift && r > 0.36 && now - this.lastBurbleTime > 0.9) {
+          this.lastBurbleTime = now;
+          this.playOneShot(
+            this.v8DownshiftBuf,
+            0.46,
+            0.94 + Math.random() * 0.12,
+            true,
+            0,
+            1.75
+          );
+        }
+      }
+    }
+
+    // Real recorded Mustang exhaust rev/pop + MMAudio big-block V8 decel burble on high-RPM throttle lift-off!
     if (
       !isBus &&
       this.prevThrottle > 0.55 &&
@@ -560,7 +647,11 @@ export class AudioEngine {
       now - this.lastPopTime > 0.55
     ) {
       this.lastPopTime = now;
-      this.playOneShot(this.exhaustPopBuf, 0.42, 0.92 + Math.random() * 0.18, true);
+      this.playOneShot(this.exhaustPopBuf, 0.36, 0.92 + Math.random() * 0.18, true);
+      if (now - this.lastBurbleTime > 1.1) {
+        this.lastBurbleTime = now;
+        this.playOneShot(this.v8DownshiftBuf, 0.42, 0.95 + Math.random() * 0.12, true, 0, 1.8);
+      }
     }
     this.prevThrottle = throttle;
 
@@ -569,6 +660,18 @@ export class AudioEngine {
       const skidVol = slip > 0.26 ? Math.min(0.58, (slip - 0.24) * 0.72) : 0;
       this.skidGain.gain.setTargetAtTime(skidVol, now, 0.055);
       this.skidSrc.playbackRate.setTargetAtTime(0.88 + Math.min(1, slip) * 0.32, now, 0.06);
+    }
+
+    // MMAudio 44.1 kHz wet rain-asphalt tire water spray loop (velocity + wetness modulated)
+    if (this.wetSpraySrc && this.wetSprayGain) {
+      if (wetness > 0.05 && speedMps > 4) {
+        const spraySpeed = THREE.MathUtils.clamp((speedMps - 4) / 30, 0, 1);
+        const sprayVol = wetness * spraySpeed * (0.28 + Math.min(0.14, slip * 0.25));
+        this.wetSprayGain.gain.setTargetAtTime(sprayVol, now, 0.1);
+        this.wetSpraySrc.playbackRate.setTargetAtTime(0.86 + spraySpeed * 0.34, now, 0.12);
+      } else {
+        this.wetSprayGain.gain.setTargetAtTime(0, now, 0.1);
+      }
     }
   }
 
@@ -641,7 +744,8 @@ export class AudioEngine {
     if (!this.ctx || this.muted) return;
     const mag = THREE.MathUtils.clamp(intensity, 0.25, 1.0);
     this.triggerGamepadRumble(mag * 0.75, 120);
-    this.playOneShot(this.jumpLandBuf, 0.72 * mag, 0.9 + Math.random() * 0.14, true);
+    this.playOneShot(this.jumpLandBuf, 0.56 * mag, 0.9 + Math.random() * 0.14, true);
+    this.playOneShot(this.suspensionLandBuf, 0.68 * mag, 0.94 + Math.random() * 0.12, true, 0, 1.25);
   }
 
   public playCableCarBell(pan: number, closeness: number): void {

@@ -25,6 +25,11 @@
 | lyria-heat-pursuit | Custom high-octane 1968 San Francisco cop chase funk-rock instrumental (134 BPM) | Generated for Uptown Sanity via Google Vertex AI Lyria 2 (`lyria-002`) | Project Original (Vertex AI) | Google Cloud Vertex AI (`publishers/google/models/lyria-002`) |
 | lyria-golden-cruise | Custom 1968 California sunset West Coast jazz-funk cruise instrumental (108 BPM) | Generated for Uptown Sanity via Google Vertex AI Lyria 2 (`lyria-002`) | Project Original (Vertex AI) | Google Cloud Vertex AI (`publishers/google/models/lyria-002`) |
 | lyria-showroom | Custom 1968 crime-thriller showroom jazz-organ groove (96 BPM) | Generated for Uptown Sanity via Google Vertex AI Lyria 2 (`lyria-002`) | Project Original (Vertex AI) | Google Cloud Vertex AI (`publishers/google/models/lyria-002`) |
+| v8_downshift_burble | 1968 big-block V8 390ci exhaust decel burble & crackle (3.24s) | Generated on Vertex AI A100 via `hkchengrex/MMAudio` (`large_44k_v2`) | CC BY-NC 4.0 (MMAudio weights) | https://huggingface.co/hkchengrex/MMAudio |
+| gear_shift_clunk | Heavy mechanical 4-speed Hurst manual transmission gearshift clunk (1.15s) | Generated on Vertex AI A100 via `hkchengrex/MMAudio` (`large_44k_v2`) | CC BY-NC 4.0 (MMAudio weights) | https://huggingface.co/hkchengrex/MMAudio |
+| wet_tire_spray | Car tires rushing through rain-soaked city asphalt spray loop (6.53s seamless) | Generated on Vertex AI A100 via `hkchengrex/MMAudio` (`large_44k_v2`) | CC BY-NC 4.0 (MMAudio weights) | https://huggingface.co/hkchengrex/MMAudio |
+| suspension_creak_land | Heavy muscle-car coil spring suspension compression & asphalt thud (1.54s) | Generated on Vertex AI A100 via `hkchengrex/MMAudio` (`large_44k_v2`) | CC BY-NC 4.0 (MMAudio weights) | https://huggingface.co/hkchengrex/MMAudio |
+| bay_foghorn_ambience | Distant San Francisco Bay foghorn & seagulls ocean breeze loop (8.54s seamless) | Generated on Vertex AI A100 via `hkchengrex/MMAudio` (`large_44k_v2`) | CC BY-NC 4.0 (MMAudio weights) | https://huggingface.co/hkchengrex/MMAudio |
 
 Notes:
 
@@ -32,4 +37,5 @@ Notes:
 - mustang-v8-idle.wav, mustang-v8-roar.wav, supercar-engine.wav, bus-diesel.wav: Trimmed & equal-power cosine-crossfaded to 24 kHz mono 16-bit PCM WAV for sample-exact gapless browser looping.
 - chase-music.mp3, chase-music-2.mp3, city-ambience.mp3, cable-car-bell.mp3, engine-start.mp3, exhaust-pop.mp3, nitro-boost.mp3, air-horn.mp3, checkpoint.mp3, hydrant-spray.mp3, prop-smash.mp3, jump-land.mp3: Trimmed & loudness-normalized (`ffmpeg loudnorm`) to MP3 for fast streaming.
 - lyria-bullitt-chase.mp3, lyria-heat-pursuit.mp3, lyria-golden-cruise.mp3, lyria-showroom.mp3: Generated at 48 kHz stereo PCM WAV via Vertex AI `lyria-002`, loop-trimmed with equal-power crossfade and `ffmpeg loudnorm=-15` mastered to stereo MP3.
+- v8_downshift_burble.mp3, gear_shift_clunk.mp3, suspension_creak_land.mp3, wet_tire_spray.mp3, bay_foghorn_ambience.mp3: Generated at 44.1 kHz PCM WAV via `hkchengrex/MMAudio` (`large_44k_v2`) on Vertex AI A100, onset-trimmed (one-shots) or equal-power cosine crossfaded (loops), and `ffmpeg loudnorm=-15` mastered to 128 kbps MP3.
 
