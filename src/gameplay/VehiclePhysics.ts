@@ -455,13 +455,14 @@ export class Vehicle {
 
   public applyDamageVisuals(): void {
     const ratio = THREE.MathUtils.clamp(this.hp / this.spec.maxHp, 0, 1);
-    // Crumple hood slightly & darken paint roughness as vehicle takes hits
+    // Crumple hood slightly & scuff clearcoat paint roughness as vehicle takes hits
     if (this.visual.hoodMesh) {
       const dmg = 1 - ratio;
       this.visual.hoodMesh.rotation.x = -dmg * 0.16;
       this.visual.hoodMesh.position.y = 0.92 + dmg * 0.08;
     }
-    this.visual.paintMaterial.roughness = 0.22 + (1 - ratio) * 0.45;
+    const baseRough = this.spec.id === 'target' ? 0.15 : 0.2;
+    this.visual.paintMaterial.roughness = baseRough + (1 - ratio) * 0.45;
   }
 
   private syncVisual(dt: number, braking: boolean, snap = false): void {
@@ -487,10 +488,21 @@ export class Vehicle {
     this.visual.bodyGroup.rotation.x = this.pitchSpring + (this.grounded ? 0 : -this.vel.y * 0.014);
     this.visual.bodyGroup.rotation.z = this.rollSpring;
 
+    // Grounded under-chassis contact shadow fades softly when catching San Francisco hill air!
+    if (this.visual.contactShadow) {
+      const shMat = this.visual.contactShadow.material as THREE.MeshBasicMaterial;
+      if (this.grounded) {
+        shMat.opacity = 0.94;
+      } else {
+        const clearance = Math.max(0, this.pos.y - getSurfaceHeight(this.pos.x, this.pos.z));
+        shMat.opacity = THREE.MathUtils.clamp(0.94 - clearance * 0.28, 0.14, 0.94);
+      }
+    }
+
     // Spin & steer wheels (rear wheels visibly lock up during Spacebar handbrake!)
-    this.wheelSpin += (this.forwardSpeed / 0.38) * dt;
+    this.wheelSpin += (this.forwardSpeed / 0.35) * dt;
     if (!this.handbrakeActive) {
-      this.rearWheelSpin += (this.forwardSpeed / 0.38) * dt;
+      this.rearWheelSpin += (this.forwardSpeed / 0.35) * dt;
     }
     // Subtle visual counter-steer into active slide so front wheels look authentically pitched into the drift!
     const counterVisual = this.isDrifting
@@ -499,7 +511,7 @@ export class Vehicle {
     const visualSteer = THREE.MathUtils.clamp(this.steerAngle + counterVisual, -0.62, 0.62);
     for (const fw of this.visual.frontWheels) {
       fw.rotation.y = visualSteer;
-      fw.children[0].rotation.x = this.wheelSpin;
+      if (fw.children[0]) fw.children[0].rotation.x = this.wheelSpin;
     }
     for (const rw of this.visual.rearWheels) {
       rw.rotation.x = this.rearWheelSpin;

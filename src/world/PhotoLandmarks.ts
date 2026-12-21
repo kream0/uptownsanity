@@ -2,6 +2,97 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { CityPBRMaterial } from '../engine/WeatherMaterials';
 
+const _dqV = new THREE.Vector3();
+const _dqN = new THREE.Vector3();
+const _dqNormalMat = new THREE.Matrix3();
+
+/**
+ * Safely de-quantizes any BufferGeometry (including Meshopt `KHR_mesh_quantization`
+ * normalized Int16/Uint16/Int8 or InterleavedBufferAttribute meshes) into a non-indexed,
+ * non-normalized Float32 BufferGeometry transformed by `relMat`.
+ * Never writes transformed meters back into normalized integer attributes!
+ */
+export function bakeDeQuantizedFloat32Geometry(
+  rawGeo: THREE.BufferGeometry,
+  relMat: THREE.Matrix4,
+  vertexColor?: THREE.Color
+): THREE.BufferGeometry {
+  const posAttr = rawGeo.attributes.position as
+    | THREE.BufferAttribute
+    | THREE.InterleavedBufferAttribute
+    | undefined;
+  if (!posAttr) return new THREE.BufferGeometry();
+
+  const normAttr = rawGeo.attributes.normal as
+    | THREE.BufferAttribute
+    | THREE.InterleavedBufferAttribute
+    | undefined;
+  const uvAttr = rawGeo.attributes.uv as
+    | THREE.BufferAttribute
+    | THREE.InterleavedBufferAttribute
+    | undefined;
+
+  const idx = rawGeo.index;
+  const count = idx ? idx.count : posAttr.count;
+  const flipWinding = relMat.determinant() < 0;
+  _dqNormalMat.getNormalMatrix(relMat);
+
+  const positions = new Float32Array(count * 3);
+  const normals = normAttr ? new Float32Array(count * 3) : null;
+  const uvs = new Float32Array(count * 2);
+
+  for (let i = 0; i < count; i++) {
+    // Preserve outward triangle winding when relMat includes a negative-scale mirror
+    const outIdx = flipWinding
+      ? i % 3 === 1
+        ? i + 1
+        : i % 3 === 2
+          ? i - 1
+          : i
+      : i;
+    const vi = idx ? idx.getX(i) : i;
+
+    _dqV.fromBufferAttribute(posAttr, vi).applyMatrix4(relMat);
+    positions[outIdx * 3] = _dqV.x;
+    positions[outIdx * 3 + 1] = _dqV.y;
+    positions[outIdx * 3 + 2] = _dqV.z;
+
+    if (normAttr && normals) {
+      _dqN.fromBufferAttribute(normAttr, vi).applyMatrix3(_dqNormalMat);
+      if (_dqN.lengthSq() > 1e-12) _dqN.normalize();
+      else _dqN.set(0, 1, 0);
+      normals[outIdx * 3] = _dqN.x;
+      normals[outIdx * 3 + 1] = _dqN.y;
+      normals[outIdx * 3 + 2] = _dqN.z;
+    }
+
+    if (uvAttr) {
+      uvs[outIdx * 2] = uvAttr.getX(vi);
+      uvs[outIdx * 2 + 1] = uvAttr.getY(vi);
+    }
+  }
+
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  if (normals) {
+    out.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  } else {
+    out.computeVertexNormals();
+  }
+  out.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+
+  if (vertexColor) {
+    const colors = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      colors[i * 3] = vertexColor.r;
+      colors[i * 3 + 1] = vertexColor.g;
+      colors[i * 3 + 2] = vertexColor.b;
+    }
+    out.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  }
+  return out;
+}
+
 /**
  * Collapses all static child THREE.Mesh objects inside a landmark Group by shared Material
  * into single merged BufferGeometries (AAA Draw Call Batching — cuts ~750 draw calls to ~15!).
@@ -21,20 +112,8 @@ export function batchGroupByMaterial(source: THREE.Group): THREE.Group {
     }
     if (obj instanceof THREE.Mesh && !Array.isArray(obj.material)) {
       const mat = obj.material;
-      let geo = obj.geometry.index ? obj.geometry.toNonIndexed() : obj.geometry.clone();
-      // Normalize attributes so all geometries in a material batch merge cleanly
-      if (!geo.attributes.normal) geo.computeVertexNormals();
-      if (!geo.attributes.uv) {
-        const count = geo.attributes.position.count;
-        geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
-      }
-      for (const attr of Object.keys(geo.attributes)) {
-        if (attr !== 'position' && attr !== 'normal' && attr !== 'uv') {
-          geo.deleteAttribute(attr);
-        }
-      }
       const relMat = new THREE.Matrix4().multiplyMatrices(rootInv, obj.matrixWorld);
-      geo.applyMatrix4(relMat);
+      const geo = bakeDeQuantizedFloat32Geometry(obj.geometry, relMat);
       toDispose.push(geo);
       let list = batches.get(mat);
       if (!list) {
@@ -88,28 +167,7 @@ export function batchGroupByPBRBucket(
     relMat: THREE.Matrix4,
     vertexColor?: THREE.Color
   ): THREE.BufferGeometry => {
-    const geo = rawGeo.index ? rawGeo.toNonIndexed() : rawGeo.clone();
-    if (!geo.attributes.normal) geo.computeVertexNormals();
-    if (!geo.attributes.uv) {
-      const count = geo.attributes.position.count;
-      geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
-    }
-    for (const attr of Object.keys(geo.attributes)) {
-      if (attr !== 'position' && attr !== 'normal' && attr !== 'uv') {
-        geo.deleteAttribute(attr);
-      }
-    }
-    geo.applyMatrix4(relMat);
-    if (vertexColor) {
-      const count = geo.attributes.position.count;
-      const colors = new Float32Array(count * 3);
-      for (let i = 0; i < count; i++) {
-        colors[i * 3] = vertexColor.r;
-        colors[i * 3 + 1] = vertexColor.g;
-        colors[i * 3 + 2] = vertexColor.b;
-      }
-      geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    }
+    const geo = bakeDeQuantizedFloat32Geometry(rawGeo, relMat, vertexColor);
     toDispose.push(geo);
     return geo;
   };
