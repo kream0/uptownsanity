@@ -12,6 +12,7 @@ import {
   fract,
   length,
   materialColor,
+  materialEmissive,
   materialRoughness,
   max,
   min,
@@ -418,6 +419,140 @@ export function enhanceMasonryWithMicroRelief(
       .mul(weather);
 
     return vec4(finalRgb, baseCol.a);
+  })();
+
+  mat.needsUpdate = true;
+}
+
+/**
+ * Enhances dedicated 3D modular window-glass panes (FiDi curtain walls, Beaux-Arts recessed sashes,
+ * SF Victorian 3-sided bay windows) via r187 TSL with:
+ * - True 3D ray-box Parallax Interior Mapping (depth-projected ceiling/floor/back-wall & warm desk lamps)
+ * - Per-window drawn horizontal Venetian blinds & recessed frame AO
+ * - Per-pane ±0.6° thermal glass pillowing Fresnel reflection of SF sunset & Pacific sky
+ * - Per-room selective `emissiveNode` driven by `materialEmissive` so ~52% of rooms glow warm amber at dusk/night!
+ */
+export function enhanceModularGlassWithParallax(
+  mat: WeatherNodeMaterial,
+  style: 'fidi' | 'beaux_arts' | 'victorian' = 'fidi'
+): void {
+  const bayWidthInv = float(style === 'fidi' ? 0.34 : 0.33);
+  const floorHeightInv = float(style === 'victorian' ? 1.0 / 4.2 : 0.25);
+  const lightCutoff = float(style === 'victorian' ? 0.42 : 0.46);
+  const blindChance = float(style === 'victorian' ? 0.48 : 0.54);
+  const warmTint =
+    style === 'victorian'
+      ? vec3(0.86, 0.64, 0.36)
+      : style === 'beaux_arts'
+        ? vec3(0.8, 0.62, 0.4)
+        : vec3(0.76, 0.64, 0.44);
+
+  const computeRoomState = (wp: any, wn: any) => {
+    const absN: any = abs(wn);
+    const isXWall = absN.x.greaterThan(absN.z);
+    const viewW: any = normalize(wp.sub(cameraPosition));
+
+    const roomCoord = select(
+      isXWall,
+      vec2(wp.z.mul(bayWidthInv), wp.y.mul(floorHeightInv)),
+      vec2(wp.x.mul(bayWidthInv), wp.y.mul(floorHeightInv))
+    );
+    const roomId = floor(roomCoord);
+    const roomUv = fract(roomCoord);
+
+    const vTangent = select(
+      isXWall,
+      vec2(viewW.z, viewW.y).div(max(0.28, abs(viewW.x))),
+      vec2(viewW.x, viewW.y).div(max(0.28, abs(viewW.z)))
+    );
+
+    const safeTanX = select(abs(vTangent.x).lessThan(0.0005), float(0.0005), vTangent.x);
+    const safeTanY = select(abs(vTangent.y).lessThan(0.0005), float(0.0005), vTangent.y);
+    const tEdge = step(vec2(0.0, 0.0), vTangent).sub(roomUv).div(vec2(safeTanX, safeTanY));
+    const tMin = min(min(tEdge.x, tEdge.y), 0.78);
+    const hitUv = clamp(roomUv.add(vTangent.mul(tMin)), 0.0, 1.0);
+
+    const roomSeed = wHash(roomId.add(floor(wp.xz.mul(0.06))));
+    const blindSeed = wHash(roomId.mul(1.73).add(vec2(13.4, 7.1)));
+    const isCeiling = step(0.84, hitUv.y);
+    const isFloor = step(hitUv.y, 0.16);
+    const hasLights = step(lightCutoff, roomSeed);
+
+    const blindDrop = mix(0.98, 0.44, step(blindChance, blindSeed).mul(fract(blindSeed.mul(7.3))));
+    const inBlind = step(blindDrop, roomUv.y);
+    const slat = float(0.84).add(sin(roomUv.y.mul(88.0)).mul(0.16));
+
+    const lampDelta = hitUv.x.sub(0.5).mul(2.6);
+    const lampGlow = exp(lampDelta.mul(lampDelta).negate()).mul(hasLights).mul(0.42);
+    const edgeAO = smoothstep(0.0, 0.09, roomUv.x)
+      .mul(invSmoothstep(0.91, 1.0, roomUv.x))
+      .mul(smoothstep(0.0, 0.09, roomUv.y));
+
+    return {
+      viewW,
+      roomId,
+      hitUv,
+      isCeiling,
+      isFloor,
+      hasLights,
+      inBlind,
+      slat,
+      lampGlow,
+      edgeAO,
+    };
+  };
+
+  mat.colorNode = Fn(() => {
+    const wp = positionWorld;
+    const wn = normalize(normalWorldGeometry);
+    const baseCol = vec4(materialColor as any);
+    const r = computeRoomState(wp, wn);
+
+    const coolRoom = vec3(0.08, 0.11, 0.16);
+    const roomCol = mix(coolRoom, warmTint, r.hasLights);
+    const roomShade = select(
+      r.isCeiling.greaterThan(0.5),
+      float(1.38),
+      select(r.isFloor.greaterThan(0.5), float(0.46), float(0.62).add(r.hitUv.y.mul(0.36)))
+    );
+    const rawInterior = roomCol.mul(roomShade).add(vec3(0.88, 0.68, 0.38).mul(r.lampGlow));
+
+    const blindCol = mix(vec3(0.36, 0.39, 0.44), vec3(0.72, 0.68, 0.6), r.hasLights.mul(0.6)).mul(
+      r.slat
+    );
+    const interiorCol = mix(rawInterior, blindCol, r.inBlind.mul(0.82)).mul(
+      mix(0.58, 1.0, r.edgeAO)
+    );
+
+    // Subtle per-pane ±0.6° thermal glass pillowing & horizon-to-sky Fresnel reflection
+    const paneTilt = wHash(r.roomId.mul(2.3).add(vec2(4.7, 9.2))).sub(0.5).mul(0.2);
+    const ndv = clamp(abs(dot(wn, r.viewW.negate())).add(paneTilt), 0.0, 1.0);
+    const fresnel = safePow(float(1.0).sub(ndv), 2.8);
+    const heightGrad = clamp(wp.y.sub(4.0).div(50.0), 0.0, 1.0);
+    const paneSparkle = float(0.86).add(
+      wHash(r.roomId.mul(3.1).add(floor(wp.xz.mul(0.04)))).mul(0.24)
+    );
+    const skyRefl = mix(vec3(0.84, 0.6, 0.4), vec3(0.42, 0.58, 0.78), heightGrad).mul(paneSparkle);
+
+    const finalRgb = baseCol.rgb
+      .mul(0.22)
+      .add(interiorCol.mul(0.72))
+      .add(skyRefl.mul(float(0.12).add(fresnel.mul(0.46))));
+
+    return vec4(finalRgb, baseCol.a);
+  })();
+
+  // Selective per-room warm interior glow driven by `materialEmissive` (scales automatically at dusk/night!)
+  mat.emissiveNode = Fn(() => {
+    const wp = positionWorld;
+    const wn = normalize(normalWorldGeometry);
+    const r = computeRoomState(wp, wn);
+    const blindTransmission = float(1.0).sub(r.inBlind.mul(0.72));
+    const roomRadiance = r.hasLights
+      .mul(blindTransmission)
+      .mul(float(0.55).add(r.isCeiling.mul(0.45)).add(r.lampGlow.mul(0.8)))
+      .mul(mix(0.5, 1.0, r.edgeAO));
+    return materialEmissive.mul(roomRadiance);
   })();
 
   mat.needsUpdate = true;

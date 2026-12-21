@@ -380,3 +380,208 @@ export function extractMergedPropGeometry(
   merged.computeBoundingSphere();
   return merged;
 }
+
+export interface MaterialBucketPart {
+  materialName: string;
+  geometry: THREE.BufferGeometry;
+  material: THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial;
+}
+
+export interface ModularArchKit {
+  filename: string;
+  parts: MaterialBucketPart[];
+  byMaterial: Map<string, MaterialBucketPart>;
+  bbox: THREE.Box3;
+  size: THREE.Vector3;
+}
+
+const archKitCache = new Map<string, Promise<ModularArchKit>>();
+
+function ensureCubicUVs(geo: THREE.BufferGeometry, uvScale = 0.25): void {
+  if (geo.attributes.uv) return;
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  let norm = geo.attributes.normal as THREE.BufferAttribute | undefined;
+  if (!norm) {
+    geo.computeVertexNormals();
+    norm = geo.attributes.normal as THREE.BufferAttribute;
+  }
+  const uvs = new Float32Array(pos.count * 2);
+  for (let i = 0; i < pos.count; i++) {
+    const px = pos.getX(i);
+    const py = pos.getY(i);
+    const pz = pos.getZ(i);
+    const nx = Math.abs(norm.getX(i));
+    const ny = Math.abs(norm.getY(i));
+    const nz = Math.abs(norm.getZ(i));
+    if (nz >= nx && nz >= ny) {
+      uvs[i * 2] = px * uvScale;
+      uvs[i * 2 + 1] = py * uvScale;
+    } else if (nx >= ny && nx >= nz) {
+      uvs[i * 2] = pz * uvScale;
+      uvs[i * 2 + 1] = py * uvScale;
+    } else {
+      uvs[i * 2] = px * uvScale;
+      uvs[i * 2 + 1] = pz * uvScale;
+    }
+  }
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+}
+
+function normalizeBucketGeometry(geo: THREE.BufferGeometry): THREE.BufferGeometry {
+  if (!geo.attributes.normal) geo.computeVertexNormals();
+  ensureCubicUVs(geo, 0.25);
+  for (const key of Object.keys(geo.attributes)) {
+    if (key !== 'position' && key !== 'normal' && key !== 'uv') {
+      geo.deleteAttribute(key);
+    }
+  }
+  return geo;
+}
+
+/**
+ * Extracts de-quantized Float32 geometries grouped by named material slot while preserving
+ * `position`, `normal`, `uv` (`TEXCOORD_0`), and original glTF PBR material properties
+ * (`map`, `normalMap`, `roughnessMap`, `metalnessMap`, `clearcoat`, `transmission`, `alphaTest`).
+ * Designed for low-draw-call `THREE.InstancedMesh` modular architecture & street props!
+ */
+export function extractMaterialBucketGeometries(
+  root: THREE.Object3D,
+  opts?: {
+    normalizeToHeight?: number;
+    groundAtZero?: boolean;
+    centerXZ?: boolean;
+    rotateY?: number;
+  }
+): MaterialBucketPart[] {
+  root.updateMatrixWorld(true);
+
+  const buckets = new Map<
+    string,
+    { material: THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial; geos: THREE.BufferGeometry[] }
+  >();
+
+  let unnamedCounter = 0;
+
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    const rawMats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    const baked = extractBakedFloat32Geometry(obj);
+
+    if (rawMats.length === 1 || baked.groups.length === 0) {
+      const mat = rawMats[0] as THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial;
+      const matName = mat?.name || `material_${unnamedCounter++}`;
+      normalizeBucketGeometry(baked);
+      let entry = buckets.get(matName);
+      if (!entry) {
+        entry = { material: mat, geos: [] };
+        buckets.set(matName, entry);
+      }
+      entry.geos.push(baked);
+      return;
+    }
+
+    // Split multi-group mesh cleanly into per-material sub-geometries
+    const nonIdx = baked.index ? baked.toNonIndexed() : baked;
+    if (nonIdx !== baked) baked.dispose();
+    normalizeBucketGeometry(nonIdx);
+    const pos = nonIdx.attributes.position as THREE.BufferAttribute;
+    const norm = nonIdx.attributes.normal as THREE.BufferAttribute;
+    const uv = nonIdx.attributes.uv as THREE.BufferAttribute;
+
+    for (const grp of nonIdx.groups) {
+      const mat = rawMats[grp.materialIndex ?? 0] as THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial;
+      const matName = mat?.name || `material_${unnamedCounter++}`;
+      const start = grp.start;
+      const count = grp.count === Infinity ? pos.count - start : grp.count;
+      if (count <= 0) continue;
+
+      const sub = new THREE.BufferGeometry();
+      sub.setAttribute('position', new THREE.BufferAttribute(new Float32Array((pos.array as Float32Array).subarray(start * 3, (start + count) * 3)), 3));
+      sub.setAttribute('normal', new THREE.BufferAttribute(new Float32Array((norm.array as Float32Array).subarray(start * 3, (start + count) * 3)), 3));
+      sub.setAttribute('uv', new THREE.BufferAttribute(new Float32Array((uv.array as Float32Array).subarray(start * 2, (start + count) * 2)), 2));
+
+      let entry = buckets.get(matName);
+      if (!entry) {
+        entry = { material: mat, geos: [] };
+        buckets.set(matName, entry);
+      }
+      entry.geos.push(sub);
+    }
+    nonIdx.dispose();
+  });
+
+  const parts: MaterialBucketPart[] = [];
+  const fullBox = new THREE.Box3();
+
+  for (const [materialName, entry] of buckets.entries()) {
+    let finalGeo: THREE.BufferGeometry | null = null;
+    if (entry.geos.length === 1) {
+      finalGeo = entry.geos[0];
+    } else {
+      const prepared = entry.geos.map((g) => {
+        const ni = g.index ? g.toNonIndexed() : g;
+        if (ni !== g) g.dispose();
+        return ni;
+      });
+      finalGeo = mergeGeometries(prepared, false);
+      prepared.forEach((g) => g.dispose());
+    }
+    if (!finalGeo) continue;
+    finalGeo.computeBoundingBox();
+    if (finalGeo.boundingBox) fullBox.union(finalGeo.boundingBox);
+    parts.push({
+      materialName,
+      geometry: finalGeo,
+      material: entry.material,
+    });
+  }
+
+  if (parts.length > 0 && !fullBox.isEmpty() && (opts?.centerXZ || opts?.groundAtZero || opts?.rotateY || opts?.normalizeToHeight)) {
+    const cx = opts.centerXZ ? (fullBox.min.x + fullBox.max.x) * 0.5 : 0;
+    const minY = opts.groundAtZero ? fullBox.min.y : 0;
+    const cz = opts.centerXZ ? (fullBox.min.z + fullBox.max.z) * 0.5 : 0;
+    const fullH = Math.max(fullBox.max.y - fullBox.min.y, 0.01);
+    const scale = opts.normalizeToHeight ? opts.normalizeToHeight / fullH : 1;
+
+    for (const part of parts) {
+      if (cx !== 0 || minY !== 0 || cz !== 0) part.geometry.translate(-cx, -minY, -cz);
+      if (opts.rotateY) part.geometry.rotateY(opts.rotateY);
+      if (scale !== 1) part.geometry.scale(scale, scale, scale);
+    }
+  }
+
+  for (const part of parts) {
+    part.geometry.computeBoundingBox();
+    part.geometry.computeBoundingSphere();
+  }
+
+  return parts;
+}
+
+/**
+ * Loads and caches a modular 3D San Francisco architectural kit from `public/assets/models/arch/`
+ * split into de-quantized Float32 per-material geometry buckets with preserved `TEXCOORD_0` UVs,
+ * normals, and exact metric dimensions ready for `THREE.InstancedMesh` placement.
+ */
+export function loadModularArchKit(filename: string): Promise<ModularArchKit> {
+  const relPath = filename.startsWith('arch/') ? filename : `arch/${filename}`;
+  const existing = archKitCache.get(relPath);
+  if (existing) return existing;
+
+  const promise = loadSculptedGLB(relPath).then((gltf) => {
+    const parts = extractMaterialBucketGeometries(gltf.scene);
+    const byMaterial = new Map<string, MaterialBucketPart>();
+    const bbox = new THREE.Box3();
+    for (const p of parts) {
+      byMaterial.set(p.materialName, p);
+      if (p.geometry.boundingBox) bbox.union(p.geometry.boundingBox);
+    }
+    const size = new THREE.Vector3();
+    if (!bbox.isEmpty()) bbox.getSize(size);
+    return { filename: relPath, parts, byMaterial, bbox, size };
+  });
+
+  archKitCache.set(relPath, promise);
+  return promise;
+}
+

@@ -384,8 +384,10 @@ export class SanFranciscoLandmarks {
 
     const coords: Array<{ x: number; y: number; z: number; yaw: number }> = [];
     for (let ix = GRID_MIN + 1; ix <= GRID_MAX - 1; ix++) {
+      // Market Street (ix === 2) now showcases real 3D recessed sf_market_storefront.glb modules from CityBuilder!
+      if (ix === 2) continue;
       for (let iz = GRID_MIN + 1; iz <= GRID_MAX - 1; iz++) {
-        // Place authentic ground-floor storefronts along BOTH sides of Market St & downtown avenues!
+        // Place ground-floor storefront accents along side avenues outside the Market St 3D modular corridor
         const faceOffset = HALF_ROAD + SIDEWALK_WIDTH + 0.55;
         const sxR = ix * BLOCK_STRIDE + faceOffset;
         const szR = iz * BLOCK_STRIDE + 22;
@@ -396,14 +398,6 @@ export class SanFranciscoLandmarks {
         const szL = iz * BLOCK_STRIDE + 18;
         if (sxL < BAY_SHORELINE_X - 4) {
           coords.push({ x: sxL, y: getTerrainHeight(sxL, szL), z: szL, yaw: Math.PI / 2 });
-        }
-        if (ix === 2) {
-          // Extra mid-block storefront bays along Market Street hero canyon!
-          const szMid = iz * BLOCK_STRIDE - 18;
-          if (sxR < BAY_SHORELINE_X - 4) {
-            coords.push({ x: sxR, y: getTerrainHeight(sxR, szMid), z: szMid, yaw: -Math.PI / 2 });
-          }
-          coords.push({ x: sxL, y: getTerrainHeight(sxL, szMid), z: szMid, yaw: Math.PI / 2 });
         }
       }
     }

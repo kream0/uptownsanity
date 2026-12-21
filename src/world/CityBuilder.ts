@@ -31,8 +31,10 @@ import {
   getTerrainHeight,
 } from './Terrain';
 import {
+  MaterialBucketPart,
   extractBakedFloat32Geometry,
   extractMergedPropGeometry,
+  loadModularArchKit,
   loadRealPBRSet,
   loadSculptedGLB,
 } from '../engine/RealAssetLoader';
@@ -40,6 +42,7 @@ import {
   CityPBRMaterial,
   enhanceBuildingWithParallaxInteriorAndAO,
   enhanceMasonryWithMicroRelief,
+  enhanceModularGlassWithParallax,
 } from '../engine/WeatherMaterials';
 import {
   batchGroupByMaterial,
@@ -324,7 +327,8 @@ export function buildSanFranciscoCity(): CityBuildResult {
   ];
   emissiveMaterials.push(financialMats[0], financialMats[2]);
 
-  const victorianTints = [0xffffff, 0xf2e4ce, 0xead6c8, 0xdce6ee];
+  // 2 distant background Victorian box materials (-2 DC; downtown blocks within 180m use 3D modular GLB bays!)
+  const victorianTints = [0xf7efe4, 0xe8d7c9];
   const victorianMats: MeshStandardNodeMaterial[] = victorianTints.map((tint, i) => {
     const src = i % 2 === 0 ? ft1 : ft2;
     const mat = new MeshStandardNodeMaterial({
@@ -416,7 +420,25 @@ export function buildSanFranciscoCity(): CityBuildResult {
   const buildingBatches = new Map<CityPBRMaterial, THREE.BufferGeometry[]>();
   const roofGeos: THREE.BufferGeometry[] = [];
   const capGeos: THREE.BufferGeometry[] = [];
-  const plinthGeos: THREE.BufferGeometry[] = [];
+  const parkGrassGeos: THREE.BufferGeometry[] = [];
+  const parkPlazaGeos: THREE.BufferGeometry[] = [];
+  const parkWaterGeos: THREE.BufferGeometry[] = [];
+
+  // Pass 2 Modular 3D San Francisco Architecture placement buffers (180m hero corridor around Market St!)
+  const archPlacements: ModularArchPlacements = {
+    fidi: [],
+    beauxArts: [],
+    victorian: [],
+    storefront: [],
+    fireEscape: [],
+    aircon: [],
+  };
+
+  const MARKET_ST_X = 2 * BLOCK_STRIDE;
+  const fidiPalette = [0x8c9aa8, 0x768596, 0x9aa4ae, 0x86817a, 0x6f7f91];
+  const beauxArtsPalette = [0xe8dcc8, 0xd8d9dc, 0xe2d4bc, 0xddc9ba, 0xd4cfc4];
+  const victorianPalette = [0x8ea682, 0xc4948c, 0xc8a26a, 0x86a6bc, 0xc9a882, 0xa499b4, 0xded7c8];
+  const awningPalette = [0x7c2020, 0x1c3a5e, 0x1b4d32, 0x8c441e, 0x2f2d2e, 0x6b2d44];
 
   const pushBoxBatch = (
     mat: CityPBRMaterial,
@@ -489,7 +511,16 @@ export function buildSanFranciscoCity(): CityBuildResult {
       const isCoitBlock = bx === 0 && bz === -3;
 
       if (isPark) {
-        buildParkBlock(group, centerX, centerZ, blockSpan, treePositions, rng);
+        collectParkBlock(
+          parkGrassGeos,
+          parkPlazaGeos,
+          parkWaterGeos,
+          centerX,
+          centerZ,
+          blockSpan,
+          treePositions,
+          rng
+        );
         continue;
       }
 
@@ -544,37 +575,300 @@ export function buildSanFranciscoCity(): CityBuildResult {
                 : brickMats[Math.floor(rng() * brickMats.length)];
           }
 
-          // Extend foundation 9m below baseY so hillsides never expose gaps under buildings!
+          // Pass 2 Modular 3D SF Architecture within 180m of Market Street!
+          const distToMarket = Math.abs(x - MARKET_ST_X);
+          const isModularZone = distToMarket <= 180 && bz >= -2 && bz <= 1;
+
+          // Street-facing outer walls of this block
+          const faceE = sx === subX - 1;
+          const faceW = sx === 0;
+          const faceS = sz === subZ - 1;
+          const faceN = sz === 0;
+          const isMarketAdjacent = (bx === 1 && faceE) || (bx === 2 && faceW);
+
+          if (isModularZone && (faceE || faceW || faceS || faceN)) {
+            type ArchStyle = 'fidi' | 'beaux_arts' | 'victorian';
+            let style: ArchStyle;
+            if (isFinancial) {
+              // Authentic Market Street architectural rhythm: alternating Beaux-Arts granite & sleek FiDi curtain-wall towers!
+              style = ((bx + bz + sz) & 1) === 0 ? 'beaux_arts' : 'fidi';
+            } else if (bx === 0) {
+              // Nob Hill / Russian Hill: authentic SF Victorian bay windows & Beaux-Arts brick apartments
+              style = (sx + sz + bx + bz) % 3 === 0 ? 'beaux_arts' : 'victorian';
+            } else {
+              // North Market St / Waterfront mid-rises: Beaux-Arts & Victorian bay mix
+              style = (sx + sz) % 2 === 0 ? 'beaux_arts' : 'victorian';
+            }
+
+            const hasGroundStorefront =
+              isMarketAdjacent || (isFinancial && (faceN || faceS)) || (bx === 2 && bz === -2 && faceW);
+
+            const storyH = style === 'victorian' ? 4.2 : 4.0;
+            const groundH = hasGroundStorefront ? 4.6 : 0;
+
+            // Snap building height to clean architectural story counts (authentic 1968 SF skyline silhouette!)
+            let dressedH: number;
+            if (style === 'beaux_arts') {
+              const stories = isFinancial ? 4 + ((Math.abs(bx * 7 + bz * 3 + sz) + sx) % 2) : 3;
+              bh = groundH + stories * storyH;
+              dressedH = bh;
+            } else if (style === 'fidi') {
+              const totalStories = 9 + Math.floor(rng() * 7);
+              bh = groundH + totalStories * storyH;
+              // Dress lower/mid 7 stories (32.6m) with 3D curtain-wall bays; upper stories form a sleek stepped skyscraper crown!
+              dressedH = Math.min(bh, groundH + 7 * storyH);
+            } else {
+              const stories = 2 + (Math.abs(bx * 5 + bz * 2 + sx + sz) % 2);
+              bh = groundH + stories * storyH;
+              dressedH = bh;
+            }
+
+            // Dress high-impact street-facing walls along Market St corridor, intersections, Waterfront & Nob Hill!
+            const dressE = faceE && (bx === 1 || bx === 0);
+            const dressW = faceW && (bx === 2 || (bx === 1 && bz >= 0));
+            const dressN = faceN && isMarketAdjacent;
+            const dressS = faceS && (isMarketAdjacent || (bx === 2 && bz === -2 && faceW));
+
+            const anyDressed = dressE || dressW || dressN || dressS;
+
+            if (anyDressed) {
+              const buildingTint =
+                style === 'fidi'
+                  ? fidiPalette[Math.abs(bx * 5 + bz * 3 + sx + sz) % fidiPalette.length]
+                  : style === 'beaux_arts'
+                    ? beauxArtsPalette[Math.abs(bx * 3 + bz * 7 + sx + sz) % beauxArtsPalette.length]
+                    : victorianPalette[Math.abs(bx * 7 + bz * 11 + sx * 3 + sz) % victorianPalette.length];
+
+              // Inset structural backing core strictly behind -1.50m storefront rooms & -0.85m window recesses (ZERO z-fighting!)
+              const sfInset = 1.68;
+              const bayInset = 1.02;
+              const inE = dressE ? (hasGroundStorefront ? sfInset : bayInset) : 0;
+              const inW = dressW ? (hasGroundStorefront ? sfInset : bayInset) : 0;
+              const inN = dressN ? (hasGroundStorefront ? sfInset : bayInset) : 0;
+              const inS = dressS ? (hasGroundStorefront ? sfInset : bayInset) : 0;
+
+              const coreMinX = x - bw * 0.5 + inW;
+              const coreMaxX = x + bw * 0.5 - inE;
+              const coreMinZ = z - bd * 0.5 + inN;
+              const coreMaxZ = z + bd * 0.5 - inS;
+              const coreW = Math.max(4.0, coreMaxX - coreMinX);
+              const coreD = Math.max(4.0, coreMaxZ - coreMinZ);
+              const coreCX = (coreMinX + coreMaxX) * 0.5;
+              const coreCZ = (coreMinZ + coreMaxZ) * 0.5;
+
+              const tileW = isFinancial ? 18 : 13;
+              const tileH = isFinancial ? 32 : 17;
+              pushBoxBatch(mat, coreW, dressedH, coreD, coreCX, baseY + dressedH * 0.5, coreCZ, tileW, tileH);
+
+              // Solid hillside foundation skirt at full footprint from baseY - 9m up to baseY + 0.04m (zero floating gaps!)
+              const foundation = 9.0;
+              const skirt = new THREE.BoxGeometry(bw + 0.12, foundation + 0.04, bd + 0.12);
+              skirt.translate(x, baseY - foundation * 0.5 + 0.02, z);
+              capGeos.push(skirt);
+
+              // Airtight granite corner pilasters (1.76m square bridging outer building corner straight back into recessed core!)
+              const pilW = isFinancial ? 1.76 : 1.32;
+              for (const pxS of [-1, 1]) {
+                for (const pzS of [-1, 1]) {
+                  const pil = new THREE.BoxGeometry(pilW, dressedH + 0.4, pilW);
+                  pil.translate(
+                    x + pxS * (bw * 0.5 - pilW * 0.5),
+                    baseY + dressedH * 0.5,
+                    z + pzS * (bd * 0.5 - pilW * 0.5)
+                  );
+                  capGeos.push(pil);
+                }
+              }
+
+              // Helper to tile modular ground storefronts & upper 3D architectural bays cleanly edge-to-edge between pilasters!
+              const dressWall = (
+                wcx: number,
+                wcz: number,
+                wallLen: number,
+                yaw: number,
+                wallHasStorefront: boolean,
+                allowFireEscape: boolean
+              ) => {
+                const tx = Math.cos(yaw);
+                const tz = -Math.sin(yaw);
+                const nx = Math.sin(yaw);
+                const nz = Math.cos(yaw);
+                const usableW = Math.max(4.5, wallLen - pilW * 1.85);
+
+                // Ground floor recessed 3D Market St storefronts (8.0m W × 4.6m H × -1.5m deep!)
+                if (wallHasStorefront) {
+                  const sCols = Math.max(1, Math.round(usableW / 8.0));
+                  const sScaleX = usableW / (sCols * 8.0);
+                  for (let c = 0; c < sCols; c++) {
+                    const off = ((c + 0.5) / sCols - 0.5) * usableW;
+                    const awningHex =
+                      awningPalette[Math.abs(bx * 5 + bz * 3 + sx * 7 + sz * 2 + c) % awningPalette.length];
+                    archPlacements.storefront.push({
+                      x: wcx + tx * off,
+                      y: baseY,
+                      z: wcz + tz * off,
+                      yaw,
+                      sx: sScaleX,
+                      sy: 1.0,
+                      sz: 1.0,
+                      colorHex: awningHex,
+                    });
+                  }
+                }
+
+                // Upper stories: FiDi curtain-wall bays / Beaux-Arts fluted granite bays / SF Victorian 3-sided bay windows!
+                const yStart = wallHasStorefront ? baseY + 4.6 : baseY;
+                const upperH = dressedH - (wallHasStorefront ? 4.6 : 0);
+                if (upperH >= 3.0) {
+                  const bCols = Math.max(1, Math.round(usableW / 6.0));
+                  const bScaleX = usableW / (bCols * 6.0);
+                  const rows = Math.max(1, Math.round(upperH / storyH));
+                  const bScaleY = upperH / (rows * storyH);
+                  const targetArr =
+                    style === 'fidi'
+                      ? archPlacements.fidi
+                      : style === 'beaux_arts'
+                        ? archPlacements.beauxArts
+                        : archPlacements.victorian;
+
+                  for (let r = 0; r < rows; r++) {
+                    const rowY = yStart + r * (upperH / rows);
+                    for (let c = 0; c < bCols; c++) {
+                      const off = ((c + 0.5) / bCols - 0.5) * usableW;
+                      targetArr.push({
+                        x: wcx + tx * off,
+                        y: rowY,
+                        z: wcz + tz * off,
+                        yaw,
+                        sx: bScaleX,
+                        sy: bScaleY,
+                        sz: 1.0,
+                        colorHex: buildingTint,
+                      });
+                    }
+                  }
+
+                  // Mount authentic wrought-iron SF fire escapes on select Beaux-Arts & Victorian mid-rise facades!
+                  if (allowFireEscape && style !== 'fidi' && rows >= 2 && archPlacements.fireEscape.length < 14) {
+                    const outDist = style === 'victorian' ? 0.96 : 0.42;
+                    const feStack = Math.min(2, rows - 1);
+                    for (let fr = 0; fr < feStack; fr++) {
+                      archPlacements.fireEscape.push({
+                        x: wcx + nx * outDist,
+                        y: yStart + 0.65 + fr * 4.0,
+                        z: wcz + nz * outDist,
+                        yaw,
+                        sx: 1.0,
+                        sy: 1.0,
+                        sz: 1.0,
+                      });
+                    }
+                  }
+                }
+              };
+
+              if (dressE) {
+                dressWall(x + bw * 0.5, z, bd, Math.PI * 0.5, hasGroundStorefront, bx === 0 && bz >= -1 && bz <= 0);
+              }
+              if (dressW) {
+                dressWall(x - bw * 0.5, z, bd, -Math.PI * 0.5, hasGroundStorefront, bx === 2 && bz === -2);
+              }
+              if (dressN) {
+                dressWall(
+                  x,
+                  z - bd * 0.5,
+                  bw,
+                  Math.PI,
+                  hasGroundStorefront,
+                  style === 'beaux_arts' && bz === 0
+                );
+              }
+              if (dressS) {
+                dressWall(
+                  x,
+                  z + bd * 0.5,
+                  bw,
+                  0,
+                  hasGroundStorefront,
+                  style === 'beaux_arts' && bz === -1
+                );
+              }
+
+              // Roof slab & projecting architectural crown cornice capping the 3D modular bay stack cleanly!
+              const rGeo = new THREE.BoxGeometry(bw - 0.1, 0.45, bd - 0.1);
+              rGeo.translate(x, baseY + dressedH + 0.22, z);
+              roofGeos.push(rGeo);
+
+              const capGeo = new THREE.BoxGeometry(bw + 0.78, 1.05, bd + 0.78);
+              capGeo.translate(x, baseY + dressedH + 0.52, z);
+              capGeos.push(capGeo);
+
+              // Tall FiDi skyscraper stepped setback crown tower + rooftop spire/aviation beacon!
+              if (bh > dressedH + 2.5) {
+                const topW = bw * 0.72;
+                const topD = bd * 0.72;
+                const topH = bh - dressedH;
+                pushBoxBatch(mat, topW, topH, topD, x, baseY + dressedH + topH * 0.5, z, tileW, tileH);
+                const upperCap = new THREE.BoxGeometry(topW + 0.65, 0.85, topD + 0.65);
+                upperCap.translate(x, baseY + bh + 0.42, z);
+                capGeos.push(upperCap);
+                const spire = new THREE.BoxGeometry(0.32, 7.5, 0.32);
+                spire.translate(x, baseY + bh + 3.75, z);
+                capGeos.push(spire);
+                beaconCoords.push({ x, y: baseY + bh + 7.6, z });
+              }
+
+              // Mount real Poly Haven CC0 rooftop HVAC condenser units on low/mid-rise roofs & podium setbacks!
+              if (dressedH <= 36 && archPlacements.aircon.length < 16 && (bx + bz + sx + sz) % 2 === 0) {
+                const roofY = baseY + dressedH + 0.44;
+                const acYaw = (sx + sz) % 2 === 0 ? 0 : Math.PI * 0.5;
+                archPlacements.aircon.push({
+                  x: x + (sx === 0 ? -bw * 0.22 : bw * 0.22),
+                  y: roofY,
+                  z: z - bd * 0.24,
+                  yaw: acYaw,
+                  sx: 1.5,
+                  sy: 1.5,
+                  sz: 1.5,
+                });
+                if (archPlacements.aircon.length < 16) {
+                  archPlacements.aircon.push({
+                    x: x + (sx === 0 ? -bw * 0.22 + 1.55 : bw * 0.22 - 1.55),
+                    y: roofY,
+                    z: z - bd * 0.24,
+                    yaw: acYaw,
+                    sx: 1.5,
+                    sy: 1.5,
+                    sz: 1.5,
+                  });
+                }
+              }
+
+              colliders.push({
+                minX: x - bw * 0.5,
+                maxX: x + bw * 0.5,
+                minZ: z - bd * 0.5,
+                maxZ: z + bd * 0.5,
+                maxY: baseY + bh,
+              });
+              continue;
+            }
+          }
+
+          // Distant perimeter blocks (>180m from Market Street): batched PBR + parallax box silhouettes
           const foundation = 9.0;
           const totalH = bh + foundation;
           const tileW = isFinancial ? 18 : 13;
           const tileH = isFinancial ? 32 : 17;
           pushBoxBatch(mat, bw, totalH, bd, x, baseY + bh * 0.5 - foundation * 0.5, z, tileW, tileH);
 
-          // Grounded meter-scaled San Francisco granite architectural base trim (keeps storefront glass visible!)
+          // Grounded granite architectural base trim (merged into EON ashlar capGeos, -1 DC!)
           const plinthH = 1.25;
           const plinthGeo = new THREE.BoxGeometry(bw + 0.2, plinthH, bd + 0.2);
-          const pUv = plinthGeo.attributes.uv as THREE.BufferAttribute;
-          const pDims: Array<[number, number]> = [
-            [bd, plinthH],
-            [bd, plinthH],
-            [bw, bd],
-            [bw, bd],
-            [bw, plinthH],
-            [bw, plinthH],
-          ];
-          for (let f = 0; f < 6; f++) {
-            const ru = Math.max(1, Math.round(pDims[f][0] / 3.2));
-            const rv = Math.max(1, Math.round(pDims[f][1] / 1.25));
-            for (let v = 0; v < 4; v++) {
-              const idx = f * 4 + v;
-              pUv.setXY(idx, pUv.getX(idx) * ru, pUv.getY(idx) * rv);
-            }
-          }
           plinthGeo.translate(x, baseY + 0.55, z);
-          plinthGeos.push(plinthGeo);
+          capGeos.push(plinthGeo);
 
-          // Batched roof slab + realistic rooftop mechanical HVAC units & stair bulkheads!
+          // Batched roof slab + rooftop mechanical bulkheads
           const rGeo = new THREE.BoxGeometry(bw - 0.2, 0.4, bd - 0.2);
           rGeo.translate(x, baseY + bh + 0.2, z);
           roofGeos.push(rGeo);
@@ -591,46 +885,24 @@ export function buildSanFranciscoCity(): CityBuildResult {
             roofGeos.push(hGeo);
           }
 
-          // Architectural 3D facade relief: projecting ground-floor lobby cornice + mid-rise spandrel ledges + 4 corner pilasters (0 extra draw calls!)
+          // Projecting cornice + corner pilasters (0 extra draw calls)
           const lobbyCornice = new THREE.BoxGeometry(bw + 0.65, 0.55, bd + 0.65);
           lobbyCornice.translate(x, baseY + 4.5, z);
           capGeos.push(lobbyCornice);
 
-          if (bh > 18) {
-            for (const ledgeY of [14.5, 28.5]) {
-              if (ledgeY < bh - 3) {
-                const band = new THREE.BoxGeometry(bw + 0.48, 0.48, bd + 0.48);
-                band.translate(x, baseY + ledgeY, z);
-                capGeos.push(band);
-              }
-            }
-          }
-
-          // Projecting vertical granite/steel architectural corner pilasters & mid-facade skyscraper piers (0 extra draw calls!)
           const pilW = isFinancial ? 1.15 : 0.72;
           for (const pxS of [-1, 1]) {
             for (const pzS of [-1, 1]) {
               const pil = new THREE.BoxGeometry(pilW, bh + 0.6, pilW);
-              pil.translate(x + pxS * (bw * 0.5 - pilW * 0.25), baseY + bh * 0.5, z + pzS * (bd * 0.5 - pilW * 0.25));
+              pil.translate(
+                x + pxS * (bw * 0.5 - pilW * 0.25),
+                baseY + bh * 0.5,
+                z + pzS * (bd * 0.5 - pilW * 0.25)
+              );
               capGeos.push(pil);
             }
           }
-          if (isFinancial && bh > 28) {
-            // Center vertical curtain-wall stone piers breaking flat tower facades into deep architectural bays
-            const pierW = 0.68;
-            for (const sX of [-1, 1]) {
-              const pierX = new THREE.BoxGeometry(0.45, bh - 4.2, pierW);
-              pierX.translate(x + sX * (bw * 0.5 + 0.08), baseY + bh * 0.5 + 2.1, z);
-              capGeos.push(pierX);
-            }
-            for (const sZ of [-1, 1]) {
-              const pierZ = new THREE.BoxGeometry(pierW, bh - 4.2, 0.45);
-              pierZ.translate(x, baseY + bh * 0.5 + 2.1, z + sZ * (bd * 0.5 + 0.08));
-              capGeos.push(pierZ);
-            }
-          }
 
-          // Architectural silhouette detail: penthouse setback + crown cornice parapet
           if (isFinancial && bh > 44) {
             const topW = bw * 0.62;
             const topD = bd * 0.62;
@@ -639,7 +911,6 @@ export function buildSanFranciscoCity(): CityBuildResult {
             const crownCap = new THREE.BoxGeometry(bw + 0.8, 0.9, bd + 0.8);
             crownCap.translate(x, baseY + bh + 0.45, z);
             capGeos.push(crownCap);
-            // Subtle skyscraper rooftop spire + glowing red FAA aviation warning beacon!
             const spire = new THREE.BoxGeometry(0.32, 7.5, 0.32);
             spire.translate(x, baseY + bh + topH + 3.75, z);
             capGeos.push(spire);
@@ -673,6 +944,49 @@ export function buildSanFranciscoCity(): CityBuildResult {
     }
   }
 
+  // Merge both SF parks (Union Sq + Yerba Buena) into 3 shared meshes instead of 6 (-3 DC!)
+  if (parkGrassGeos.length > 0) {
+    const mergedGrass = mergeGeometries(parkGrassGeos, false);
+    if (mergedGrass) {
+      const grassTex = loadRealPBRSet('grass', { repeatX: 8, repeatY: 8 });
+      const grassMat = new THREE.MeshStandardMaterial({
+        map: grassTex.map,
+        normalMap: grassTex.normalMap,
+        roughnessMap: grassTex.roughnessMap,
+        roughness: 0.94,
+        metalness: 0.0,
+      });
+      const m = new THREE.Mesh(mergedGrass, grassMat);
+      m.receiveShadow = true;
+      group.add(m);
+    }
+    parkGrassGeos.forEach((g) => g.dispose());
+  }
+  if (parkPlazaGeos.length > 0) {
+    const mergedPlazas = mergeGeometries(parkPlazaGeos, false);
+    if (mergedPlazas) {
+      const m = new THREE.Mesh(
+        mergedPlazas,
+        new THREE.MeshStandardMaterial({ color: 0xc5bfb4, roughness: 0.85 })
+      );
+      m.receiveShadow = true;
+      group.add(m);
+    }
+    parkPlazaGeos.forEach((g) => g.dispose());
+  }
+  if (parkWaterGeos.length > 0) {
+    const mergedWater = mergeGeometries(parkWaterGeos, false);
+    if (mergedWater) {
+      group.add(
+        new THREE.Mesh(
+          mergedWater,
+          new THREE.MeshStandardMaterial({ color: 0x257c94, roughness: 0.12, metalness: 0.2 })
+        )
+      );
+    }
+    parkWaterGeos.forEach((g) => g.dispose());
+  }
+
   // Merge each architectural material batch into a single draw call!
   for (const [mat, geos] of buildingBatches.entries()) {
     const merged = mergeGeometries(geos, false);
@@ -683,24 +997,6 @@ export function buildSanFranciscoCity(): CityBuildResult {
       group.add(m);
     }
     geos.forEach((g) => g.dispose());
-  }
-  if (plinthGeos.length > 0) {
-    const mergedPlinths = mergeGeometries(plinthGeos, false);
-    if (mergedPlinths) {
-      const plinthMat = new THREE.MeshStandardMaterial({
-        map: graniteTex.map,
-        normalMap: graniteTex.normalMap,
-        roughnessMap: graniteTex.roughnessMap,
-        color: 0x8c929c,
-        roughness: 0.74,
-        metalness: 0.1,
-        envMapIntensity: 0.85,
-      });
-      const m = new THREE.Mesh(mergedPlinths, plinthMat);
-      m.receiveShadow = true;
-      group.add(m);
-    }
-    plinthGeos.forEach((g) => g.dispose());
   }
   if (roofGeos.length > 0) {
     const mergedRoofs = mergeGeometries(roofGeos, false);
@@ -767,6 +1063,9 @@ export function buildSanFranciscoCity(): CityBuildResult {
     group.add(beaconInst);
   }
 
+  // 4b. Stream Pass 2 Modular 3D San Francisco Architectural GLB Kits (16 instanced draw calls max citywide!)
+  streamModularSFArchitecture(group, archPlacements, emissiveMaterials, graniteTex, plasterTex);
+
   // 5. Embarcadero Seawall, Waterfront Pier & Ferry Clocktower Silhouette
   buildEmbarcaderoWaterfront(group, colliders, emissiveMaterials);
 
@@ -798,8 +1097,374 @@ export function buildSanFranciscoCity(): CityBuildResult {
   };
 }
 
-function buildParkBlock(
+interface ArchPlacement {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  sx: number;
+  sy: number;
+  sz: number;
+  colorHex?: number;
+}
+
+interface ModularArchPlacements {
+  fidi: ArchPlacement[];
+  beauxArts: ArchPlacement[];
+  victorian: ArchPlacement[];
+  storefront: ArchPlacement[];
+  fireEscape: ArchPlacement[];
+  aircon: ArchPlacement[];
+}
+
+function mergeArchPartsWithVertexColors(
+  entries: Array<{ part: MaterialBucketPart | undefined; colorHex: number }>
+): THREE.BufferGeometry | null {
+  const geos: THREE.BufferGeometry[] = [];
+  const tmpCol = new THREE.Color();
+  for (const { part, colorHex } of entries) {
+    if (!part) continue;
+    const raw = part.geometry;
+    const g = raw.index ? raw.toNonIndexed() : raw.clone();
+    if (!g.attributes.normal) g.computeVertexNormals();
+    if (!g.attributes.uv) {
+      const count = g.attributes.position.count;
+      g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
+    }
+    for (const attr of Object.keys(g.attributes)) {
+      if (attr !== 'position' && attr !== 'normal' && attr !== 'uv') {
+        g.deleteAttribute(attr);
+      }
+    }
+    tmpCol.setHex(colorHex);
+    const count = g.attributes.position.count;
+    const colors = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      colors[i * 3] = tmpCol.r;
+      colors[i * 3 + 1] = tmpCol.g;
+      colors[i * 3 + 2] = tmpCol.b;
+    }
+    g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geos.push(g);
+  }
+  if (geos.length === 0) return null;
+  const merged = mergeGeometries(geos, false);
+  geos.forEach((g) => g.dispose());
+  return merged;
+}
+
+function createArchInstancedMesh(
+  geo: THREE.BufferGeometry,
+  mat: THREE.Material,
+  placements: ArchPlacement[],
+  opts: { tint?: boolean; castShadow?: boolean; receiveShadow?: boolean } = {}
+): THREE.InstancedMesh {
+  const inst = new THREE.InstancedMesh(geo, mat, placements.length);
+  inst.castShadow = opts.castShadow ?? true;
+  inst.receiveShadow = opts.receiveShadow ?? true;
+  const dummy = new THREE.Object3D();
+  const col = new THREE.Color();
+
+  for (let i = 0; i < placements.length; i++) {
+    const p = placements[i];
+    dummy.position.set(p.x, p.y, p.z);
+    dummy.rotation.set(0, p.yaw, 0);
+    dummy.scale.set(p.sx, p.sy, p.sz);
+    dummy.updateMatrix();
+    inst.setMatrixAt(i, dummy.matrix);
+    if (opts.tint && p.colorHex !== undefined) {
+      col.setHex(p.colorHex);
+      inst.setColorAt(i, col);
+    }
+  }
+  inst.instanceMatrix.needsUpdate = true;
+  if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+  inst.computeBoundingSphere();
+  return inst;
+}
+
+/**
+ * Streams all 6 Pass 2 Meshopt-optimized 3D San Francisco architectural GLB kits asynchronously
+ * and binds real Poly Haven CC0 PBR maps, r187 EON rough diffuse, and TSL 3D parallax glass.
+ */
+function streamModularSFArchitecture(
   group: THREE.Group,
+  placements: ModularArchPlacements,
+  emissiveMaterials: CityPBRMaterial[],
+  graniteTex: { map: THREE.Texture; normalMap?: THREE.Texture; roughnessMap?: THREE.Texture },
+  plasterTex: { map: THREE.Texture; normalMap?: THREE.Texture; roughnessMap?: THREE.Texture }
+): void {
+  // 1. Financial District Curtain-Wall Bays (2 DC: anodized mullion+spandrel metal & TSL parallax glass!)
+  if (placements.fidi.length > 0) {
+    loadModularArchKit('arch/sf_fidi_curtain_bay.glb')
+      .then((kit) => {
+        const frameGeo = mergeArchPartsWithVertexColors([
+          { part: kit.byMaterial.get('fidi_mullion_metal'), colorHex: 0x3b4450 },
+          { part: kit.byMaterial.get('fidi_spandrel_panel'), colorHex: 0xc8d2dc },
+        ]);
+        if (frameGeo) {
+          const frameMat = new THREE.MeshStandardMaterial({
+            color: 0xffffff,
+            vertexColors: true,
+            roughness: 0.3,
+            metalness: 0.72,
+            envMapIntensity: 1.4,
+          });
+          group.add(createArchInstancedMesh(frameGeo, frameMat, placements.fidi, { tint: true }));
+        }
+
+        const glassPart = kit.byMaterial.get('fidi_curtain_glass');
+        if (glassPart) {
+          const glassMat = new MeshStandardNodeMaterial({
+            color: 0x203040,
+            emissive: new THREE.Color(0xffd28c),
+            emissiveIntensity: 0.35,
+            roughness: 0.1,
+            metalness: 0.42,
+            envMapIntensity: 1.85,
+          });
+          enhanceModularGlassWithParallax(glassMat, 'fidi');
+          emissiveMaterials.push(glassMat);
+          group.add(
+            createArchInstancedMesh(glassPart.geometry, glassMat, placements.fidi, {
+              castShadow: false,
+              receiveShadow: true,
+            })
+          );
+        }
+      })
+      .catch(() => {});
+  }
+
+  // 2. Historic SF Beaux-Arts / Art Deco Granite Bays (3 DC: EON granite ashlar+trim, dark bronze frames, TSL parallax glass!)
+  if (placements.beauxArts.length > 0) {
+    loadModularArchKit('arch/sf_beaux_arts_bay.glb')
+      .then((kit) => {
+        const stoneGeo = mergeArchPartsWithVertexColors([
+          { part: kit.byMaterial.get('granite_ashlar'), colorHex: 0xe4ddd2 },
+          { part: kit.byMaterial.get('granite_trim'), colorHex: 0xffffff },
+        ]);
+        if (stoneGeo) {
+          const stoneMat = new MeshPhysicalNodeMaterial({
+            map: graniteTex.map,
+            normalMap: graniteTex.normalMap,
+            roughnessMap: graniteTex.roughnessMap,
+            color: 0xffffff,
+            vertexColors: true,
+            roughness: 0.84,
+            metalness: 0.04,
+            diffuseRoughness: 0.84,
+            envMapIntensity: 0.9,
+          });
+          enhanceMasonryWithMicroRelief(stoneMat, 0.55);
+          group.add(createArchInstancedMesh(stoneGeo, stoneMat, placements.beauxArts, { tint: true }));
+        }
+
+        const sashPart = kit.byMaterial.get('window_frame_dark');
+        if (sashPart) {
+          const sashMat = new THREE.MeshStandardMaterial({
+            color: 0x26211e,
+            roughness: 0.38,
+            metalness: 0.6,
+            envMapIntensity: 1.2,
+          });
+          group.add(createArchInstancedMesh(sashPart.geometry, sashMat, placements.beauxArts));
+        }
+
+        const glassPart = kit.byMaterial.get('window_glass');
+        if (glassPart) {
+          const glassMat = new MeshStandardNodeMaterial({
+            color: 0x1c2834,
+            emissive: new THREE.Color(0xffd088),
+            emissiveIntensity: 0.35,
+            roughness: 0.12,
+            metalness: 0.32,
+            envMapIntensity: 1.65,
+          });
+          enhanceModularGlassWithParallax(glassMat, 'beaux_arts');
+          emissiveMaterials.push(glassMat);
+          group.add(
+            createArchInstancedMesh(glassPart.geometry, glassMat, placements.beauxArts, {
+              castShadow: false,
+              receiveShadow: true,
+            })
+          );
+        }
+      })
+      .catch(() => {});
+  }
+
+  // 3. Nob Hill / Russian Hill SF Victorian 3-Sided Bay Windows (3 DC: EON Painted Ladies clapboard, ivory trim, TSL parallax glass!)
+  if (placements.victorian.length > 0) {
+    loadModularArchKit('arch/sf_victorian_bay.glb')
+      .then((kit) => {
+        const bodyPart = kit.byMaterial.get('victorian_body');
+        if (bodyPart) {
+          const bodyMat = new MeshPhysicalNodeMaterial({
+            map: plasterTex.map,
+            normalMap: plasterTex.normalMap,
+            roughnessMap: plasterTex.roughnessMap,
+            color: 0xffffff,
+            roughness: 0.84,
+            metalness: 0.02,
+            diffuseRoughness: 0.8,
+            envMapIntensity: 0.85,
+          });
+          group.add(createArchInstancedMesh(bodyPart.geometry, bodyMat, placements.victorian, { tint: true }));
+        }
+
+        const trimPart = kit.byMaterial.get('victorian_trim');
+        if (trimPart) {
+          const trimMat = new MeshPhysicalNodeMaterial({
+            color: 0xf2ede2,
+            roughness: 0.72,
+            metalness: 0.04,
+            diffuseRoughness: 0.7,
+            envMapIntensity: 0.9,
+          });
+          group.add(createArchInstancedMesh(trimPart.geometry, trimMat, placements.victorian));
+        }
+
+        const glassPart = kit.byMaterial.get('window_glass');
+        if (glassPart) {
+          const glassMat = new MeshStandardNodeMaterial({
+            color: 0x1d2732,
+            emissive: new THREE.Color(0xffcb7a),
+            emissiveIntensity: 0.38,
+            roughness: 0.12,
+            metalness: 0.25,
+            envMapIntensity: 1.5,
+          });
+          enhanceModularGlassWithParallax(glassMat, 'victorian');
+          emissiveMaterials.push(glassMat);
+          group.add(
+            createArchInstancedMesh(glassPart.geometry, glassMat, placements.victorian, {
+              castShadow: false,
+              receiveShadow: true,
+            })
+          );
+        }
+      })
+      .catch(() => {});
+  }
+
+  // 4. Market Street Recessed 3D Storefronts (5 DC: EON granite, bronze+brass metalwork, tinted canvas awnings, physical -1.5m lit interior, reflective plate glass!)
+  if (placements.storefront.length > 0) {
+    loadModularArchKit('arch/sf_market_storefront.glb')
+      .then((kit) => {
+        const stonePart = kit.byMaterial.get('storefront_stone');
+        if (stonePart) {
+          const stoneMat = new MeshPhysicalNodeMaterial({
+            map: graniteTex.map,
+            normalMap: graniteTex.normalMap,
+            roughnessMap: graniteTex.roughnessMap,
+            color: 0xd0cac0,
+            roughness: 0.8,
+            metalness: 0.05,
+            diffuseRoughness: 0.84,
+            envMapIntensity: 0.9,
+          });
+          enhanceMasonryWithMicroRelief(stoneMat, 0.5);
+          group.add(createArchInstancedMesh(stonePart.geometry, stoneMat, placements.storefront));
+        }
+
+        const metalGeo = mergeArchPartsWithVertexColors([
+          { part: kit.byMaterial.get('storefront_bronze'), colorHex: 0x2c221b },
+          { part: kit.byMaterial.get('storefront_brass'), colorHex: 0xefc45c },
+        ]);
+        if (metalGeo) {
+          const metalMat = new THREE.MeshStandardMaterial({
+            color: 0xffffff,
+            vertexColors: true,
+            roughness: 0.26,
+            metalness: 0.84,
+            envMapIntensity: 1.45,
+          });
+          group.add(createArchInstancedMesh(metalGeo, metalMat, placements.storefront));
+        }
+
+        const awningPart = kit.byMaterial.get('storefront_awning');
+        if (awningPart) {
+          const awningMat = new MeshPhysicalNodeMaterial({
+            color: 0xffffff,
+            roughness: 0.9,
+            metalness: 0.0,
+            diffuseRoughness: 0.86,
+            envMapIntensity: 0.65,
+          });
+          group.add(createArchInstancedMesh(awningPart.geometry, awningMat, placements.storefront, { tint: true }));
+        }
+
+        const interiorPart = kit.byMaterial.get('storefront_interior');
+        if (interiorPart) {
+          const interiorMat = new THREE.MeshStandardMaterial({
+            color: 0xd8b282,
+            emissive: new THREE.Color(0xffc978),
+            emissiveIntensity: 0.48,
+            roughness: 0.82,
+            metalness: 0.04,
+          });
+          emissiveMaterials.push(interiorMat);
+          group.add(
+            createArchInstancedMesh(interiorPart.geometry, interiorMat, placements.storefront, {
+              castShadow: false,
+              receiveShadow: true,
+            })
+          );
+        }
+
+        const glassPart = kit.byMaterial.get('storefront_glass');
+        if (glassPart) {
+          const glassMat = new THREE.MeshStandardMaterial({
+            color: 0xc2ddf0,
+            transparent: true,
+            opacity: 0.3,
+            depthWrite: false,
+            roughness: 0.06,
+            metalness: 0.08,
+            envMapIntensity: 1.55,
+          });
+          group.add(
+            createArchInstancedMesh(glassPart.geometry, glassMat, placements.storefront, {
+              castShadow: false,
+              receiveShadow: false,
+            })
+          );
+        }
+      })
+      .catch(() => {});
+  }
+
+  // 5. Poly Haven CC0 Wrought-Iron San Francisco Fire Escapes (2 DC w/ embedded PBR maps!)
+  if (placements.fireEscape.length > 0) {
+    loadModularArchKit('arch/sf_fire_escape_unit.glb')
+      .then((kit) => {
+        for (const part of kit.parts) {
+          part.material.envMapIntensity = 1.1;
+          group.add(createArchInstancedMesh(part.geometry, part.material, placements.fireEscape));
+        }
+      })
+      .catch(() => {});
+  }
+
+  // 6. Poly Haven CC0 Rooftop Exterior HVAC Condenser Units (1 DC w/ embedded PBR maps!)
+  if (placements.aircon.length > 0) {
+    loadModularArchKit('arch/sf_aircon_unit.glb')
+      .then((kit) => {
+        const mainPart = kit.byMaterial.get('exterior_aircon_unit_01') ?? kit.parts[0];
+        if (mainPart) {
+          mainPart.material.envMapIntensity = 1.05;
+          group.add(createArchInstancedMesh(mainPart.geometry, mainPart.material, placements.aircon));
+        }
+      })
+      .catch(() => {});
+  }
+}
+
+function collectParkBlock(
+  grassGeos: THREE.BufferGeometry[],
+  plazaGeos: THREE.BufferGeometry[],
+  waterGeos: THREE.BufferGeometry[],
   cx: number,
   cz: number,
   span: number,
@@ -809,35 +1474,18 @@ function buildParkBlock(
   const geo = new THREE.PlaneGeometry(span + 4, span + 4, 12, 12);
   geo.rotateX(-Math.PI / 2);
   conformPlaneToTerrain(geo, cx, cz, 0.08);
-  const grassTex = loadRealPBRSet('grass', { repeatX: 8, repeatY: 8 });
-  const grassMat = new THREE.MeshStandardMaterial({
-    map: grassTex.map,
-    normalMap: grassTex.normalMap,
-    roughnessMap: grassTex.roughnessMap,
-    roughness: 0.94,
-    metalness: 0.0,
-  });
-  const grass = new THREE.Mesh(geo, grassMat);
-  grass.position.set(cx, 0, cz);
-  grass.receiveShadow = true;
-  group.add(grass);
+  geo.translate(cx, 0, cz);
+  grassGeos.push(geo);
 
   // Central plaza stone ring & fountain
   const fy = getTerrainHeight(cx, cz);
-  const plaza = new THREE.Mesh(
-    new THREE.CylinderGeometry(9, 9.6, 0.5, 20),
-    new THREE.MeshStandardMaterial({ color: 0xc5bfb4, roughness: 0.85 })
-  );
-  plaza.position.set(cx, fy + 0.25, cz);
-  plaza.receiveShadow = true;
-  group.add(plaza);
+  const plaza = new THREE.CylinderGeometry(9, 9.6, 0.5, 20);
+  plaza.translate(cx, fy + 0.25, cz);
+  plazaGeos.push(plaza);
 
-  const waterPool = new THREE.Mesh(
-    new THREE.CylinderGeometry(5.5, 5.5, 0.65, 20),
-    new THREE.MeshStandardMaterial({ color: 0x257c94, roughness: 0.12, metalness: 0.2 })
-  );
-  waterPool.position.set(cx, fy + 0.45, cz);
-  group.add(waterPool);
+  const waterPool = new THREE.CylinderGeometry(5.5, 5.5, 0.65, 20);
+  waterPool.translate(cx, fy + 0.45, cz);
+  waterGeos.push(waterPool);
 
   for (let i = 0; i < 14; i++) {
     const angle = (i / 14) * Math.PI * 2 + rng() * 0.2;
@@ -1762,11 +2410,13 @@ function buildPerimeterWalls(group: THREE.Group, colliders: BuildingCollider[]):
   // Realistic 1.15m San Francisco concrete highway Jersey barriers (keeps the sunset HDRI horizon wide open!)
   const barrierH = 1.15;
 
+  const barrierGeos: THREE.BufferGeometry[] = [];
+
   // West boundary
   const westX = CITY_MIN - 12;
-  const wMesh = new THREE.Mesh(new THREE.BoxGeometry(1.1, barrierH, span), wallMat);
-  wMesh.position.set(westX, getTerrainHeight(westX, 0) + barrierH * 0.5, 0);
-  group.add(wMesh);
+  const wGeo = new THREE.BoxGeometry(1.1, barrierH, span);
+  wGeo.translate(westX, getTerrainHeight(westX, 0) + barrierH * 0.5, 0);
+  barrierGeos.push(wGeo);
   colliders.push({
     minX: westX - 4,
     maxX: westX + 1.5,
@@ -1777,9 +2427,9 @@ function buildPerimeterWalls(group: THREE.Group, colliders: BuildingCollider[]):
 
   // North boundary
   const northZ = CITY_MIN - 12;
-  const nMesh = new THREE.Mesh(new THREE.BoxGeometry(span, barrierH, 1.1), wallMat);
-  nMesh.position.set(0, getTerrainHeight(0, northZ) + barrierH * 0.5, northZ);
-  group.add(nMesh);
+  const nGeo = new THREE.BoxGeometry(span, barrierH, 1.1);
+  nGeo.translate(0, getTerrainHeight(0, northZ) + barrierH * 0.5, northZ);
+  barrierGeos.push(nGeo);
   colliders.push({
     minX: CITY_MIN - 20,
     maxX: BAY_SHORELINE_X + 30,
@@ -1790,9 +2440,9 @@ function buildPerimeterWalls(group: THREE.Group, colliders: BuildingCollider[]):
 
   // South boundary
   const southZ = CITY_MAX + 12;
-  const sMesh = new THREE.Mesh(new THREE.BoxGeometry(span, barrierH, 1.1), wallMat);
-  sMesh.position.set(0, getTerrainHeight(0, southZ) + barrierH * 0.5, southZ);
-  group.add(sMesh);
+  const sGeo = new THREE.BoxGeometry(span, barrierH, 1.1);
+  sGeo.translate(0, getTerrainHeight(0, southZ) + barrierH * 0.5, southZ);
+  barrierGeos.push(sGeo);
   colliders.push({
     minX: CITY_MIN - 20,
     maxX: BAY_SHORELINE_X + 30,
@@ -1800,6 +2450,12 @@ function buildPerimeterWalls(group: THREE.Group, colliders: BuildingCollider[]):
     maxZ: southZ + 4,
     maxY: 60,
   });
+
+  const mergedBarrier = mergeGeometries(barrierGeos, false);
+  barrierGeos.forEach((g) => g.dispose());
+  if (mergedBarrier) {
+    group.add(new THREE.Mesh(mergedBarrier, wallMat));
+  }
 
   // Lived-in San Francisco street dressing: Muni Glass Transit Shelters + GPU-instanced curbside parked sculpted cars!
   buildMuniSheltersAndParkedCars(group);
