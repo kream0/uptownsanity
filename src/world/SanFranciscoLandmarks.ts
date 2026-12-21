@@ -22,11 +22,13 @@ import {
   HALF_ROAD,
   ROAD_WIDTH,
   SIDEWALK_WIDTH,
+  WATER_LEVEL,
   getTerrainHeight,
 } from './Terrain';
 import {
   batchGroupByMaterial,
   batchGroupByPBRBucket,
+  createBayBridge,
   createPowellCableCar,
 } from './PhotoLandmarks';
 import { extractBakedFloat32Geometry, loadSculptedGLB } from '../engine/RealAssetLoader';
@@ -44,7 +46,7 @@ export interface CableCar {
  * Iconic San Francisco World-Building & Nature Set Dressing:
  * - Chinatown Dragon Gate with pagoda eaves & glowing red lanterns
  * - Animated San Francisco Cable Cars gliding up & down hilly central avenues
- * - Embarcadero waterfront palm trees
+ * - Embarcadero waterfront palm trees & silver-steel SF-Oakland Bay Bridge span
  * - Interactive GPU-instanced Park Grass Field with coastal wind + car-tire bending (TSL positionNode)!
  * - Street-level storefront awnings & glowing neon signs for scale & storytelling
  */
@@ -58,11 +60,19 @@ export class SanFranciscoLandmarks {
 
   constructor() {
     this.buildChinatownGate();
+    this.buildBayBridge();
     this.buildCableCars();
     this.buildEmbarcaderoPalms();
     this.buildInteractiveParkGrass();
     this.buildStorefrontAwningsAndNeon();
     this.buildMuniCatenaryWires();
+  }
+
+  private buildBayBridge(): void {
+    const bayBridge = createBayBridge(this.emissiveMaterials);
+    bayBridge.position.set(BAY_SHORELINE_X + 340, WATER_LEVEL, 345);
+    bayBridge.rotation.y = -0.16;
+    this.group.add(bayBridge);
   }
 
   private buildChinatownGate(): void {

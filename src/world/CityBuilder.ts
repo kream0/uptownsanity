@@ -49,8 +49,11 @@ import {
 } from '../engine/WeatherMaterials';
 import {
   batchGroupByMaterial,
+  createCoitTower,
+  createFerryBuilding,
   createFullGoldenGateBridge,
   createPaintedLadyVictorian,
+  createTransamericaPyramid,
 } from './PhotoLandmarks';
 import { getContactShadowTexture } from '../gameplay/CarBuilder';
 
@@ -469,7 +472,7 @@ export function buildSanFranciscoCity(): CityBuildResult {
       }
 
       if (isCoitBlock) {
-        buildCoitTowerBlock(group, centerX, centerZ, blockSpan, colliders, treePositions, rng);
+        buildCoitTowerBlock(group, centerX, centerZ, blockSpan, colliders, treePositions, emissiveMaterials, rng);
         continue;
       }
 
@@ -1423,40 +1426,12 @@ function buildTransamericaPyramid(
   beaconCoords: Array<{ x: number; y: number; z: number }>
 ): void {
   const baseY = getTerrainHeight(cx, cz);
-  const pyramidTex = loadRealPBRSet('facade_glass_3', { hasMetal: true, repeatX: 2, repeatY: 6 });
-  const mat = new THREE.MeshStandardMaterial({
-    map: pyramidTex.map,
-    normalMap: pyramidTex.normalMap,
-    roughnessMap: pyramidTex.roughnessMap,
-    metalnessMap: pyramidTex.metalnessMap,
-    color: 0xe8ecee,
-    roughness: 0.42,
-    metalness: 0.35,
-    envMapIntensity: 1.6,
-  });
-  emissiveMaterials.push(mat);
-
-  const pyramidGroup = new THREE.Group();
-  // Tapered 4-sided pyramid shaft
-  const shaft = new THREE.Mesh(new THREE.ConeGeometry(span * 0.46, 155, 4), mat);
-  shaft.rotation.y = Math.PI / 4;
-  shaft.position.set(cx, baseY + 77.5 - 4, cz);
-  pyramidGroup.add(shaft);
-
-  // Signature twin elevator wings
-  const wingGeo = new THREE.BoxGeometry(8, 86, 10);
-  const wingL = new THREE.Mesh(wingGeo, mat);
-  wingL.position.set(cx - 15, baseY + 43, cz);
-  pyramidGroup.add(wingL);
-
-  const wingR = new THREE.Mesh(wingGeo, mat);
-  wingR.position.set(cx + 15, baseY + 43, cz);
-  pyramidGroup.add(wingR);
-
-  group.add(batchGroupByMaterial(pyramidGroup));
+  const pyramid = createTransamericaPyramid(span, emissiveMaterials);
+  pyramid.position.set(cx, baseY, cz);
+  group.add(pyramid);
 
   // Share aviation spire beacon with batched beaconInst (-1 DC!)
-  beaconCoords.push({ x: cx, y: baseY + 153, z: cz });
+  beaconCoords.push({ x: cx, y: baseY + 163, z: cz });
 
   const half = span * 0.34;
   colliders.push({
@@ -1464,7 +1439,7 @@ function buildTransamericaPyramid(
     maxX: cx + half,
     minZ: cz - half,
     maxZ: cz + half,
-    maxY: baseY + 150,
+    maxY: baseY + 162,
   });
 }
 
@@ -1475,34 +1450,20 @@ function buildCoitTowerBlock(
   span: number,
   colliders: BuildingCollider[],
   trees: Array<{ x: number; y: number; z: number; scale: number }>,
+  emissiveMaterials: CityPBRMaterial[],
   rng: () => number
 ): void {
   const baseY = getTerrainHeight(cx, cz);
-  const plasterTex = loadRealPBRSet('plaster', { repeatX: 2, repeatY: 4 });
-  const concrete = new THREE.MeshStandardMaterial({
-    map: plasterTex.map,
-    normalMap: plasterTex.normalMap,
-    roughnessMap: plasterTex.roughnessMap,
-    color: 0xe6e1d8,
-    roughness: 0.78,
-    metalness: 0.05,
-  });
-  const coitGroup = new THREE.Group();
-  const tower = new THREE.Mesh(new THREE.CylinderGeometry(7.2, 8.6, 56, 16), concrete);
-  tower.position.set(cx, baseY + 26, cz);
-  coitGroup.add(tower);
-
-  const lantern = new THREE.Mesh(new THREE.CylinderGeometry(5.2, 6.4, 8, 16), concrete);
-  lantern.position.set(cx, baseY + 58, cz);
-  coitGroup.add(lantern);
-  group.add(batchGroupByMaterial(coitGroup));
+  const coit = createCoitTower(emissiveMaterials);
+  coit.position.set(cx, baseY, cz);
+  group.add(coit);
 
   colliders.push({
-    minX: cx - 9,
-    maxX: cx + 9,
-    minZ: cz - 9,
-    maxZ: cz + 9,
-    maxY: baseY + 62,
+    minX: cx - 11,
+    maxX: cx + 11,
+    minZ: cz - 11,
+    maxZ: cz + 11,
+    maxY: baseY + 67,
   });
 
   for (let i = 0; i < 12; i++) {
@@ -1534,49 +1495,22 @@ function buildEmbarcaderoWaterfront(
     pier.position.set(BAY_SHORELINE_X + 21, -0.35, pz);
     waterfrontGroup.add(pier);
   }
-
-  // Ferry Building Clocktower on central pier using real photoscanned sandstone facade
-  const ferryTex = loadRealPBRSet('facade_tower_1', { hasEmissive: true, repeatX: 3, repeatY: 2 });
-  const ferryMat = new THREE.MeshStandardMaterial({
-    map: ferryTex.map,
-    normalMap: ferryTex.normalMap,
-    roughnessMap: ferryTex.roughnessMap,
-    emissiveMap: ferryTex.emissiveMap,
-    color: 0xe6dfd2,
-    emissive: new THREE.Color(0xffe1a6),
-    emissiveIntensity: 0.3,
-    roughness: 0.72,
-  });
-  emissiveMaterials.push(ferryMat);
-
-  const terminal = new THREE.Mesh(new THREE.BoxGeometry(16, 16, 72), ferryMat);
-  terminal.position.set(BAY_SHORELINE_X + 18, 7.6, 0);
-  waterfrontGroup.add(terminal);
-
-  const clockTower = new THREE.Mesh(new THREE.BoxGeometry(10, 56, 10), ferryMat);
-  clockTower.position.set(BAY_SHORELINE_X + 18, 28, 0);
-  waterfrontGroup.add(clockTower);
-
-  // Clockface glowing disc
-  const clockFace = new THREE.Mesh(
-    new THREE.CircleGeometry(3.2, 16),
-    new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      emissive: new THREE.Color(0xfff1c9),
-      emissiveIntensity: 1.8,
-    })
-  );
-  clockFace.position.set(BAY_SHORELINE_X + 12.9, 44, 0);
-  clockFace.rotation.y = -Math.PI / 2;
-  waterfrontGroup.add(clockFace);
   group.add(batchGroupByMaterial(waterfrontGroup));
+
+  // Iconic Beaux-Arts Embarcadero Ferry Building (arched colonnade Grand Nave + stepped Seville Giralda clock tower + 4 glowing Roman clock faces!)
+  // Mounted in its own named holder group so `upgradeFerryBuildingWithGLB()` can swap in a TRELLIS.2 GLB cleanly later.
+  const ferryHolder = new THREE.Group();
+  ferryHolder.name = 'sf_ferry_building_holder';
+  ferryHolder.position.set(BAY_SHORELINE_X + 18, 0.25, 0);
+  ferryHolder.add(createFerryBuilding(emissiveMaterials));
+  group.add(ferryHolder);
 
   colliders.push({
     minX: BAY_SHORELINE_X + 10,
     maxX: BAY_SHORELINE_X + 26,
-    minZ: -36,
-    maxZ: 36,
-    maxY: 56,
+    minZ: -38,
+    maxZ: 38,
+    maxY: 74,
   });
 }
 

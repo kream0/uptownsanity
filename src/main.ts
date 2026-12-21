@@ -32,7 +32,7 @@ import { Minimap } from './ui/Minimap';
 import { HUDController, MissionConfig } from './ui/HUDController';
 
 type GameState = 'menu' | 'countdown' | 'playing' | 'cruise' | 'paused' | 'ended';
-type QAShotId = 'showroom' | 'chase' | 'intersection' | 'dusk_rain';
+type QAShotId = 'showroom' | 'chase' | 'intersection' | 'dusk_rain' | 'skyline';
 
 interface QAStats {
   backend: RendererBackend;
@@ -1195,6 +1195,22 @@ class UptownSanityGame {
         pos: new THREE.Vector3(camX, camY, camZ),
         lookAt: new THREE.Vector3(2 * BLOCK_STRIDE - 3.0, lookY, -28),
         fov: 48,
+      };
+    } else if (shot === 'skyline') {
+      // skyline: Elevated Embarcadero / SF Bay overlook framing SF Bay water, Ferry Building,
+      // Transamerica Pyramid, Coit Tower, Golden Gate Bridge & Marin Headlands
+      this.state = 'paused';
+      this.activeMode = 'cruise';
+      this.hud.showHUD('cruise');
+      this.hud.hideResult();
+      this.pipeline.applySettings({ tod: 'golden', weather: 'clear' });
+      this.player.reset(3 * BLOCK_STRIDE, 0, Math.PI);
+      this.target.visual.root.visible = false;
+
+      this.qaCameraLock = {
+        pos: new THREE.Vector3(415, 58, 195),
+        lookAt: new THREE.Vector3(230, 24, -220),
+        fov: 58,
       };
     } else {
       // dusk_rain: Dusk / Rain Look-Dev with wet asphalt puddles, rain streaks, lamps & emissives
