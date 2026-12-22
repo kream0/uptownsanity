@@ -9,9 +9,14 @@ import {
   floor,
   fract,
   materialRoughness,
+  max,
   positionGeometry,
+  pow,
   sin,
+  texture,
+  uv,
   vec3,
+  vec4,
 } from 'three/tsl';
 import { loadSculptedGLB } from '../engine/RealAssetLoader';
 import { bakeDeQuantizedFloat32Geometry, batchGroupByPBRBucket } from '../world/PhotoLandmarks';
@@ -22,6 +27,7 @@ export type VehiclePresetId =
   | 'bus'
   | 'panoz'
   | 'cab'
+  | 'vintage'
   | 'target'
   | 'traffic';
 
@@ -54,8 +60,8 @@ export const VEHICLE_SPECS: Record<VehiclePresetId, VehicleSpec> = {
     grip: 9.2,
     driftGrip: 2.6,
     length: 4.66,
-    width: 1.88,
-    height: 1.31,
+    width: 1.84,
+    height: 1.35,
     maxHp: 100,
     ramMultiplier: 1.15,
   },
@@ -69,9 +75,9 @@ export const VEHICLE_SPECS: Record<VehiclePresetId, VehicleSpec> = {
     turnRate: 2.7,
     grip: 10.0,
     driftGrip: 3.1,
-    length: 4.95,
-    width: 1.94,
-    height: 1.42,
+    length: 5.05,
+    width: 2.08,
+    height: 1.66,
     maxHp: 130,
     ramMultiplier: 1.35,
   },
@@ -86,25 +92,25 @@ export const VEHICLE_SPECS: Record<VehiclePresetId, VehicleSpec> = {
     grip: 8.2,
     driftGrip: 3.6,
     length: 8.8,
-    width: 2.48,
-    height: 2.85,
+    width: 2.75,
+    height: 3.25,
     maxHp: 220,
     ramMultiplier: 1.85,
   },
   panoz: {
     id: 'panoz',
-    name: 'Panoz GTR-1',
-    mass: 1280,
+    name: '458 Spider GT',
+    mass: 1340,
     accel: 46,
-    maxSpeed: 65,
+    maxSpeed: 66,
     brakeForce: 58,
-    turnRate: 3.0,
-    grip: 11.2,
+    turnRate: 3.05,
+    grip: 11.4,
     driftGrip: 3.4,
-    length: 4.72,
-    width: 2.02,
-    height: 1.14,
-    maxHp: 75,
+    length: 4.52,
+    width: 2.12,
+    height: 1.24,
+    maxHp: 80,
     ramMultiplier: 0.95,
   },
   cab: {
@@ -117,11 +123,27 @@ export const VEHICLE_SPECS: Record<VehiclePresetId, VehicleSpec> = {
     turnRate: 2.85,
     grip: 9.8,
     driftGrip: 2.5,
-    length: 4.74,
-    width: 1.88,
-    height: 1.42,
+    length: 4.95,
+    width: 1.82,
+    height: 1.44,
     maxHp: 110,
     ramMultiplier: 1.1,
+  },
+  vintage: {
+    id: 'vintage',
+    name: '30s GP Racer',
+    mass: 1080,
+    accel: 36,
+    maxSpeed: 52,
+    brakeForce: 48,
+    turnRate: 3.15,
+    grip: 9.6,
+    driftGrip: 2.3,
+    length: 3.95,
+    width: 1.66,
+    height: 1.42,
+    maxHp: 85,
+    ramMultiplier: 0.9,
   },
   target: {
     id: 'target',
@@ -133,9 +155,9 @@ export const VEHICLE_SPECS: Record<VehiclePresetId, VehicleSpec> = {
     turnRate: 2.5,
     grip: 8.8,
     driftGrip: 3.0,
-    length: 5.08,
-    width: 1.95,
-    height: 1.33,
+    length: 4.95,
+    width: 2.08,
+    height: 1.41,
     maxHp: 100,
     ramMultiplier: 0.75,
   },
@@ -149,9 +171,9 @@ export const VEHICLE_SPECS: Record<VehiclePresetId, VehicleSpec> = {
     turnRate: 2.2,
     grip: 9.0,
     driftGrip: 4.0,
-    length: 4.5,
-    width: 1.82,
-    height: 1.4,
+    length: 4.9,
+    width: 1.84,
+    height: 1.38,
     maxHp: 60,
     ramMultiplier: 0.6,
   },
@@ -184,20 +206,20 @@ export function getContactShadowTexture(): THREE.CanvasTexture {
   ctx.clearRect(0, 0, 256, 256);
 
   // Soft wide outer ambient penumbra
-  const outer = ctx.createRadialGradient(128, 128, 22, 128, 128, 122);
-  outer.addColorStop(0, 'rgba(0, 0, 0, 0.86)');
-  outer.addColorStop(0.54, 'rgba(0, 0, 0, 0.58)');
-  outer.addColorStop(0.82, 'rgba(0, 0, 0, 0.18)');
+  const outer = ctx.createRadialGradient(128, 128, 20, 128, 128, 120);
+  outer.addColorStop(0, 'rgba(0, 0, 0, 0.94)');
+  outer.addColorStop(0.52, 'rgba(0, 0, 0, 0.68)');
+  outer.addColorStop(0.8, 'rgba(0, 0, 0, 0.22)');
   outer.addColorStop(1, 'rgba(0, 0, 0, 0)');
   ctx.fillStyle = outer;
   ctx.fillRect(0, 0, 256, 256);
 
   // Crisp dark under-chassis elliptical umbra core (grounds vehicle weight to SF asphalt!)
   ctx.save();
-  ctx.filter = 'blur(10px)';
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.82)';
+  ctx.filter = 'blur(9px)';
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.90)';
   ctx.beginPath();
-  ctx.roundRect(56, 30, 144, 196, 36);
+  ctx.roundRect(54, 28, 148, 200, 36);
   ctx.fill();
   ctx.restore();
 
@@ -211,10 +233,10 @@ export function getContactShadowTexture(): THREE.CanvasTexture {
   for (const [wx, wy] of wheelPts) {
     ctx.save();
     ctx.translate(wx, wy);
-    ctx.scale(0.82, 1.35);
+    ctx.scale(0.84, 1.38);
     const wg = ctx.createRadialGradient(0, 0, 3, 0, 0, 26);
-    wg.addColorStop(0, 'rgba(0, 0, 0, 0.96)');
-    wg.addColorStop(0.55, 'rgba(0, 0, 0, 0.50)');
+    wg.addColorStop(0, 'rgba(0, 0, 0, 0.98)');
+    wg.addColorStop(0.58, 'rgba(0, 0, 0, 0.58)');
     wg.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = wg;
     ctx.fillRect(-28, -28, 56, 56);
@@ -1413,6 +1435,23 @@ export function buildVehicleMesh(
 }
 
 let _trafficModelCounter = 0;
+let _brakeGlowTex: THREE.CanvasTexture | null = null;
+
+function getBrakeGlowTexture(): THREE.CanvasTexture {
+  if (_brakeGlowTex) return _brakeGlowTex;
+  const glowCanvas = document.createElement('canvas');
+  glowCanvas.width = 64;
+  glowCanvas.height = 64;
+  const gctx = glowCanvas.getContext('2d')!;
+  const rg = gctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+  rg.addColorStop(0, 'rgba(255, 50, 35, 0.78)');
+  rg.addColorStop(0.42, 'rgba(220, 20, 15, 0.30)');
+  rg.addColorStop(1, 'rgba(180, 0, 0, 0)');
+  gctx.fillStyle = rg;
+  gctx.fillRect(0, 0, 64, 64);
+  _brakeGlowTex = new THREE.CanvasTexture(glowCanvas);
+  return _brakeGlowTex;
+}
 
 function pickGlbForPreset(preset: VehiclePresetId): string {
   switch (preset) {
@@ -1421,15 +1460,18 @@ function pickGlbForPreset(preset: VehiclePresetId): string {
     case 'target':
       return 'rival_charger_68.glb';
     case 'panoz':
-      return 'grand_tourer.glb';
+      return 'ferrari_supercar.glb';
     case 'interceptor':
       return 'sfpd_cruiser_68.glb';
     case 'cab':
       return 'taxi_sedan.glb';
     case 'bus':
       return 'city_bus.glb';
+    case 'vintage':
+      return 'vintage_racing_car.glb';
     case 'traffic': {
-      const pool = ['fancy_sedan.glb', 'wedge_coupe.glb', 'muscle_coupe.glb', 'delivery_van.glb', 'taxi_sedan.glb'];
+      // Exclusively use #121-decimated 9K-tri 2-DC photorealistic SF sedans & cabs (cuts -14 DC in wide skyline!)
+      const pool = ['fancy_sedan.glb', 'taxi_sedan.glb'];
       return pool[_trafficModelCounter++ % pool.length];
     }
   }
@@ -1443,6 +1485,7 @@ function createHeroAutomotivePaintMaterial(opts: {
   color: number;
   metalness: number;
   roughness: number;
+  clearcoat?: number;
   clearcoatRoughness: number;
   envMapIntensity: number;
   flakeStrength: number;
@@ -1451,7 +1494,7 @@ function createHeroAutomotivePaintMaterial(opts: {
     color: opts.color,
     metalness: opts.metalness,
     roughness: opts.roughness,
-    clearcoat: 1.0,
+    clearcoat: opts.clearcoat ?? 0.65,
     clearcoatRoughness: opts.clearcoatRoughness,
     envMapIntensity: opts.envMapIntensity,
   });
@@ -1469,8 +1512,52 @@ function createHeroAutomotivePaintMaterial(opts: {
 }
 
 /**
- * Collapses a background traffic car's multi-mesh wheel node into 1 vertex-colored Mesh
- * centered at its local axle origin (cuts ~8-12 DC across moving traffic while preserving spin/steer!).
+ * Creates a rich, high-contrast automotive MeshPhysicalNodeMaterial for single-atlas
+ * textured fleet GLBs (Mustang, Charger, SFPD, Taxi, Luxury Coupe, City Bus).
+ * Deepens baked mid-tones/windows via a power-law contrast curve + controlled clearcoat
+ * so horizontal hoods/roofs stay deeply saturated and glossy (ZERO milky sky haze!).
+ */
+function createRichTexturedAutomotiveMaterial(
+  srcMat: THREE.MeshStandardMaterial,
+  opts: {
+    contrast: number;
+    tintHex: number;
+    roughness: number;
+    metalness: number;
+    clearcoat: number;
+    clearcoatRoughness: number;
+    envMapIntensity: number;
+  }
+): MeshPhysicalNodeMaterial {
+  if (srcMat.map) srcMat.map.colorSpace = THREE.SRGBColorSpace;
+  const mat = new MeshPhysicalNodeMaterial({
+    normalMap: srcMat.normalMap ?? null,
+    roughnessMap: srcMat.roughnessMap ?? null,
+    metalnessMap: srcMat.metalnessMap ?? null,
+    roughness: opts.roughness,
+    metalness: opts.metalness,
+    clearcoat: opts.clearcoat,
+    clearcoatRoughness: opts.clearcoatRoughness,
+    envMapIntensity: opts.envMapIntensity,
+  });
+
+  if (srcMat.map) {
+    const tint = new THREE.Color(opts.tintHex);
+    const tintVec = vec3(tint.r, tint.g, tint.b);
+    const expVal = float(opts.contrast);
+    const texNode = texture(srcMat.map, uv());
+    mat.colorNode = Fn(() => {
+      const base = texNode;
+      // Deepen washed-out mid-grey windows/crevices while keeping chrome & bright livery crisp
+      const deepened = pow(max(base.rgb, vec3(0.001, 0.001, 0.001)), vec3(expVal, expVal, expVal));
+      return vec4(deepened.mul(tintVec), base.a);
+    })();
+  }
+  return mat;
+}
+
+/**
+ * Collapses a multi-mesh wheel node into 1 vertex-colored Mesh centered at its local axle origin.
  */
 function collapseTrafficWheelMesh(spinGroup: THREE.Group): void {
   spinGroup.updateMatrixWorld(true);
@@ -1497,16 +1584,27 @@ function collapseTrafficWheelMesh(spinGroup: THREE.Group): void {
   const mat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     vertexColors: true,
-    roughness: 0.62,
-    metalness: 0.28,
-    envMapIntensity: 0.95,
+    roughness: 0.56,
+    metalness: 0.34,
+    envMapIntensity: 0.85,
   });
   const mesh = new THREE.Mesh(merged, mat);
-  mesh.castShadow = true;
+  mesh.castShadow = false;
   mesh.receiveShadow = true;
   spinGroup.clear();
   spinGroup.add(mesh);
 }
+
+const V6_RIGGED_WHEELS_GLBS = new Set([
+  'hero_mustang_68.glb',
+  'rival_charger_68.glb',
+  'ferrari_supercar.glb',
+  'sfpd_cruiser_68.glb',
+  'taxi_sedan.glb',
+  'fancy_sedan.glb',
+  'city_bus.glb',
+  'vintage_racing_car.glb',
+]);
 
 function upgradeVehicleWithSculptedGLB(
   built: BuiltVehicleMesh,
@@ -1520,13 +1618,21 @@ function upgradeVehicleWithSculptedGLB(
   colorOverride?: number
 ): void {
   const filename = pickGlbForPreset(preset);
-  const isMultiPartHero = filename === 'hero_mustang_68.glb' || filename === 'rival_charger_68.glb';
+  const isTraffic = preset === 'traffic';
+  const isFerrari = filename === 'ferrari_supercar.glb';
+  const isVintage = filename === 'vintage_racing_car.glb';
   const isSfpdCruiser = filename === 'sfpd_cruiser_68.glb';
-  const preserveLivery =
+  const isV6MintCar =
+    filename === 'hero_mustang_68.glb' ||
+    filename === 'rival_charger_68.glb' ||
     filename === 'sfpd_cruiser_68.glb' ||
-    filename === 'police_sedan.glb' ||
     filename === 'taxi_sedan.glb' ||
-    filename === 'city_bus.glb' ||
+    filename === 'fancy_sedan.glb' ||
+    filename === 'city_bus.glb';
+  const preserveLivery =
+    isV6MintCar ||
+    isVintage ||
+    filename === 'police_sedan.glb' ||
     filename === 'delivery_van.glb';
 
   loadSculptedGLB(filename)
@@ -1556,10 +1662,10 @@ function upgradeVehicleWithSculptedGLB(
       model.position.set(-center.x * scale, -box.min.y * scale, -center.z * scale);
       wrapper.add(model);
 
-      // Scale grounded under-chassis contact shadow to match the exact sculpted GLB width & wheelbase!
+      // Scale grounded under-chassis radial contact shadow to match the exact sculpted GLB width & wheelbase (clean NormalBlending, zero MultiplyBlending grey boxes!)
       if (built.contactShadow) {
-        const targetW = size.x * scale * 1.24;
-        const targetL = size.z * scale * 1.14;
+        const targetW = size.x * scale * (isFerrari ? 1.12 : 1.2);
+        const targetL = size.z * scale * (isFerrari ? 1.08 : 1.12);
         built.contactShadow.scale.set(
           targetW / (spec.width * 1.32),
           targetL / (spec.length * 1.15),
@@ -1567,49 +1673,52 @@ function upgradeVehicleWithSculptedGLB(
         );
       }
 
-      // Build dedicated r187 TSL automotive clearcoat paint & smoked glass materials for Hero Mustang & Rival Charger!
-      let heroPaintMat: MeshPhysicalNodeMaterial | null = null;
-      let heroGlassMat: THREE.MeshPhysicalMaterial | null = null;
-      if (filename === 'hero_mustang_68.glb') {
-        heroPaintMat = createHeroAutomotivePaintMaterial({
-          color: 0x0a3520, // Iconic 1968 Bullitt Dark Highland Green metallic lacquer
-          metalness: 0.56,
-          roughness: 0.2,
-          clearcoatRoughness: 0.055,
-          envMapIntensity: 1.35,
-          flakeStrength: 0.055,
+      // Dedicated Ferrari Rosso Corsa clearcoat lacquer, dark tinted windshield glass, smoked projector lens & metallic alloy rims!
+      let ferrariPaintMat: MeshPhysicalNodeMaterial | null = null;
+      let ferrariGlassMat: THREE.MeshPhysicalMaterial | null = null;
+      let ferrariHeadlightGlassMat: THREE.MeshPhysicalMaterial | null = null;
+      let ferrariAlloyMat: THREE.MeshStandardMaterial | null = null;
+      if (isFerrari) {
+        ferrariPaintMat = createHeroAutomotivePaintMaterial({
+          color: 0xc20f15, // Deep sculpted Ferrari Rosso Corsa lacquer
+          metalness: 0.34,
+          roughness: 0.18,
+          clearcoat: 0.55,
+          clearcoatRoughness: 0.06,
+          envMapIntensity: 0.92,
+          flakeStrength: 0.035,
         });
-        built.paintMaterial = heroPaintMat as unknown as THREE.MeshStandardMaterial;
-      } else if (filename === 'rival_charger_68.glb') {
-        heroPaintMat = createHeroAutomotivePaintMaterial({
-          color: 0x0d0f13, // Iconic 1968 Bullitt Triple Black gloss lacquer
-          metalness: 0.32,
-          roughness: 0.15,
-          clearcoatRoughness: 0.045,
-          envMapIntensity: 1.45,
-          flakeStrength: 0.03,
-        });
-        built.paintMaterial = heroPaintMat as unknown as THREE.MeshStandardMaterial;
-      }
-
-      if (isMultiPartHero) {
-        heroGlassMat = new THREE.MeshPhysicalMaterial({
-          color: 0x0e1519,
-          roughness: 0.05,
-          metalness: 0.08,
-          clearcoat: 1.0,
-          clearcoatRoughness: 0.03,
+        built.paintMaterial = ferrariPaintMat as unknown as THREE.MeshStandardMaterial;
+        ferrariGlassMat = new THREE.MeshPhysicalMaterial({
+          color: 0x0b1118,
+          roughness: 0.08,
+          metalness: 0.25,
+          clearcoat: 0.55,
+          clearcoatRoughness: 0.06,
           transparent: true,
-          opacity: 0.72,
+          opacity: 0.68,
           depthWrite: false,
           side: THREE.DoubleSide,
-          envMapIntensity: 1.45,
+          envMapIntensity: 0.95,
         });
-        heroGlassMat.userData.useDynamicProbe = true;
+        ferrariHeadlightGlassMat = new THREE.MeshPhysicalMaterial({
+          color: 0x18202a,
+          roughness: 0.08,
+          metalness: 0.35,
+          clearcoat: 0.5,
+          transparent: true,
+          opacity: 0.54,
+          depthWrite: false,
+          envMapIntensity: 1.05,
+        });
+        ferrariAlloyMat = new THREE.MeshStandardMaterial({
+          color: 0xcfd5dc,
+          metalness: 0.85,
+          roughness: 0.22,
+          envMapIntensity: 1.2,
+        });
       }
 
-      // Enhance materials for photorealistic clearcoat HDRI reflections & working brake/headlights
-      // Deduplicate cloned materials per GLB so shared-material sub-meshes batch cleanly!
       const matCache = new Map<THREE.Material, THREE.Material>();
       const preserveMats = new Set<THREE.Material>([
         paintMat,
@@ -1617,19 +1726,22 @@ function upgradeVehicleWithSculptedGLB(
         brakeLightMat,
         headlightMat,
       ]);
-      if (heroPaintMat) preserveMats.add(heroPaintMat);
-      if (heroGlassMat) preserveMats.add(heroGlassMat);
-      if (!isMultiPartHero && preset !== 'traffic') {
+      if (ferrariPaintMat) preserveMats.add(ferrariPaintMat);
+      if (ferrariGlassMat) preserveMats.add(ferrariGlassMat);
+      if (ferrariHeadlightGlassMat) preserveMats.add(ferrariHeadlightGlassMat);
+      if (ferrariAlloyMat) preserveMats.add(ferrariAlloyMat);
+      if (!isTraffic) {
         preserveMats.add(chromeMat);
       }
 
       model.traverse((obj) => {
         if (!(obj instanceof THREE.Mesh)) return;
-        // Critical for hardware GPU MeshPhysicalMaterial / GTAO / shadowNormalBias: guarantee valid smooth normals!
         if (!obj.geometry.attributes.normal) {
           obj.geometry.computeVertexNormals();
         }
-        obj.castShadow = true;
+        const objName = (obj.name || '').toLowerCase();
+        // Background traffic cars & dark inner wheelwell liners skip shadow-map pass (grounded by dark radial contactShadow -> cuts ~55 DC & ~110K shadow tris!)
+        obj.castShadow = !isTraffic && !objName.includes('wheelwell');
         obj.receiveShadow = true;
 
         const origMats = Array.isArray(obj.material) ? obj.material : [obj.material];
@@ -1640,174 +1752,200 @@ function upgradeVehicleWithSculptedGLB(
           const m = rawMat as THREE.MeshStandardMaterial;
           const mName = (m.name || '').toLowerCase();
 
-          // Dedicated multi-part hero & rival named material routing (hero_mustang_68.glb & rival_charger_68.glb)
-          if (isMultiPartHero) {
-            if (mName === 'body_paint' && heroPaintMat) {
-              matCache.set(rawMat, heroPaintMat);
-              return heroPaintMat;
+          // 1. Ferrari 458 Spider GT (MIT, #121 merged 5-mesh GLB) material routing
+          if (isFerrari) {
+            if ((mName === 'body_color' || mName === 'leather_red') && ferrariPaintMat) {
+              matCache.set(rawMat, ferrariPaintMat);
+              return ferrariPaintMat;
             }
-            if (mName === 'glass_smoked' && heroGlassMat) {
-              matCache.set(rawMat, heroGlassMat);
-              return heroGlassMat;
+            // In #121 merged ferrari_supercar.glb, dark tinted windshield & headlight lens share 'Taillight_Glass' (alphaMode=BLEND, #0b1118)!
+            if (
+              mName === 'taillight_glass' ||
+              mName === '_0098_dodgerblue' ||
+              mName === 'glass' ||
+              objName === 'glass' ||
+              mName.includes('glass')
+            ) {
+              if (ferrariGlassMat) {
+                matCache.set(rawMat, ferrariGlassMat);
+                return ferrariGlassMat;
+              }
             }
-            if (mName === 'brakelight_lens') {
+            if (mName === 'turn_signal_led') {
               matCache.set(rawMat, brakeLightMat);
               return brakeLightMat;
             }
-            if (mName === 'headlight_lens') {
-              matCache.set(rawMat, headlightMat);
-              return headlightMat;
+            if ((mName === 'metal_gray' || mName === 'metal_chrome') && ferrariAlloyMat) {
+              matCache.set(rawMat, ferrariAlloyMat);
+              return ferrariAlloyMat;
             }
-            if (mName === 'chrome_trim') {
-              const cm = new THREE.MeshStandardMaterial({
-                color: 0xcbd4de,
-                roughness: 0.1,
-                metalness: 0.94,
-                envMapIntensity: 1.65,
-              });
-              matCache.set(rawMat, cm);
-              return cm;
-            }
-            if (mName === 'rim_alloy') {
-              const rm = new THREE.MeshStandardMaterial({
-                color: 0x9fa9b5,
-                roughness: 0.22,
-                metalness: 0.88,
-                envMapIntensity: 1.45,
-              });
-              matCache.set(rawMat, rm);
-              return rm;
-            }
-            if (mName === 'rim_black') {
-              const rb = new THREE.MeshStandardMaterial({
-                color: 0x20242a,
-                roughness: 0.24,
-                metalness: 0.52,
-                envMapIntensity: 1.25,
-              });
-              matCache.set(rawMat, rb);
-              return rb;
-            }
-            if (mName === 'brake_rotor') {
-              const br = new THREE.MeshStandardMaterial({
-                color: 0x7c848e,
-                roughness: 0.34,
-                metalness: 0.82,
-                envMapIntensity: 1.15,
-              });
-              matCache.set(rawMat, br);
-              return br;
-            }
-            if (mName === 'tire_rubber') {
+            if (mName === 'tires') {
               const tr = new THREE.MeshStandardMaterial({
-                color: 0x1e2024,
+                color: 0x16181c,
                 roughness: 0.88,
                 metalness: 0.0,
               });
               matCache.set(rawMat, tr);
               return tr;
             }
-            if (mName === 'grille_dark') {
-              const gd = new THREE.MeshStandardMaterial({
-                color: 0x0d0f13,
+            if (mName === 'ferrari_yellow') {
+              const fy = new THREE.MeshStandardMaterial({
+                color: 0xfacc15,
+                roughness: 0.28,
+                metalness: 0.45,
+                envMapIntensity: 1.1,
+              });
+              matCache.set(rawMat, fy);
+              return fy;
+            }
+            if (mName === 'plastic_gray' || mName === 'interior_dark' || mName === 'leather' || mName === 'carpet') {
+              const dk = new THREE.MeshStandardMaterial({
+                color: mName === 'plastic_gray' ? 0x20242b : 0x14161a,
                 roughness: 0.78,
                 metalness: 0.08,
+                envMapIntensity: 0.55,
               });
-              matCache.set(rawMat, gd);
-              return gd;
-            }
-            if (mName === 'interior_dark') {
-              const id = new THREE.MeshStandardMaterial({
-                color: 0x16191f,
-                roughness: 0.84,
-                metalness: 0.04,
-              });
-              matCache.set(rawMat, id);
-              return id;
-            }
-            if (mName === 'turn_amber') {
-              const ta = new THREE.MeshStandardMaterial({
-                color: 0xe69119,
-                roughness: 0.56,
-                metalness: 0.1,
-              });
-              matCache.set(rawMat, ta);
-              return ta;
-            }
-            if (mName === 'brake_caliper') {
-              const bc = new THREE.MeshStandardMaterial({
-                color: 0x991b1b,
-                roughness: 0.58,
-                metalness: 0.22,
-              });
-              matCache.set(rawMat, bc);
-              return bc;
+              matCache.set(rawMat, dk);
+              return dk;
             }
           }
 
-          // Dedicated 1968 SFPD Patrol Cruiser material routing (preserves 1024px WebP black-and-white PBR livery + matte black steelies + chrome dog-dish hubcaps!)
-          if (isSfpdCruiser) {
-            if (mName === 'sfpd_livery_pbr' && m.map) {
-              m.map.colorSpace = THREE.SRGBColorSpace;
-              const cloned = m.clone();
-              cloned.roughness = Math.min(cloned.roughness ?? 0.48, 0.34);
-              cloned.metalness = Math.max(cloned.metalness ?? 0.14, 0.22);
-              cloned.envMapIntensity = 1.35;
-              cloned.userData.useDynamicProbe = true;
-              matCache.set(rawMat, cloned);
-              return cloned;
+          // 2. All 6 v6.1.0 Mint.gg CC0 rigged fleet vehicles (deep non-milky automotive lacquer!)
+          if (isV6MintCar) {
+            if (m.map) {
+              const isBus = filename === 'city_bus.glb';
+              const isMustang = filename === 'hero_mustang_68.glb';
+              const isCharger = filename === 'rival_charger_68.glb';
+              const isTaxi = filename === 'taxi_sedan.glb';
+              const isLuxury = filename === 'fancy_sedan.glb';
+
+              let tintHex = 0xffffff;
+              let contrast = 1.12;
+              if (isMustang) {
+                // #121 already calibrated Dark Highland Green baseColor + glossy roughness in WebP; add subtle depth only!
+                tintHex = 0xf2fff6;
+                contrast = 1.14;
+              } else if (isCharger) {
+                // #121 already calibrated deep obsidian black; keep subtle specular depth
+                tintHex = 0xf0f4fa;
+                contrast = 1.18;
+              } else if (isSfpdCruiser) {
+                tintHex = 0xf6f8fb;
+                contrast = 1.16;
+              } else if (isTaxi) {
+                tintHex = 0xfff8e6;
+                contrast = 1.12;
+              } else if (isBus) {
+                tintHex = 0xffffff;
+                contrast = 1.08;
+              } else if (isLuxury && isTraffic && colorOverride !== undefined) {
+                const c = new THREE.Color(colorOverride).lerp(new THREE.Color(0xffffff), 0.38);
+                tintHex = c.getHex();
+                contrast = 1.12;
+              }
+
+              // Traffic cars use crisp zero-clearcoat MeshStandardMaterial; hero/playable/rival cars use glossy non-milky lacquer!
+              let bodyMat: THREE.Material;
+              if (isTraffic) {
+                m.map.colorSpace = THREE.SRGBColorSpace;
+                const std = new THREE.MeshStandardMaterial({
+                  map: m.map,
+                  normalMap: m.normalMap,
+                  roughnessMap: m.roughnessMap,
+                  color: new THREE.Color(tintHex),
+                  roughness: 0.72,
+                  metalness: 0.14,
+                  envMapIntensity: 0.65,
+                });
+                bodyMat = std;
+              } else {
+                bodyMat = createRichTexturedAutomotiveMaterial(m, {
+                  contrast,
+                  tintHex,
+                  // Remember Three.js multiplies roughness * roughnessMap.g (#121 baked 0.18-0.32 into roughnessMap.g!)
+                  roughness: isBus ? 0.92 : 0.85,
+                  metalness: isBus ? 0.1 : 0.16,
+                  clearcoat: isBus ? 0.2 : 0.38,
+                  clearcoatRoughness: isBus ? 0.16 : 0.08,
+                  envMapIntensity: isBus ? 0.62 : 0.74,
+                });
+                bodyMat.userData.useDynamicProbe = true;
+              }
+
+              preserveMats.add(bodyMat);
+              if (isMustang || isCharger) {
+                built.paintMaterial = bodyMat as unknown as THREE.MeshStandardMaterial;
+              }
+              matCache.set(rawMat, bodyMat);
+              return bodyMat;
             }
             if (mName === 'wheelwell_dark') {
               const wl = new THREE.MeshStandardMaterial({
-                color: 0x0e1014,
-                roughness: 0.94,
-                metalness: 0.02,
+                color: 0x0a0c10,
+                roughness: 0.96,
+                metalness: 0.0,
               });
               matCache.set(rawMat, wl);
               return wl;
             }
             if (mName === 'tire_rubber') {
               const tr = new THREE.MeshStandardMaterial({
-                color: 0x1e2024,
-                roughness: 0.88,
+                color: 0x16181c,
+                roughness: 0.9,
                 metalness: 0.0,
               });
               matCache.set(rawMat, tr);
               return tr;
             }
-            if (mName === 'rim_black_steel') {
-              const rs = new THREE.MeshStandardMaterial({
-                color: 0x16191e,
-                roughness: 0.54,
-                metalness: 0.28,
-              });
-              matCache.set(rawMat, rs);
-              return rs;
-            }
-            if (mName === 'chrome_dog_dish') {
+            if (mName === 'chrome_rim' || mName === 'chrome_dog_dish') {
               const cd = new THREE.MeshStandardMaterial({
-                color: 0xd8e0e8,
-                roughness: 0.08,
-                metalness: 0.95,
-                envMapIntensity: 1.65,
+                color: 0xd0d8e0,
+                roughness: 0.18,
+                metalness: 0.88,
+                envMapIntensity: 1.15,
               });
               matCache.set(rawMat, cd);
               return cd;
             }
+            if (mName === 'rim_dark_metal' || mName === 'rim_accent' || mName === 'rim_black_steel') {
+              const rs = new THREE.MeshStandardMaterial({
+                color: 0x1a1e24,
+                roughness: 0.38,
+                metalness: 0.52,
+                envMapIntensity: 0.85,
+              });
+              matCache.set(rawMat, rs);
+              return rs;
+            }
           }
 
-          // Textured vehicles (SFPD, Taxi, Muni Bus, Fancy Sedan, Muscle Coupe): preserve baked livery + boost clearcoat sheen
+          // 3. Vintage GP Racer (CC-BY 4.0) & other textured vehicles
           if (m.map) {
             m.map.colorSpace = THREE.SRGBColorSpace;
+            if (isVintage && mName === 'blue') {
+              const vPhys = createRichTexturedAutomotiveMaterial(m, {
+                contrast: 1.32,
+                tintHex: 0xffffff,
+                roughness: 0.26,
+                metalness: 0.22,
+                clearcoat: 0.36,
+                clearcoatRoughness: 0.1,
+                envMapIntensity: 0.72,
+              });
+              preserveMats.add(vPhys);
+              built.paintMaterial = vPhys as unknown as THREE.MeshStandardMaterial;
+              matCache.set(rawMat, vPhys);
+              return vPhys;
+            }
             const cloned = m.clone();
-            cloned.envMapIntensity = 1.35;
+            cloned.envMapIntensity = 0.75;
             if (preserveLivery) {
               cloned.roughness = Math.min(cloned.roughness ?? 0.5, 0.34);
-              cloned.metalness = Math.max(cloned.metalness ?? 0.1, 0.22);
+              cloned.metalness = Math.max(cloned.metalness ?? 0.1, 0.18);
             } else {
-              cloned.roughness = 0.24;
-              cloned.metalness = 0.38;
-              if (preset === 'traffic' && colorOverride !== undefined) {
+              cloned.roughness = 0.28;
+              cloned.metalness = 0.28;
+              if (isTraffic && colorOverride !== undefined) {
                 cloned.color.setHex(colorOverride).lerp(new THREE.Color(0xffffff), 0.35);
               }
             }
@@ -1815,7 +1953,7 @@ function upgradeVehicleWithSculptedGLB(
             return cloned;
           }
 
-          // Multi-material untextured sculpted cars (classic_muscle, retro_coupe, grand_tourer, wedge_coupe)
+          // 4. Multi-material untextured fallback traffic cars
           if (mName.includes('glass') || mName.includes('window') || mName === 'material.003') {
             matCache.set(rawMat, glassMat);
             return glassMat;
@@ -1825,8 +1963,7 @@ function upgradeVehicleWithSculptedGLB(
             mName.includes('redlight') ||
             mName.includes('red_light') ||
             mName.includes('tailight') ||
-            mName === 'material.008' ||
-            (filename === 'classic_muscle.glb' && mName === 'material.004')
+            mName === 'material.008'
           ) {
             matCache.set(rawMat, brakeLightMat);
             return brakeLightMat;
@@ -1844,27 +1981,21 @@ function upgradeVehicleWithSculptedGLB(
             matCache.set(rawMat, chromeMat);
             return chromeMat;
           }
-          if (
-            mName === 'chasis' ||
-            mName === 'chasis_none' ||
-            mName === 'body' ||
-            mName === 'body.001' ||
-            (filename === 'classic_muscle.glb' && mName === 'material')
-          ) {
+          if (mName === 'chasis' || mName === 'chasis_none' || mName === 'body' || mName === 'body.001') {
             matCache.set(rawMat, paintMat);
             return paintMat;
           }
           if (mName.includes('tire') || mName.includes('tyre')) {
             const tireM = m.clone();
             tireM.color.setHex(0x16181d);
-            tireM.roughness = 0.85;
-            tireM.metalness = 0.05;
+            tireM.roughness = 0.88;
+            tireM.metalness = 0.0;
             matCache.set(rawMat, tireM);
             return tireM;
           }
 
           const cloned = m.clone();
-          cloned.envMapIntensity = 1.25;
+          cloned.envMapIntensity = 0.78;
           matCache.set(rawMat, cloned);
           return cloned;
         });
@@ -1890,62 +2021,52 @@ function upgradeVehicleWithSculptedGLB(
       // Mount the sculpted GLB inside bodyGroup so pitch/roll suspension physics animate it naturally!
       built.bodyGroup.add(wrapper);
 
-      // 1. Detach & bind real sculpted GLB wheel nodes into VehiclePhysics spin/steer BEFORE batching static body!
-      bindSculptedGLBWheels(built, wrapper, model, filename, preserveMats, preset === 'traffic');
+      // 1. Detach & bind real sculpted GLB wheel nodes for playable, rival & cop vehicles (skip for background traffic so each traffic car batches into just 2 DC!)
+      if (!isTraffic) {
+        bindSculptedGLBWheels(built, wrapper, model, filename, preserveMats);
+      }
 
       // 2. Collapse all remaining static body/trim/glass/light/interior meshes in `model` into minimal PBR-bucketed draw calls!
       wrapper.updateMatrixWorld(true);
       const bodyContainer = new THREE.Group();
       bodyContainer.add(model);
       const batchedBody = batchGroupByPBRBucket(bodyContainer, preserveMats);
-      // Smoked transparent glass should not cast opaque shadows into the dark cockpit interior!
       batchedBody.traverse((child) => {
-        if (child instanceof THREE.Mesh && child.material === heroGlassMat) {
+        if (!(child instanceof THREE.Mesh)) return;
+        if (isTraffic) {
+          child.castShadow = false;
+        } else if (
+          child.material === ferrariGlassMat ||
+          child.material === ferrariHeadlightGlassMat ||
+          child.material === glassMat
+        ) {
           child.castShadow = false;
         }
       });
       wrapper.add(batchedBody);
 
-      // 3. Authentic 1968 California black-and-gold rear license plate + reactive ruby taillight halo sprites!
-      if (preset === 'mustang' || preset === 'target') {
-        const isMustangHero = filename === 'hero_mustang_68.glb';
-        const isChargerRival = filename === 'rival_charger_68.glb';
-        const plateText = preset === 'mustang' ? 'JJZ 109' : 'R/T 440';
-        const plateW = 0.3;
-        const plateH = isChargerRival ? 0.11 : 0.12;
-        const plateY = isMustangHero ? 0.409 : isChargerRival ? 0.39 : 0.48;
-        const plateZ = isMustangHero ? -2.273 : isChargerRival ? -2.481 : -spec.length * 0.495 + 0.03;
-
+      // 3. Exact #112 Mounts: California License Plates, Reactive Taillight Halos & SFPD Roof Lightbar!
+      const addPlateAndHalos = (
+        plateText: string,
+        platePos: [number, number, number],
+        tlPos: [number, number, number]
+      ) => {
         const plate = new THREE.Mesh(
-          new THREE.PlaneGeometry(plateW, plateH),
+          new THREE.PlaneGeometry(0.3, 0.12),
           new THREE.MeshStandardMaterial({
             map: createLicensePlateTexture(plateText),
             roughness: 0.36,
             metalness: 0.22,
           })
         );
-        plate.position.set(0, plateY, plateZ);
+        plate.castShadow = false;
+        plate.position.set(platePos[0] * scale, platePos[1] * scale, platePos[2] * scale);
         plate.rotation.y = Math.PI;
         wrapper.add(plate);
 
-        // Soft glowing ruby taillight halo sprites (flare brighter on Brake / Spacebar Handbrake!)
-        const glowCanvas = document.createElement('canvas');
-        glowCanvas.width = 64;
-        glowCanvas.height = 64;
-        const gctx = glowCanvas.getContext('2d')!;
-        const rg = gctx.createRadialGradient(32, 32, 2, 32, 32, 30);
-        rg.addColorStop(0, 'rgba(255, 50, 35, 0.78)');
-        rg.addColorStop(0.42, 'rgba(220, 20, 15, 0.30)');
-        rg.addColorStop(1, 'rgba(180, 0, 0, 0)');
-        gctx.fillStyle = rg;
-        gctx.fillRect(0, 0, 64, 64);
-        const glowTex = new THREE.CanvasTexture(glowCanvas);
-
-        const haloX = isMustangHero ? 0.571 : isChargerRival ? 0.605 : 0.6;
-        const haloY = isMustangHero ? 0.64 : isChargerRival ? 0.614 : 0.655;
-        const haloZ = isMustangHero ? -2.293 : isChargerRival ? -2.483 : -spec.length * 0.495 - 0.025;
+        const glowTex = getBrakeGlowTexture();
         const halos: THREE.Sprite[] = [];
-        for (const sx of [-haloX, haloX]) {
+        for (const sx of [-tlPos[0] * scale, tlPos[0] * scale]) {
           const haloMat = new THREE.SpriteMaterial({
             map: glowTex,
             blending: THREE.AdditiveBlending,
@@ -1954,43 +2075,33 @@ function upgradeVehicleWithSculptedGLB(
             opacity: 0.42,
           });
           const halo = new THREE.Sprite(haloMat);
-          halo.position.set(sx, haloY, haloZ);
+          halo.position.set(sx, tlPos[1] * scale, tlPos[2] * scale - 0.03);
           halo.scale.set(0.56, 0.28, 1);
           wrapper.add(halo);
           halos.push(halo);
         }
         built.brakeHalos = halos;
+      };
+
+      if (filename === 'hero_mustang_68.glb') {
+        addPlateAndHalos('JJZ 109', [0, 0.458, -2.295], [0.654, 0.647, -2.26]);
+      } else if (filename === 'rival_charger_68.glb') {
+        addPlateAndHalos('R/T 440', [0, 0.479, -2.438], [0.766, 0.676, -2.401]);
+      } else if (filename === 'ferrari_supercar.glb') {
+        addPlateAndHalos('F458 GT', [0, 0.469, -2.215], [0.766, 0.642, -2.147]);
+      } else if (filename === 'vintage_racing_car.glb') {
+        addPlateAndHalos('GP 1934', [0, 0.69, -1.935], [0.564, 0.944, -1.876]);
       } else if (isSfpdCruiser) {
-        // 1968 SFPD Patrol Cruiser: reactive alternating red/blue roof gum-ball flash + flush SFPD plate + reactive brake lights!
         if (built.sirenRed && built.sirenBlue) {
-          const redDome = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), built.sirenRed);
-          redDome.position.set(0.007, 1.735, -0.042);
-          const blueFlash = new THREE.Mesh(new THREE.SphereGeometry(0.085, 8, 6), built.sirenBlue);
-          blueFlash.position.set(0.007, 1.755, -0.042);
-          wrapper.add(redDome, blueFlash);
+          const redBar = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.11, 0.16), built.sirenRed);
+          redBar.castShadow = false;
+          redBar.position.set(-0.26 * scale, 1.601 * scale, -0.08 * scale);
+          const blueBar = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.11, 0.16), built.sirenBlue);
+          blueBar.castShadow = false;
+          blueBar.position.set(0.26 * scale, 1.601 * scale, -0.08 * scale);
+          wrapper.add(redBar, blueBar);
         }
-
-        const sfpdPlate = new THREE.Mesh(
-          new THREE.PlaneGeometry(0.3, 0.12),
-          new THREE.MeshStandardMaterial({
-            map: createLicensePlateTexture('SFPD 68'),
-            roughness: 0.36,
-            metalness: 0.22,
-          })
-        );
-        sfpdPlate.position.set(0, 0.442, -2.432);
-        sfpdPlate.rotation.y = Math.PI;
-        wrapper.add(sfpdPlate);
-
-        const tlParts: THREE.BufferGeometry[] = [];
-        for (const sx of [-0.654, 0.654]) {
-          const tl = new THREE.BoxGeometry(0.24, 0.09, 0.03);
-          tl.translate(sx, 0.654, -2.403);
-          tlParts.push(tl);
-        }
-        const mergedTl = mergeGeometries(tlParts, false);
-        tlParts.forEach((g) => g.dispose());
-        if (mergedTl) wrapper.add(new THREE.Mesh(mergedTl, brakeLightMat));
+        addPlateAndHalos('SFPD 68', [0, 0.567, -2.487], [0.755, 0.8, -2.449]);
       }
     })
     .catch(() => {
@@ -2003,18 +2114,13 @@ function bindSculptedGLBWheels(
   wrapper: THREE.Group,
   model: THREE.Object3D,
   filename: string,
-  preserveMats?: Set<THREE.Material>,
-  isTraffic = false
+  preserveMats?: Set<THREE.Material>
 ): void {
   const wheelSet = new Set<THREE.Object3D>();
   model.traverse((obj) => {
     const n = obj.name || '';
     const nl = n.toLowerCase();
-    if (
-      filename === 'hero_mustang_68.glb' ||
-      filename === 'rival_charger_68.glb' ||
-      filename === 'sfpd_cruiser_68.glb'
-    ) {
+    if (V6_RIGGED_WHEELS_GLBS.has(filename)) {
       if (nl === 'wheel_fl' || nl === 'wheel_fr' || nl === 'wheel_rl' || nl === 'wheel_rr') {
         wheelSet.add(obj);
       }
@@ -2060,7 +2166,6 @@ function bindSculptedGLBWheels(
   const tmpV = new THREE.Vector3();
 
   for (const wNode of wheelSet) {
-    // Compute exact wheel bounding box in wrapper-local car coordinates (+Z forward, +Y up)
     localBox.makeEmpty();
     wNode.traverse((child) => {
       if (!(child instanceof THREE.Mesh)) return;
@@ -2082,23 +2187,25 @@ function bindSculptedGLBWheels(
     wrapper.add(steerPivot);
     wrapper.updateMatrixWorld(true);
 
-    // Reparent sculpted wheel cleanly around its exact geometric axle center (zero offset wobble!)
     spinGroup.attach(wNode);
 
-    // Collapse multi-mesh wheel hierarchy (tyre + rim + brake rotor) into minimal draw calls while preserving axle pivot!
+    // Collapse multi-mesh wheel hierarchy into 1-2 crisp draw calls & disable wheel shadow-pass (chassis + dark tire contact pockets ground wheels cleanly -> saves ~16-24 DC!)
     let wheelMeshCount = 0;
     wNode.traverse((c) => {
       if (c instanceof THREE.Mesh) wheelMeshCount++;
     });
     if (wheelMeshCount > 1) {
-      if (isTraffic) {
-        collapseTrafficWheelMesh(spinGroup);
-      } else {
+      if (filename === 'ferrari_supercar.glb') {
         const batchedWheel = batchGroupByPBRBucket(spinGroup, preserveMats);
         spinGroup.clear();
         spinGroup.add(batchedWheel);
+      } else {
+        collapseTrafficWheelMesh(spinGroup);
       }
     }
+    spinGroup.traverse((c) => {
+      if (c instanceof THREE.Mesh) c.castShadow = false;
+    });
 
     if (center.z > 0) {
       newFront.push(steerPivot);

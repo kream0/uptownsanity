@@ -227,10 +227,9 @@ export function enhanceRoadMaterialWithWeather(
     const brakeNoise = float(0.55).add(wNoise(wp.xz.mul(0.45)).mul(0.45));
     const brakeRubberDark = float(1.0).sub(approachZone.mul(tireMask).mul(brakeNoise).mul(0.22));
 
-    // 3b. Curb-gutter AO + damp storm-runoff gutter grime along straight road edges
-    const edgeDist = abs(fract(roadUv.x).sub(0.5));
-    const inRoadSeg = smoothstep(9.0, 11.2, axisMax);
-    const curbEdge = smoothstep(0.41, 0.5, edgeDist).mul(inRoadSeg);
+    // 3b. World-space curb-gutter AO + damp storm-runoff gutter grime along straight road edges (tile-independent!)
+    const inRoadSeg = smoothstep(9.0, 10.6, axisMax);
+    const curbEdge = smoothstep(0.83, 0.99, wLaneU).mul(inRoadSeg);
     const gutterNoise = float(0.62).add(wNoise(wp.xz.mul(0.38)).mul(0.38));
     const curbAO = mix(1.0, 0.58, curbEdge.mul(gutterNoise));
 
@@ -248,17 +247,37 @@ export function enhanceRoadMaterialWithWeather(
 
     const wetDark = mix(1.0, 0.56, uWetness.mul(0.82));
 
-    // 3c. Realistic faded white crosswalk stripe abrasion right along twin tire tracks
-    const baseLum = dot(baseCol.rgb, vec3(0.299, 0.587, 0.114));
-    const crosswalkRing = smoothstep(5.0, 7.0, axisMax).mul(invSmoothstep(9.1, 10.4, axisMax));
-    const paintWearNoise = float(0.42).add(wNoise(wp.xz.mul(1.45)).mul(0.58));
-    const crosswalkAbrasion = smoothstep(0.44, 0.7, baseLum)
-      .mul(crosswalkRing)
-      .mul(tireMask)
-      .mul(paintWearNoise);
-    const abradedBase = mix(baseCol.rgb, vec3(0.18, 0.19, 0.21), crosswalkAbrasion.mul(0.48));
+    // 3c. Crisp world-space San Francisco street markings over real Poly Haven v6/asphalt_02!
+    const paintWearNoise = float(0.52).add(wNoise(wp.xz.mul(1.45)).mul(0.48));
+    const markingBase = baseCol.rgb.toVar();
 
-    const darkened = abradedBase.mul(
+    // Twin steel cable-car rails flanking the centerline on straight blocks
+    const railStripe = invSmoothstep(0.035, 0.07, abs(axisMin.sub(0.95))).mul(inRoadSeg);
+    markingBase.assign(mix(markingBase, vec3(0.34, 0.37, 0.41), railStripe.mul(0.75)));
+
+    // Double-yellow SF centerline (0.17m either side of road axis)
+    const dblYellow = invSmoothstep(0.065, 0.115, abs(axisMin.sub(0.17))).mul(inRoadSeg);
+    const yellowWear = float(0.78).add(paintWearNoise.mul(0.22));
+    markingBase.assign(mix(markingBase, vec3(0.76, 0.56, 0.11), dblYellow.mul(yellowWear).mul(0.92)));
+
+    // Dashed white multi-lane divider (4.4m from centerline) + solid outer shoulder line (8.2m)
+    const dashCycle = step(0.46, fract(axisMax.mul(0.135)));
+    const dashedLane = invSmoothstep(0.055, 0.095, abs(axisMin.sub(4.4))).mul(dashCycle).mul(inRoadSeg);
+    const shoulderLine = invSmoothstep(0.055, 0.1, abs(axisMin.sub(8.22))).mul(inRoadSeg);
+    const whiteRoadLines = clamp(dashedLane.add(shoulderLine.mul(0.72)), 0.0, 1.0);
+    markingBase.assign(mix(markingBase, vec3(0.76, 0.77, 0.79), whiteRoadLines.mul(paintWearNoise).mul(0.84)));
+
+    // Continental white crosswalk zebra bars + stop limit bars at every 84m intersection (abraded by twin tire tracks!)
+    const crosswalkBand = smoothstep(5.9, 6.25, axisMax).mul(invSmoothstep(8.55, 8.9, axisMax));
+    const zebraBars = smoothstep(0.38, 0.48, fract(axisMin.mul(0.72))).mul(invSmoothstep(7.7, 8.1, axisMin));
+    const stopBar = smoothstep(9.15, 9.3, axisMax)
+      .mul(invSmoothstep(9.65, 9.8, axisMax))
+      .mul(invSmoothstep(7.8, 8.2, axisMin));
+    const crosswalkMask = clamp(crosswalkBand.mul(zebraBars).add(stopBar), 0.0, 1.0);
+    const tireWearFactor = float(1.0).sub(tireMask.mul(paintWearNoise).mul(0.44));
+    markingBase.assign(mix(markingBase, vec3(0.78, 0.8, 0.82), crosswalkMask.mul(tireWearFactor).mul(0.84)));
+
+    const darkened = markingBase.mul(
       wearTint.mul(tarDark).mul(oilDark).mul(brakeRubberDark).mul(curbAO).mul(wetDark).mul(cloudDim)
     );
 

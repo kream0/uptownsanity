@@ -292,6 +292,40 @@ export function loadRealPBRSet(
   return set;
 }
 
+export type V6PBRTextureName =
+  | 'asphalt_02'
+  | 'asphalt_pit_lane'
+  | 'brick_pavement_02'
+  | 'concrete_pavement'
+  | 'brick_wall_02'
+  | 'blue_plaster_weathered'
+  | 'cobblestone_01'
+  | 'aerial_grass_rock'
+  | 'wood_plank';
+
+/**
+ * Loads a v6.1.0 Poly Haven CC0 1K photoscanned PBR WebP texture set from
+ * `public/assets/textures/v6/${name}_{color,normal,rough}.webp` with proper sRGB/linear
+ * colorSpace, wrapping, boot progress tracking, and hardware-adaptive anisotropy.
+ */
+export function loadRealPBRSetV6(
+  name: V6PBRTextureName | string,
+  opts?: {
+    repeatX?: number;
+    repeatY?: number;
+    rotation?: number;
+  }
+): LoadedPBRSet {
+  const rx = opts?.repeatX ?? 1;
+  const ry = opts?.repeatY ?? 1;
+  const rot = opts?.rotation ?? 0;
+  return {
+    map: loadCachedTexture(`v6/${name}_color.webp`, true, rx, ry, rot),
+    normalMap: loadCachedTexture(`v6/${name}_normal.webp`, false, rx, ry, rot),
+    roughnessMap: loadCachedTexture(`v6/${name}_rough.webp`, false, rx, ry, rot),
+  };
+}
+
 /**
  * Loads a real 16-bit unclipped CC0 photographic Poly Haven HDRI asynchronously.
  */

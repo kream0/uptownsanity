@@ -87,23 +87,24 @@ export class GameFeelRig {
 
     if (isMenuOrbit) {
       // Dramatic low 3/4 automotive hero sweep (telephoto compression, framed cleanly right of the menu card!)
+      const isBus = player.spec.id === 'bus';
       const sweep = Math.sin(performance.now() * 0.00028) * 0.34;
-      const baseAngle = player.yaw + 0.58 + sweep; // Front-left 3/4 angle showcasing fastback hood & Market St canyon
-      const rad = player.spec.id === 'bus' ? 10.6 : 5.75;
+      const baseAngle = player.yaw + (isBus ? 0.68 : 0.58) + sweep; // Front-left 3/4 angle showcasing fastback hood & Market St canyon
+      const rad = isBus ? 11.4 : 5.75;
       const camX = player.pos.x + Math.sin(baseAngle) * rad;
       const camZ = player.pos.z + Math.cos(baseAngle) * rad;
-      const camY = player.pos.y + (player.spec.id === 'bus' ? 2.15 : 1.24) + Math.cos(performance.now() * 0.00035) * 0.08;
+      const camY = player.pos.y + (isBus ? 2.45 : 1.24) + Math.cos(performance.now() * 0.00035) * 0.08;
       camera.position.set(camX, camY, camZ);
       // Offset look target slightly to camera-left so the hero car sits cleanly in the open right 60% of the viewport
       const rightX = Math.cos(baseAngle);
       const rightZ = -Math.sin(baseAngle);
-      const sideOffset = player.spec.id === 'bus' ? 1.35 : 0.92;
+      const sideOffset = isBus ? 1.55 : 0.92;
       camera.lookAt(
         player.pos.x - rightX * sideOffset,
-        player.pos.y + (player.spec.id === 'bus' ? 1.25 : 0.72),
+        player.pos.y + (isBus ? 1.55 : 0.72),
         player.pos.z - rightZ * sideOffset
       );
-      camera.fov = THREE.MathUtils.lerp(camera.fov, 35, Math.min(1, dt * 6));
+      camera.fov = THREE.MathUtils.lerp(camera.fov, isBus ? 38 : 35, Math.min(1, dt * 6));
       camera.updateProjectionMatrix();
       this.compassArrow.visible = false;
       return;

@@ -291,12 +291,13 @@ export class LightingSystem {
 
     this.bounceFillLight.position.set(
       -params.sunDir.x * 120,
-      36,
+      44,
       -params.sunDir.z * 120
     );
+    this.tmpSkyColor.setHex(params.hemiSky);
     this.tmpGroundColor.setHex(params.hemiGround);
-    this.bounceFillLight.color.copy(this.tmpSunColor).lerp(this.tmpGroundColor, 0.45);
-    this.bounceFillLight.intensity = params.sunIntensity * 0.09;
+    this.bounceFillLight.color.copy(this.tmpSkyColor).lerp(this.tmpSunColor, 0.28);
+    this.bounceFillLight.intensity = params.sunIntensity * 0.11;
 
     const wantLamps = this.practicalLightsEnabled && params.emissiveMult > 0.75;
     this.syncLampAttachment(wantLamps, params.emissiveMult * 9.5);

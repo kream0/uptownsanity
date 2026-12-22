@@ -51,7 +51,8 @@ interface VehicleOption {
 const VEHICLES: VehicleOption[] = [
   { id: 'mustang', name: "'68 FASTBACK GT", spec: '121 MPH · BULLITT SPEC', swatch: '#1b4332' },
   { id: 'interceptor', name: 'SFPD INTERCEPTOR', spec: '125 MPH · PUSHBAR RAM', swatch: '#1d2939' },
-  { id: 'panoz', name: 'PANOZ GTR-1', spec: '145 MPH · IRIDESCENT GT', swatch: '#1e3a8a' },
+  { id: 'panoz', name: '458 SPIDER GT', spec: '148 MPH · ITALIAN V8 SUPERCAR', swatch: '#b91c1c' },
+  { id: 'vintage', name: '30s GP RACER', spec: '116 MPH · VINTAGE OPEN-WHEEL', swatch: '#991b1b' },
   { id: 'cab', name: 'SF YELLOW CAB', spec: 'NIMBLE DRIFT · QUICK TURN', swatch: '#eab308' },
   { id: 'bus', name: 'MUNI CITY BUS', spec: 'HEAVY WRECKING BALL', swatch: '#b91c1c' },
 ];

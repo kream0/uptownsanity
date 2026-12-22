@@ -207,6 +207,7 @@ class UptownSanityGame {
         if (!this.bootComplete) return;
         this.spawnPlayer(preset);
         this.player.reset(2 * BLOCK_STRIDE, 1 * BLOCK_STRIDE + 18, Math.PI);
+        this.syncQAShowroomCamera(preset);
       },
       onGraphicsChange: (partial) => {
         this.pipeline.applySettings(partial);
@@ -280,6 +281,27 @@ class UptownSanityGame {
     document.body.classList.toggle('mobile-controls-active', visibleNow);
   }
 
+  private syncQAShowroomCamera(preset: VehiclePresetId): void {
+    if (this.state !== 'menu' || !this.qaCameraLock) return;
+    const isBus = preset === 'bus';
+    const baseAngle = this.player.yaw + (isBus ? 0.68 : 0.58);
+    const rad = isBus ? 11.4 : 5.75;
+    const rightX = Math.cos(baseAngle);
+    const rightZ = -Math.sin(baseAngle);
+    const sideOffset = isBus ? 1.55 : 0.92;
+    this.qaCameraLock.pos.set(
+      this.player.pos.x + Math.sin(baseAngle) * rad,
+      this.player.pos.y + (isBus ? 2.45 : 1.24),
+      this.player.pos.z + Math.cos(baseAngle) * rad
+    );
+    this.qaCameraLock.lookAt.set(
+      this.player.pos.x - rightX * sideOffset,
+      this.player.pos.y + (isBus ? 1.55 : 0.72),
+      this.player.pos.z - rightZ * sideOffset
+    );
+    this.qaCameraLock.fov = isBus ? 38 : 35;
+  }
+
   private setBootProgress(pct: number, stage: string, hwBadge?: string): void {
     const clamped = Math.max(0, Math.min(100, Math.round(pct)));
     if (this.bootFillEl) this.bootFillEl.style.width = `${clamped}%`;
@@ -303,6 +325,9 @@ class UptownSanityGame {
     setTextureAnisotropy(spec.anisotropy);
     if (this.city) {
       this.city.setDetailTier(tier);
+    }
+    if (this.pedestrians) {
+      this.pedestrians.setDetailTier(tier);
     }
     if (this.atmosphere) {
       const wantAtmo = spec.atmosphere && !this.pipeline.isSoftwareGPU;
@@ -388,13 +413,7 @@ class UptownSanityGame {
         m.emissiveIntensity = Math.min(1.15, emissiveMult);
       }
       for (const m of this.city.streetLampMaterials) {
-        if (m.userData.nightOnlyPool) {
-          const nightAmt = THREE.MathUtils.clamp((emissiveMult - 0.55) / 0.6, 0, 1);
-          m.opacity = nightAmt * 0.45;
-          m.emissiveIntensity = nightAmt * 0.75;
-        } else {
-          m.emissiveIntensity = Math.min(1.65, Math.max(0.35, emissiveMult * 1.15));
-        }
+        m.emissiveIntensity = Math.min(1.65, Math.max(0.35, emissiveMult * 1.15));
       }
       for (const m of this.landmarks.emissiveMaterials) {
         m.emissiveIntensity = Math.min(1.25, Math.max(0.45, emissiveMult * 0.9));
@@ -415,7 +434,16 @@ class UptownSanityGame {
           this.player.visual.bodyGroup.remove(spot);
           this.player.visual.bodyGroup.remove(spot.target);
         }
-        spot.intensity = wantSpot ? 22 : 0;
+        if (wantSpot) {
+          spot.color.setHex(0xffe6b8);
+          spot.distance = 55;
+          spot.angle = 0.62;
+          spot.penumbra = 0.52;
+          spot.decay = 1.45;
+          spot.intensity = this.pipeline.settings.tod === 'night' ? 42 : 34;
+        } else {
+          spot.intensity = 0;
+        }
       }
     });
 
@@ -514,8 +542,22 @@ class UptownSanityGame {
       if (!wantSpot && visual.headlightSpot.parent) {
         visual.bodyGroup.remove(visual.headlightSpot);
         visual.bodyGroup.remove(visual.headlightSpot.target);
+      } else if (wantSpot) {
+        if (!visual.headlightSpot.parent) {
+          visual.bodyGroup.add(visual.headlightSpot);
+          visual.bodyGroup.add(visual.headlightSpot.target);
+        }
+        visual.headlightSpot.color.setHex(0xffe6b8);
+        visual.headlightSpot.distance = 55;
+        visual.headlightSpot.angle = 0.62;
+        visual.headlightSpot.penumbra = 0.52;
+        visual.headlightSpot.decay = 1.45;
       }
-      visual.headlightSpot.intensity = wantSpot ? 22 : 0;
+      visual.headlightSpot.intensity = wantSpot
+        ? this.pipeline.settings.tod === 'night'
+          ? 42
+          : 34
+        : 0;
     }
   }
 
@@ -763,6 +805,7 @@ class UptownSanityGame {
           this.hud.cycleShowroomVehicle(1, (preset) => {
             this.spawnPlayer(preset);
             this.player.reset(2 * BLOCK_STRIDE, 1 * BLOCK_STRIDE + 18, Math.PI);
+            this.syncQAShowroomCamera(preset);
           });
         } else if (code === 'ArrowLeft') {
           e.preventDefault();
@@ -770,6 +813,7 @@ class UptownSanityGame {
           this.hud.cycleShowroomVehicle(-1, (preset) => {
             this.spawnPlayer(preset);
             this.player.reset(2 * BLOCK_STRIDE, 1 * BLOCK_STRIDE + 18, Math.PI);
+            this.syncQAShowroomCamera(preset);
           });
         }
         return;
@@ -1167,10 +1211,13 @@ class UptownSanityGame {
       if (Math.random() < 0.85) this.particles.emitHydrantWater(origin);
     });
 
-    // Articulated Dodging SF Pedestrians (with Stunt Director near-miss scolding!)
+    // Real Animated Microsoft Rocketbox MIT SF Pedestrians (with Stunt Director near-miss scolding!)
     this.pedestrians.update(
       dt,
-      activeRamCars.map((c) => ({ pos: c.pos, vel: c.vel }))
+      activeRamCars.map((c) => ({ pos: c.pos, vel: c.vel })),
+      () => {
+        this.audio.playDirectorLine('ped');
+      }
     );
 
     // Drift Exit Boost Callout!
@@ -1510,22 +1557,24 @@ class UptownSanityGame {
       this.target.reset(2 * BLOCK_STRIDE, 0 * BLOCK_STRIDE + 34, Math.PI);
       this.target.visual.root.visible = true;
 
-      const baseAngle = this.player.yaw + 0.58;
-      const rad = 5.75;
+      const isBus = this.player.spec.id === 'bus';
+      const baseAngle = this.player.yaw + (isBus ? 0.68 : 0.58);
+      const rad = isBus ? 11.4 : 5.75;
       const camX = this.player.pos.x + Math.sin(baseAngle) * rad;
       const camZ = this.player.pos.z + Math.cos(baseAngle) * rad;
-      const camY = this.player.pos.y + 1.24;
+      const camY = this.player.pos.y + (isBus ? 2.45 : 1.24);
       const rightX = Math.cos(baseAngle);
       const rightZ = -Math.sin(baseAngle);
+      const sideOffset = isBus ? 1.55 : 0.92;
 
       this.qaCameraLock = {
         pos: new THREE.Vector3(camX, camY, camZ),
         lookAt: new THREE.Vector3(
-          this.player.pos.x - rightX * 0.92,
-          this.player.pos.y + 0.72,
-          this.player.pos.z - rightZ * 0.92
+          this.player.pos.x - rightX * sideOffset,
+          this.player.pos.y + (isBus ? 1.55 : 0.72),
+          this.player.pos.z - rightZ * sideOffset
         ),
-        fov: 35,
+        fov: isBus ? 38 : 35,
       };
     } else if (shot === 'chase') {
       this.state = 'paused';

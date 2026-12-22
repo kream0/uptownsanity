@@ -3,20 +3,15 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { MeshPhysicalNodeMaterial, MeshStandardNodeMaterial } from 'three/webgpu';
 import {
   Fn,
-  clamp,
   cos,
   instanceColor,
-  materialColor,
   materialEmissive,
   max,
-  mix,
   positionGeometry,
   positionLocal,
   sin,
   uniform,
-  varying,
   vec3,
-  vec4,
 } from 'three/tsl';
 import {
   BAY_SHORELINE_X,
@@ -41,6 +36,7 @@ import {
   extractMergedPropGeometry,
   loadModularArchKit,
   loadRealPBRSet,
+  loadRealPBRSetV6,
   loadSculptedGLB,
 } from '../engine/RealAssetLoader';
 import {
@@ -80,8 +76,15 @@ interface CityDetailRegistry {
   fireEscapes: THREE.Object3D[];
   aircons: THREE.Object3D[];
   lowTierHideProps: THREE.Object3D[];
+  lowTierNoShadowMeshes: THREE.Object3D[];
   parkedCars: Array<{ inst: THREE.InstancedMesh; fullCount: number }>;
   parkedCarColliders: BuildingCollider[];
+  trees: Array<{
+    inst: THREE.InstancedMesh;
+    fullCount: number;
+    isTrunk: boolean;
+    colliders?: Array<{ disabled?: boolean }>;
+  }>;
   applyTier: (tier: CityDetailTier) => void;
 }
 
@@ -91,8 +94,10 @@ function createCityDetailRegistry(): CityDetailRegistry {
     fireEscapes: [],
     aircons: [],
     lowTierHideProps: [],
+    lowTierNoShadowMeshes: [],
     parkedCars: [],
     parkedCarColliders: [],
+    trees: [],
     applyTier(tier: CityDetailTier) {
       reg.currentTier = tier;
       const showUpperDecor = tier === 'ultra' || tier === 'high';
@@ -100,6 +105,7 @@ function createCityDetailRegistry(): CityDetailRegistry {
       for (const o of reg.fireEscapes) o.visible = showUpperDecor;
       for (const o of reg.aircons) o.visible = showUpperDecor;
       for (const o of reg.lowTierHideProps) o.visible = showLowTierProps;
+      for (const o of reg.lowTierNoShadowMeshes) o.castShadow = showLowTierProps;
 
       let activeParkedCount = reg.parkedCarColliders.length;
       if (tier === 'medium') {
@@ -118,6 +124,19 @@ function createCityDetailRegistry(): CityDetailRegistry {
         } else {
           entry.inst.count = 0;
           entry.inst.visible = false;
+        }
+      }
+
+      // On 'low' tier keep ~28% nearest foreground Market St / FiDi / Embarcadero botanical trees & skip trunk shadows (medium+ renders 100% with shadows!)
+      for (const entry of reg.trees) {
+        const activeCount =
+          tier === 'low' ? Math.max(1, Math.ceil(entry.fullCount * 0.28)) : entry.fullCount;
+        entry.inst.count = activeCount;
+        entry.inst.castShadow = entry.isTrunk && tier !== 'low';
+        if (entry.colliders) {
+          for (let i = 0; i < entry.colliders.length; i++) {
+            entry.colliders[i].disabled = i >= activeCount;
+          }
         }
       }
 
@@ -228,17 +247,17 @@ function createCityBuildStages(): {
 
   const stageTerrainAndRoads = () => {
 
-  // 1. Base terrain mesh using real photoscanned Poly Haven worn concrete sidewalk PBR maps
+  // 1. Base terrain mesh using real photoscanned Poly Haven v6 concrete_pavement 1K WebP PBR maps
   const terrainGeo = new THREE.PlaneGeometry(920, 920, 72, 72);
   terrainGeo.rotateX(-Math.PI / 2);
   conformPlaneToTerrain(terrainGeo, -40, 0, -0.06);
-  const sidewalkTex = loadRealPBRSet('sidewalk', { repeatX: 74, repeatY: 74 });
+  const sidewalkTex = loadRealPBRSetV6('concrete_pavement', { repeatX: 74, repeatY: 74 });
 
   const terrainMat = new THREE.MeshStandardMaterial({
     map: sidewalkTex.map,
     normalMap: sidewalkTex.normalMap,
     roughnessMap: sidewalkTex.roughnessMap,
-    color: 0xc8ccd0,
+    color: 0xd0d4d8,
     roughness: 0.92,
     metalness: 0.04,
   });
@@ -247,38 +266,24 @@ function createCityBuildStages(): {
   terrainMesh.receiveShadow = true;
   group.add(terrainMesh);
 
-  // 2. Road Network using real photoscanned ambientCG Road007 & Asphalt033 PBR maps (unified NS+EW road material, -1 DC!)
-  const roadNS = loadRealPBRSet('road');
-  const interTex = loadRealPBRSet('asphalt', { repeatX: 1, repeatY: 1 });
+  // 2. Road Network using real photoscanned Poly Haven v6 asphalt_02 1K WebP PBR maps + world-space TSL SF lane markings & crosswalks (unified single road material, -1 DC!)
+  const roadAsphalt = loadRealPBRSetV6('asphalt_02', { repeatX: 2, repeatY: 2 });
 
   const roadMatNS = new MeshPhysicalNodeMaterial({
-    color: 0xb6bdc6,
-    map: roadNS.map,
-    normalMap: roadNS.normalMap,
-    normalScale: new THREE.Vector2(1.55, 1.55),
-    roughnessMap: roadNS.roughnessMap,
+    color: 0x9aa2ac,
+    map: roadAsphalt.map,
+    normalMap: roadAsphalt.normalMap,
+    normalScale: new THREE.Vector2(1.45, 1.45),
+    roughnessMap: roadAsphalt.roughnessMap,
     roughness: 0.84,
     metalness: 0.06,
-    diffuseRoughness: 0.78,
+    diffuseRoughness: 0.82,
     envMapIntensity: 0.92,
   });
-
-  const interMat = new MeshPhysicalNodeMaterial({
-    color: 0xb2b9c2,
-    map: interTex.map,
-    normalMap: interTex.normalMap,
-    normalScale: new THREE.Vector2(1.4, 1.4),
-    roughnessMap: interTex.roughnessMap,
-    roughness: 0.84,
-    metalness: 0.06,
-    diffuseRoughness: 0.78,
-    envMapIntensity: 0.92,
-  });
-  roadMaterials.push(roadMatNS, interMat);
+  roadMaterials.push(roadMatNS);
 
   const segLength = BLOCK_STRIDE - ROAD_WIDTH;
   const roadGeos: THREE.BufferGeometry[] = [];
-  const interGeos: THREE.BufferGeometry[] = [];
 
   // North-South avenue segments
   for (let ix = GRID_MIN; ix <= GRID_MAX; ix++) {
@@ -289,7 +294,7 @@ function createCityBuildStages(): {
       geo.rotateX(-Math.PI / 2);
       const uv = geo.attributes.uv as THREE.BufferAttribute;
       for (let i = 0; i < uv.count; i++) {
-        uv.setY(i, uv.getY(i) * 3.0);
+        uv.setY(i, uv.getY(i) * 3.5);
       }
       conformPlaneToTerrain(geo, cx, cz, 0.02);
       geo.translate(cx, 0, cz);
@@ -297,7 +302,7 @@ function createCityBuildStages(): {
     }
   }
 
-  // East-West street segments (rotated 90° around Y so lane UVs, gutters & Botts' dots share roadMatNS cleanly!)
+  // East-West street segments
   for (let iz = GRID_MIN; iz <= GRID_MAX; iz++) {
     const cz = iz * BLOCK_STRIDE;
     for (let ix = GRID_MIN; ix < GRID_MAX; ix++) {
@@ -307,7 +312,7 @@ function createCityBuildStages(): {
       geo.rotateY(Math.PI / 2);
       const uv = geo.attributes.uv as THREE.BufferAttribute;
       for (let i = 0; i < uv.count; i++) {
-        uv.setY(i, uv.getY(i) * 3.0);
+        uv.setY(i, uv.getY(i) * 3.5);
       }
       conformPlaneToTerrain(geo, cx, cz, 0.02);
       geo.translate(cx, 0, cz);
@@ -315,7 +320,7 @@ function createCityBuildStages(): {
     }
   }
 
-  // Intersections with real dark asphalt
+  // Intersections merged into unified asphalt road surface (zero seam mismatch, world-space crosswalks in TSL!)
   for (let ix = GRID_MIN; ix <= GRID_MAX; ix++) {
     for (let iz = GRID_MIN; iz <= GRID_MAX; iz++) {
       const cx = ix * BLOCK_STRIDE;
@@ -324,26 +329,19 @@ function createCityBuildStages(): {
       geo.rotateX(-Math.PI / 2);
       conformPlaneToTerrain(geo, cx, cz, 0.035);
       geo.translate(cx, 0, cz);
-      interGeos.push(geo);
+      roadGeos.push(geo);
     }
   }
 
   const mergedRoads = mergeGeometries(roadGeos, false);
-  const mergedInter = mergeGeometries(interGeos, false);
-  for (const [g, mat] of [
-    [mergedRoads, roadMatNS],
-    [mergedInter, interMat],
-  ] as const) {
-    if (g) {
-      const m = new THREE.Mesh(g, mat);
-      m.receiveShadow = true;
-      group.add(m);
-    }
+  if (mergedRoads) {
+    const m = new THREE.Mesh(mergedRoads, roadMatNS);
+    m.receiveShadow = true;
+    group.add(m);
   }
   roadGeos.forEach((g) => g.dispose());
-  interGeos.forEach((g) => g.dispose());
 
-  // Shared cast-iron street hardware collector (manholes + storm grates + tree grates + speed-limit U-posts = 1 merged DC, saving -3 DC!)
+  // Shared cast-iron street hardware collector (manholes + storm grates + tree grates = 1 merged DC!)
   for (let ix = GRID_MIN; ix <= GRID_MAX; ix++) {
     const cx = ix * BLOCK_STRIDE;
     for (let iz = GRID_MIN; iz < GRID_MAX; iz++) {
@@ -367,12 +365,12 @@ function createCityBuildStages(): {
   };
 
   const stageBuildingsAndBlocks = () => {
-  // 3. Real Photoscanned CC0 San Francisco Architectural PBR Materials (ambientCG + Poly Haven!)
+  // 3. Real Photoscanned CC0 San Francisco Architectural PBR Materials (Poly Haven v6 1K WebP + ambientCG!)
   const fg1 = loadRealPBRSet('facade_glass_1', { hasMetal: true, hasEmissive: true });
   const fg2 = loadRealPBRSet('facade_glass_2', { hasMetal: true, hasEmissive: true });
   const ft1 = loadRealPBRSet('facade_tower_1', { hasMetal: true, hasEmissive: true });
-  const brickTex = loadRealPBRSet('brick', { repeatX: 2, repeatY: 2 });
-  plasterTex = loadRealPBRSet('plaster', { repeatX: 2, repeatY: 2 });
+  const brickTex = loadRealPBRSetV6('brick_wall_02', { repeatX: 2, repeatY: 2 });
+  plasterTex = loadRealPBRSetV6('blue_plaster_weathered', { repeatX: 2, repeatY: 2 });
 
   // Consolidated distant background box materials (-4 DC; downtown blocks within 180m use 3D modular GLB bays!)
   const financialMats: MeshStandardNodeMaterial[] = [
@@ -992,11 +990,11 @@ function createCityBuildStages(): {
   };
 
   const stageMergeAndStreamArch = () => {
-  // Merge both SF parks (Union Sq + Yerba Buena) into 3 shared meshes instead of 6 (-3 DC!)
+  // Merge both SF parks (Union Sq + Yerba Buena) using real Poly Haven v6 aerial_grass_rock 1K WebP PBR!
   if (parkGrassGeos.length > 0) {
     const mergedGrass = mergeGeometries(parkGrassGeos, false);
     if (mergedGrass) {
-      const grassTex = loadRealPBRSet('grass', { repeatX: 8, repeatY: 8 });
+      const grassTex = loadRealPBRSetV6('aerial_grass_rock', { repeatX: 8, repeatY: 8 });
       const grassMat = new THREE.MeshStandardMaterial({
         map: grassTex.map,
         normalMap: grassTex.normalMap,
@@ -1120,8 +1118,8 @@ function createCityBuildStages(): {
   // 7. Stunt Ramps (Midtown Madness signature — solid back/side walls enforced by Terrain.resolveRampSolidWalls!)
   buildStuntRamps(group);
 
-  // 8. Instanced Wind-Animated Trees (GPU vertex wind sway + solid trunk cylinder colliders!)
-  buildInstancedTrees(group, treePositions, foliageUniforms, castIronGeos, colliderGrid);
+  // 8. Real Poly Haven CC0 Botanical 3D Trees (4 species, GPU wind sway, solid trunk cylinder colliders!)
+  buildInstancedTrees(group, treePositions, foliageUniforms, castIronGeos, colliderGrid, detailRegistry);
 
   // 9. Street Lamps, Full-PBR Parking Meters, SF Teak Park Benches & Bike-Share Docks (all knockable breakaway props!)
   buildStreetLamps(group, streetLampMaterials, detailRegistry, breakawayGroups);
@@ -1662,8 +1660,16 @@ function buildEmbarcaderoWaterfront(
   seawall.position.set(BAY_SHORELINE_X - 1.2, -1.4, 0);
   waterfrontGroup.add(seawall);
 
-  // Wooden Piers jutting into SF Bay + cast-iron mooring bollards along pier sides (East ends stay open for Bay jumps!)
-  const woodMat = new THREE.MeshStandardMaterial({ color: 0x6b5340, roughness: 0.9 });
+  // Wooden Piers jutting into SF Bay (real Poly Haven v6 weathered wood_plank PBR!) + cast-iron mooring bollards
+  const pierWoodTex = loadRealPBRSetV6('wood_plank', { repeatX: 5, repeatY: 3 });
+  const woodMat = new THREE.MeshStandardMaterial({
+    map: pierWoodTex.map,
+    normalMap: pierWoodTex.normalMap,
+    roughnessMap: pierWoodTex.roughnessMap,
+    color: 0xd8c8b6,
+    roughness: 0.9,
+    metalness: 0.04,
+  });
   const bollardMat = new THREE.MeshStandardMaterial({ color: 0x262b31, roughness: 0.48, metalness: 0.72 });
   for (const pz of [-170, 0, 170]) {
     const pier = new THREE.Mesh(new THREE.BoxGeometry(44, 1.2, 24), woodMat);
@@ -1816,166 +1822,167 @@ function buildInstancedTrees(
   trees: Array<{ x: number; y: number; z: number; scale: number }>,
   foliageUniforms: Array<{ uTime: { value: number } }>,
   castIronGeos: THREE.BufferGeometry[],
-  colliderGrid: SpatialColliderGrid
+  colliderGrid: SpatialColliderGrid,
+  detailRegistry: CityDetailRegistry
 ): void {
   if (trees.length === 0) return;
 
-  // 1. Organic flared London Plane / Sycamore trunk + 6 angled primary/secondary boughs (Poly Haven bark_platanus PBR)
-  const trunkParts: THREE.BufferGeometry[] = [];
-  const mainTrunk = new THREE.CylinderGeometry(0.16, 0.34, 4.3, 8);
-  mainTrunk.translate(0, 2.15, 0);
-  trunkParts.push(mainTrunk);
+  type TreeSpec = {
+    file: string;
+    scaleMult: number;
+    trunkRadius: number;
+    list: Array<{ x: number; y: number; z: number; scale: number; idx: number }>;
+  };
 
-  const boughConfigs: Array<[number, number, number, number]> = [
-    [0.52, 0.0, 2.6, 2.9],
-    [0.56, 1.15, 2.4, 3.1],
-    [0.48, 2.25, 2.5, 2.85],
-    [0.54, 3.35, 2.4, 3.2],
-    [0.5, 4.5, 2.5, 3.0],
-    [0.46, 5.55, 2.2, 3.35],
-  ];
-  for (const [tilt, yaw, len, startY] of boughConfigs) {
-    const b = new THREE.CylinderGeometry(0.06, 0.13, len, 6);
-    b.translate(0, len * 0.5, 0);
-    b.rotateZ(tilt);
-    b.rotateY(yaw);
-    b.translate(0, startY, 0);
-    trunkParts.push(b);
-  }
-  const trunkGeo = mergeGeometries(trunkParts, false)!;
-  trunkParts.forEach((g) => g.dispose());
+  const species: Record<'jacaranda' | 'broadleaf' | 'coastal' | 'pine', TreeSpec> = {
+    jacaranda: { file: 'trees/jacaranda_tree.glb', scaleMult: 0.84, trunkRadius: 0.34, list: [] },
+    broadleaf: { file: 'trees/tree_small_02.glb', scaleMult: 1.0, trunkRadius: 0.28, list: [] },
+    coastal: { file: 'trees/island_tree_01.glb', scaleMult: 0.92, trunkRadius: 0.36, list: [] },
+    pine: { file: 'trees/pine_tree_01.glb', scaleMult: 0.78, trunkRadius: 0.38, list: [] },
+  };
 
-  const barkTex = loadRealPBRSet('bark', { repeatX: 1, repeatY: 3 });
-  const trunkMat = new THREE.MeshStandardMaterial({
-    map: barkTex.map,
-    normalMap: barkTex.normalMap,
-    roughnessMap: barkTex.roughnessMap,
-    color: 0xc2b8ac,
-    roughness: 0.92,
-    metalness: 0.02,
-  });
+  // Distribute all 4 real Poly Haven CC0 botanical species by San Francisco district character!
+  trees.forEach((t, idx) => {
+    const inMarketCorridor = Math.abs(t.x - 2 * BLOCK_STRIDE) < 56 || t.x > 215;
+    const inHillsOrParks = t.z < -105 || t.x < -45;
 
-  // 2. SpeedTree-grade 14-Card Layered Foliage Canopy using real studio-scanned ambientCG LeafSet030 PBR + Transferred Spherical Normals!
-  const leafCards: THREE.BufferGeometry[] = [];
-  const cardCenters: Array<[number, number, number, number, number, number, number]> = [
-    // Inner volumetric core cards
-    [0.0, 5.45, 0.0, 3.55, 0.14, 0.0, 0.0],
-    [0.0, 5.4, 0.0, 3.55, -0.14, Math.PI * 0.5, 0.0],
-    [0.0, 5.55, 0.0, 3.4, 0.22, Math.PI * 0.25, 0.0],
-    [0.0, 5.55, 0.0, 3.4, -0.22, -Math.PI * 0.25, 0.0],
-    // Outer branching bough dome (6 radial sprays + 4 upper crown puffs)
-    [1.15, 4.95, 0.25, 2.55, 0.36, 0.2, 0.15],
-    [-1.12, 5.05, -0.2, 2.55, -0.34, 1.75, -0.15],
-    [0.3, 4.88, 1.15, 2.55, 0.38, 0.95, 0.12],
-    [-0.25, 4.98, -1.12, 2.55, -0.36, 2.5, -0.12],
-    [0.85, 5.85, -0.82, 2.45, 0.28, -0.65, 0.1],
-    [-0.85, 5.9, 0.82, 2.45, -0.28, 2.15, -0.1],
-    [0.0, 6.45, 0.0, 2.65, 1.25, 0.4, 0.0],
-    [0.0, 6.5, 0.0, 2.55, -1.25, 1.9, 0.0],
-    [0.65, 6.15, 0.55, 2.25, 0.55, 1.1, 0.2],
-    [-0.65, 6.15, -0.55, 2.25, -0.55, 2.65, -0.2],
-  ];
-  for (const [cx, cy, cz, sz, rx, ry, rz] of cardCenters) {
-    const p = new THREE.PlaneGeometry(sz, sz);
-    p.rotateX(rx);
-    p.rotateY(ry);
-    p.rotateZ(rz);
-    p.translate(cx, cy, cz);
-    leafCards.push(p);
-  }
-  const crownGeo = mergeGeometries(leafCards, false)!;
-  leafCards.forEach((g) => g.dispose());
+    let bucket: TreeSpec;
+    if (inMarketCorridor) {
+      bucket = idx % 3 === 0 ? species.broadleaf : species.jacaranda;
+    } else if (inHillsOrParks) {
+      bucket = idx % 3 === 0 ? species.coastal : species.pine;
+    } else {
+      bucket = idx % 2 === 0 ? species.broadleaf : species.coastal;
+    }
+    bucket.list.push({ ...t, idx });
 
-  // Transfer spherical canopy normals outward from (0, 5.0, 0) so light wraps smoothly across the 3D crown (zero flat card seams!)
-  const cPos = crownGeo.attributes.position as THREE.BufferAttribute;
-  const cNorm = crownGeo.attributes.normal as THREE.BufferAttribute;
-  const tmpN = new THREE.Vector3();
-  for (let i = 0; i < cPos.count; i++) {
-    tmpN.set(cPos.getX(i), (cPos.getY(i) - 5.0) * 1.15 + 0.55, cPos.getZ(i)).normalize();
-    cNorm.setXYZ(i, tmpN.x, tmpN.y, tmpN.z);
-  }
-
-  const uWindTime = uniform(0);
-  foliageUniforms.push({ uTime: uWindTime });
-
-  const foliageTex = loadRealPBRSet('foliage');
-  const crownMat = new MeshStandardNodeMaterial({
-    map: foliageTex.map,
-    normalMap: foliageTex.normalMap,
-    normalScale: new THREE.Vector2(0.45, 0.45),
-    color: 0x6a804f,
-    alphaTest: 0.44,
-    side: THREE.DoubleSide,
-    roughness: 0.96,
-    metalness: 0.0,
-    envMapIntensity: 0.16,
-  });
-
-  // GPU Coastal Wind Sway + Canopy Interior AO Gradient via r187 TSL (physically accurate PBR leaf albedo under AgX!)
-  const vCanopyHeight = varying(
-    clamp(positionGeometry.y.sub(3.6).div(3.6), 0.0, 1.0),
-    'vCanopyHeight'
-  );
-
-  crownMat.positionNode = Fn(() => {
-    const sway = max(0.0, positionGeometry.y.sub(2.8).mul(0.085));
-    // positionLocal already includes instanceMatrix translation in r187 TSL InstancedMesh
-    const phase = positionLocal.x.mul(0.2).add(positionLocal.z.mul(0.17));
-    const dx = sin(uWindTime.mul(1.85).add(phase)).mul(sway);
-    const dz = cos(uWindTime.mul(1.45).add(phase.mul(1.3))).mul(sway).mul(0.7);
-    return positionLocal.add(vec3(dx, 0.0, dz));
-  })();
-
-  crownMat.colorNode = Fn(() => {
-    const baseCol = vec4(materialColor as any);
-    // Physically-based leaf reflectance: deep shaded core -> rich sunlit olive-emerald crown
-    const canopyShade = mix(vec3(0.32, 0.4, 0.26), vec3(0.68, 0.78, 0.5), vCanopyHeight);
-    return vec4(baseCol.rgb.mul(canopyShade), baseCol.a);
-  })();
-
-  const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, trees.length);
-  const crownInst = new THREE.InstancedMesh(crownGeo, crownMat, trees.length);
-  trunkInst.castShadow = true;
-  crownInst.castShadow = true;
-  crownInst.receiveShadow = true;
-
-  const dummy = new THREE.Object3D();
-  const color = new THREE.Color();
-  trees.forEach((t, i) => {
-    dummy.position.set(t.x, t.y - 0.15, t.z);
-    dummy.rotation.set(0, (i * 2.39996) % (Math.PI * 2), 0);
-    const s = t.scale * (0.86 + (i % 4) * 0.075);
-    dummy.scale.set(
-      s * (0.94 + (i % 3) * 0.06),
-      s * (0.95 + (i % 2) * 0.1),
-      s * (0.94 + ((i + 1) % 3) * 0.06)
-    );
-    dummy.updateMatrix();
-    trunkInst.setMatrixAt(i, dummy.matrix);
-    crownInst.setMatrixAt(i, dummy.matrix);
-
-    // Register solid cylindrical trunk collider for every tree (zero ghosting through trees!)
-    colliderGrid.addCylinder({
-      x: t.x,
-      z: t.z,
-      radius: Math.max(0.28, 0.36 * s),
-      minY: t.y - 1.0,
-      maxY: t.y + 5.2 * s,
-      tag: 'tree',
-    });
-
-    // Flush cast-iron tree grate merged into consolidated castIronGeos (-1 DC!)
+    // Flush cast-iron sidewalk tree grate merged into consolidated castIronGeos (0 extra DC!)
     const grate = new THREE.BoxGeometry(1.75, 0.05, 1.75);
     grate.translate(t.x, t.y + 0.04, t.z);
     castIronGeos.push(grate.index ? grate.toNonIndexed() : grate);
     if (grate.index) grate.dispose();
-
-    // Rich organic SF olive-oak / cypress foliage tonal variation per tree
-    color.setHSL(0.26 + ((i * 29) % 8) * 0.008, 0.34, 0.48 + ((i * 13) % 6) * 0.03);
-    crownInst.setColorAt(i, color);
   });
 
-  group.add(trunkInst, crownInst);
+  const uWindTime = uniform(0);
+  foliageUniforms.push({ uTime: uWindTime });
+
+  const MARKET_X = 2 * BLOCK_STRIDE;
+  const dummy = new THREE.Object3D();
+
+  for (const spec of Object.values(species)) {
+    if (spec.list.length === 0) continue;
+
+    // Sort closest to Market St / Financial District first so 'low' tier preserves 100% of foreground hero corridor trees!
+    spec.list.sort((a, b) => {
+      const da = (a.x - MARKET_X) * (a.x - MARKET_X) + a.z * a.z * 0.45;
+      const db = (b.x - MARKET_X) * (b.x - MARKET_X) + b.z * b.z * 0.45;
+      return da - db;
+    });
+
+    // Register solid cylindrical trunk colliders upfront in sorted order (synced with low-tier count!)
+    const speciesColliders = spec.list.map((t, i) => {
+      const s = t.scale * spec.scaleMult * (0.86 + (i % 4) * 0.075);
+      return colliderGrid.addCylinder({
+        x: t.x,
+        z: t.z,
+        radius: Math.max(0.28, spec.trunkRadius * s),
+        minY: t.y - 1.0,
+        maxY: t.y + 6.0 * s,
+        tag: 'tree',
+      });
+    });
+
+    loadSculptedGLB(spec.file)
+      .then((gltf) => {
+        gltf.scene.updateMatrixWorld(true);
+        const meshes: THREE.Mesh[] = [];
+        gltf.scene.traverse((obj) => {
+          if (obj instanceof THREE.Mesh) meshes.push(obj);
+        });
+        if (meshes.length === 0) return;
+
+        let attachedColliders = false;
+        for (const m of meshes) {
+          const rawMat = (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.MeshStandardMaterial;
+          const isFoliage =
+            (rawMat?.name || '').toLowerCase().includes('foliage') ||
+            (m.name || '').toLowerCase().includes('foliage') ||
+            (rawMat?.alphaTest ?? 0) > 0 ||
+            rawMat?.transparent === true;
+
+          const geo = extractBakedFloat32Geometry(m);
+          let mat: THREE.Material;
+
+          if (isFoliage) {
+            if (rawMat?.map) rawMat.map.colorSpace = THREE.SRGBColorSpace;
+            const nodeMat = new MeshStandardNodeMaterial({
+              map: rawMat?.map ?? null,
+              normalMap: rawMat?.normalMap ?? null,
+              roughnessMap: rawMat?.roughnessMap ?? null,
+              color: 0xffffff,
+              alphaTest: 0.45,
+              side: THREE.DoubleSide,
+              roughness: 0.92,
+              metalness: 0.0,
+              envMapIntensity: 0.35,
+            });
+            // Subtle coastal breeze sway in r187 TSL (safe on both WebGL2 & WebGPU!)
+            nodeMat.positionNode = Fn(() => {
+              const sway = max(0.0, positionGeometry.y.sub(2.2).mul(0.032));
+              const phase = positionLocal.x.mul(0.18).add(positionLocal.z.mul(0.16));
+              const dx = sin(uWindTime.mul(1.75).add(phase)).mul(sway);
+              const dz = cos(uWindTime.mul(1.38).add(phase.mul(1.25))).mul(sway).mul(0.65);
+              return positionLocal.add(vec3(dx, 0.0, dz));
+            })();
+            mat = nodeMat;
+          } else {
+            if (rawMat?.map) rawMat.map.colorSpace = THREE.SRGBColorSpace;
+            const trunkMat = new THREE.MeshStandardMaterial({
+              map: rawMat?.map ?? null,
+              normalMap: rawMat?.normalMap ?? null,
+              roughnessMap: rawMat?.roughnessMap ?? null,
+              color: rawMat?.color ? rawMat.color.clone() : new THREE.Color(0xc8bfb5),
+              roughness: 0.94,
+              metalness: 0.02,
+              envMapIntensity: 0.55,
+            });
+            mat = trunkMat;
+          }
+
+          const inst = new THREE.InstancedMesh(geo, mat, spec.list.length);
+          // Trunks cast crisp shadows; dense foliage canopies skip shadow-pass to maintain 60+ FPS!
+          inst.castShadow = !isFoliage;
+          inst.receiveShadow = true;
+
+          spec.list.forEach((t, i) => {
+            const s = t.scale * spec.scaleMult * (0.86 + (i % 4) * 0.075);
+            dummy.position.set(t.x, t.y - 0.12, t.z);
+            dummy.rotation.set(0, (t.idx * 2.39996) % (Math.PI * 2), 0);
+            dummy.scale.set(
+              s * (0.94 + (i % 3) * 0.06),
+              s * (0.95 + (i % 2) * 0.1),
+              s * (0.94 + ((i + 1) % 3) * 0.06)
+            );
+            dummy.updateMatrix();
+            inst.setMatrixAt(i, dummy.matrix);
+          });
+          inst.instanceMatrix.needsUpdate = true;
+          inst.computeBoundingSphere();
+
+          detailRegistry.trees.push({
+            inst,
+            fullCount: spec.list.length,
+            isTrunk: !isFoliage,
+            ...(attachedColliders ? {} : { colliders: speciesColliders }),
+          });
+          attachedColliders = true;
+          group.add(inst);
+        }
+
+        detailRegistry.applyTier(detailRegistry.currentTier);
+      })
+      .catch(() => {});
+  }
 }
 
 /**
@@ -2325,40 +2332,8 @@ function buildStreetLamps(
   });
   lampMaterials.push(globeMat);
 
-  // Soft warm sodium-vapor ground light-pool decals under every SF cobra-head streetlamp (dusk/night only — 0 daytime washout!)
-  const poolCanvas = document.createElement('canvas');
-  poolCanvas.width = 128;
-  poolCanvas.height = 128;
-  const pctx = poolCanvas.getContext('2d')!;
-  const pg = pctx.createRadialGradient(64, 64, 2, 64, 64, 62);
-  pg.addColorStop(0, 'rgba(255, 198, 120, 0.24)');
-  pg.addColorStop(0.38, 'rgba(255, 174, 88, 0.09)');
-  pg.addColorStop(0.72, 'rgba(255, 150, 60, 0.02)');
-  pg.addColorStop(1, 'rgba(255, 140, 50, 0)');
-  pctx.fillStyle = pg;
-  pctx.fillRect(0, 0, 128, 128);
-  const poolTex = new THREE.CanvasTexture(poolCanvas);
-  poolTex.colorSpace = THREE.SRGBColorSpace;
-  const poolGeo = new THREE.PlaneGeometry(10.5, 10.5);
-  poolGeo.rotateX(-Math.PI / 2);
-  const poolMat = new THREE.MeshStandardMaterial({
-    color: 0x000000,
-    emissiveMap: poolTex,
-    emissive: new THREE.Color(0xffbe72),
-    emissiveIntensity: 0.0,
-    transparent: true,
-    opacity: 0.0,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    polygonOffset: true,
-    polygonOffsetFactor: -1,
-  });
-  poolMat.userData.nightOnlyPool = true;
-  lampMaterials.push(poolMat);
-
   const poles = new THREE.InstancedMesh(poleGeo, poleMat, positions.length);
   const globes = new THREE.InstancedMesh(globeGeo, globeMat, positions.length);
-  const pools = new THREE.InstancedMesh(poolGeo, poolMat, positions.length);
   poles.castShadow = true;
 
   const dummy = new THREE.Object3D();
@@ -2369,21 +2344,11 @@ function buildStreetLamps(
     dummy.updateMatrix();
     poles.setMatrixAt(i, dummy.matrix);
     globes.setMatrixAt(i, dummy.matrix);
-
-    // Offset pool slightly into the roadway beneath the overhanging cobra-head arm
-    const armDirX = Math.sin(p.yaw);
-    const armDirZ = Math.cos(p.yaw);
-    const px = p.x + armDirX * 2.2;
-    const pz = p.z + armDirZ * 2.2;
-    dummy.position.set(px, getTerrainHeight(px, pz) + 0.045, pz);
-    dummy.rotation.set(0, 0, 0);
-    dummy.updateMatrix();
-    pools.setMatrixAt(i, dummy.matrix);
   });
 
   poles.frustumCulled = false;
   globes.frustumCulled = false;
-  group.add(poles, globes, pools);
+  group.add(poles, globes);
 
   const lampBreakaway: CityBreakawayGroup = {
     kind: 'lamp',
@@ -2408,11 +2373,13 @@ function buildStreetLamps(
       });
       if (bodyParts.length === 0) return;
 
+      const castLampShadow = detailRegistry.currentTier !== 'low';
       const bodyMeshes = bodyParts.map((part) => {
         const inst = new THREE.InstancedMesh(part.geometry, part.material, positions.length);
-        inst.castShadow = true;
+        inst.castShadow = castLampShadow;
         inst.receiveShadow = true;
         inst.frustumCulled = false;
+        detailRegistry.lowTierNoShadowMeshes.push(inst);
         return inst;
       });
       const lensInst = lensGeo ? new THREE.InstancedMesh(lensGeo, globeMat, positions.length) : null;
@@ -2796,12 +2763,14 @@ function buildMuniSheltersAndParkedCars(
     loadSculptedGLB('bus-stop-sign.glb')
       .then((gltf) => {
         const parts = extractInstancedPropParts(gltf.scene, 2.85, { maxOpaqueBuckets: 1 });
+        const showBusSign = detailRegistry.currentTier !== 'low';
         const nextBindings: CityBreakawayGroup['bindings'] = [];
         for (const part of parts) {
           const signInst = new THREE.InstancedMesh(part.geometry, part.material, busSignSpots.length);
           signInst.castShadow = false;
           signInst.receiveShadow = true;
           signInst.frustumCulled = false;
+          signInst.visible = showBusSign;
           busSignSpots.forEach((s, i) => {
             dummy.position.set(s.x, s.y, s.z);
             dummy.rotation.set(0, s.yaw, 0);
@@ -2811,6 +2780,7 @@ function buildMuniSheltersAndParkedCars(
           });
           signInst.instanceMatrix.needsUpdate = true;
           signInst.computeBoundingSphere();
+          detailRegistry.lowTierHideProps.push(signInst);
           nextBindings.push({ mesh: signInst });
           group.add(signInst);
         }
@@ -2929,9 +2899,9 @@ function buildMuniSheltersAndParkedCars(
 
         const rawMat = Array.isArray(m.material) ? m.material[0] : m.material;
         const mat = (rawMat as THREE.MeshStandardMaterial).clone();
-        mat.roughness = 0.28;
-        mat.metalness = 0.35;
-        mat.envMapIntensity = 1.4;
+        mat.roughness = 0.34;
+        mat.metalness = 0.16;
+        mat.envMapIntensity = 0.65;
 
         // Grounded by aoInst contact shadow decal right underneath: skip static parked-car shadow-map cost!
         const inst = new THREE.InstancedMesh(geo, mat, parkedSpots.length);
